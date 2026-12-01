@@ -282,10 +282,18 @@ Using the `sqlite3` CLI on Linux/macOS, or in PowerShell on Windows with it on `
 sqlite3 "$HOME/.egc/memory/state.db" "PRAGMA wal_checkpoint(TRUNCATE);"
 ``` 
 
-If the `sqlite3` CLI is not on `PATH` (common on Windows, and on minimal Linux images), use Python's built-in `sqlite3` module instead. On Linux/macOS use `python3`; on Windows use `python` with the same line:
+If the `sqlite3` CLI is not on `PATH` (common on Windows, and on minimal Linux images), use Python's built-in `sqlite3` module instead.
+
+On Linux/macOS:
 
 ```bash
 python3 -c "import os, sqlite3, pathlib; home = os.environ.get('HOME') or os.environ.get('USERPROFILE') or str(pathlib.Path.home()); p = pathlib.Path(home) / '.egc/memory/state.db'; c = sqlite3.connect(p); print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()); c.close()"
+```
+
+On Windows (PowerShell):
+
+```powershell
+python -c "import os, sqlite3, pathlib; home = os.environ.get('HOME') or os.environ.get('USERPROFILE') or str(pathlib.Path.home()); p = pathlib.Path(home) / '.egc/memory/state.db'; c = sqlite3.connect(p); print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()); c.close()"
 ```
 
 Once `state.db-wal` is flushed (`0` bytes or removed on close), run `egc doctor` to verify `egc-memory` answers `tools/list`, then reload any already-running AI client (for example `opencode reload` in OpenCode) so it spawns a fresh MCP server process. If the WAL file is corrupted and cannot be checkpointed, move `state.db-wal` and `state.db-shm` out of `~/.egc/memory/` (keep them with the backup) and restore `state.db` from a clean backup instead, because the portable engine refuses any non-empty sidecar.
