@@ -276,11 +276,18 @@ Then re-run `egc`.
 
 **Fix:** Stop any AI client or `egc-memory` process using this store before you touch the files, and keep them stopped until the checkpoint is done. Back up `~/.egc/memory/` (`state.db`, `state.db-wal`, and `state.db-shm` if present), then checkpoint and truncate the WAL once with a native SQLite engine; confirm `state.db-wal` and `state.db-shm` are `0` bytes or absent before running `egc doctor` again. Resume the clients only after that.
 
-Using the `sqlite3` CLI on Linux/macOS, or in PowerShell on Windows with it on `PATH`:
+Using the `sqlite3` CLI on Linux/macOS:
 
 ```bash
 sqlite3 "$HOME/.egc/memory/state.db" "PRAGMA wal_checkpoint(TRUNCATE);"
-``` 
+```
+
+In PowerShell on Windows, with the `sqlite3` CLI on `PATH`, resolve the home directory the way `egc-memory` does (`HOME`, then `USERPROFILE`); the automatic `$HOME` variable of PowerShell always points at `USERPROFILE`:
+
+```powershell
+$egcHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
+sqlite3 (Join-Path $egcHome '.egc\memory\state.db') "PRAGMA wal_checkpoint(TRUNCATE);"
+```
 
 If the `sqlite3` CLI is not on `PATH` (common on Windows, and on minimal Linux images), use Python's built-in `sqlite3` module instead.
 
