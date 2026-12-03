@@ -193,6 +193,7 @@ tally(test('main runs npm audit --json, exits 0 when every advisory is held and 
 tally(test('--list-active prints the ids of the entries that still hold, joined by commas, without running npm audit', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-audit-exceptions-'));
   const write = process.stdout.write;
+  const writeError = process.stderr.write;
   const printed = [];
   try {
     const file = path.join(dir, 'audit-exceptions.json');
@@ -206,10 +207,14 @@ tally(test('--list-active prints the ids of the entries that still hold, joined 
     fs.writeFileSync(file, JSON.stringify({ exceptions: [lapsed] }));
     assert.strictEqual(main(['--list-active', '--exceptions', file], run, TODAY), 0);
     assert.strictEqual(printed.join(''), '\n', 'nothing holds, so nothing is allowed');
+    printed.length = 0;
     fs.writeFileSync(file, 'broken');
+    process.stderr.write = () => true;
     assert.strictEqual(main(['--list-active', '--exceptions', file], run, TODAY), 1, 'an unreadable file fails the step instead of allowing nothing quietly');
+    assert.strictEqual(printed.join(''), '', 'the error goes to stderr, so it can never be read as the list');
   } finally {
     process.stdout.write = write;
+    process.stderr.write = writeError;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }));
@@ -242,7 +247,8 @@ tally(test('the dependency review allows only the advisories the exceptions stil
   const steps = workflow.jobs['dependency-review'].steps;
   const held = steps.find(step => /node scripts\/ci\/audit-exceptions\.js --list-active/.test(step.run || ''));
   assert.ok(held && held.id, 'a step with an id lists the active advisories');
-  assert.match(held.run, /GITHUB_OUTPUT/);
+  assert.match(held.run, /^ghsas=\$\(node scripts\/ci\/audit-exceptions\.js --list-active\)$/m, 'the list is assigned on its own line, so a failing script fails the step under bash -e');
+  assert.match(held.run, /^echo "ghsas=\$ghsas" >> "\$GITHUB_OUTPUT"$/m, 'the step writes the ghsas output the review reads');
   const review = steps.find(step => /actions\/dependency-review-action@/.test(step.uses || ''));
   assert.ok(review, 'the review step');
   assert.strictEqual(review.with && review.with['allow-ghsas'], `\${{ steps.${held.id}.outputs.ghsas }}`);

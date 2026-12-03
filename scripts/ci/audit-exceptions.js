@@ -183,7 +183,10 @@ function main(argv, run = runNpmAudit, today = new Date()) {
   try {
     exceptions = loadExceptions(options.exceptions || DEFAULT_FILE, today);
   } catch (error) {
-    process.stdout.write(`npm audit: RED, the exceptions cannot be read: ${error.message}\n`);
+    // In list mode stdout is the allow list itself, so the error must never
+    // reach it.
+    const stream = options.listActive ? process.stderr : process.stdout;
+    stream.write(`npm audit: RED, the exceptions cannot be read: ${error.message}\n`);
     return 1;
   }
   // The dependency review takes this list as its allow-ghsas input, so the
