@@ -64,20 +64,32 @@ function defaultRunner(audit) {
 // exceptions, and stays red when its output is not a report npm wrote.
 function judge(audit, status, output, exceptions) {
   if (status === 0 || !audit.json) {
-    return { label: audit.label, ok: status === 0, status, output, held: [], npm: Boolean(audit.json), judged: status === 0 };
+    return { label: audit.label, ok: status === 0, status, output, held: [], seen: [], npm: Boolean(audit.json), judged: status === 0 };
   }
   const verdict = judgeNpmAudit(output, exceptions);
-  return { label: audit.label, ok: verdict.ok, status, output: verdict.output, held: verdict.held, npm: true, judged: verdict.judged };
+  const seen = [...verdict.findings, ...verdict.held];
+  return { label: audit.label, ok: verdict.ok, status, output: verdict.output, held: verdict.held, seen, npm: true, judged: verdict.judged };
 }
 
-// An entry that holds nothing in any lockfile is red too, so the file empties
-// as the packages reach a fixed version instead of keeping an exception that
-// no longer covers anything. It is only told when every npm audit was read.
-function unusedEntries(exceptions, results) {
+// An id no lockfile reports any more, in an entry that still holds or in one
+// that expired, is red too, so the file empties as the packages reach a fixed
+// version and an id it keeps cannot hide a later recurrence. It is only told
+// when every npm audit was read.
+function staleEntries(exceptions, results) {
   const npm = results.filter(result => result.npm);
   if (npm.some(result => !result.judged)) return [];
-  const held = npm.flatMap(result => result.held);
-  return exceptions.active.filter(entry => !held.some(item => item.package === entry.package && entry.advisories.includes(item.id)));
+  const seen = npm.flatMap(result => result.seen);
+  const reported = (name, id) => seen.some(item => item.package === name && item.id === id);
+  return [...exceptions.active, ...exceptions.expired]
+    .map(entry => ({ entry, gone: entry.advisories.filter(id => !reported(entry.package, id)) }))
+    .filter(stale => stale.gone.length > 0);
+}
+
+function describeStale({ entry, gone }) {
+  if (gone.length === entry.advisories.length) {
+    return `${entry.package}: no lockfile reports an advisory this entry holds any more; remove the entry`;
+  }
+  return `${entry.package}: no lockfile reports ${gone.join(', ')} any more; remove ${gone.length === 1 ? 'it' : 'them'} from the entry`;
 }
 
 // One entry per audit: ok when the tool exited 0 or every advisory it reports
@@ -88,12 +100,12 @@ function runAudits(run = defaultRunner, audits = AUDITS, exceptions = loadExcept
     const { status, output } = run(audit);
     return judge(audit, status, String(output || '').trim(), exceptions);
   });
-  const unused = unusedEntries(exceptions, results);
-  const all = unused.length === 0 ? results : [...results, {
+  const stale = staleEntries(exceptions, results);
+  const all = stale.length === 0 ? results : [...results, {
     label: EXCEPTIONS_LABEL,
     ok: false,
     status: 1,
-    output: unused.map(entry => `${entry.package}: no lockfile reports an advisory this entry holds any more; remove the entry`).join('\n'),
+    output: stale.map(describeStale).join('\n'),
     held: [],
   }];
   return { red: all.some(result => !result.ok), results: all };
@@ -129,10 +141,10 @@ function parseArgs(argv) {
   const options = { report: null, sha: '', exceptions: null };
   const flags = { '--report': 'report', '--sha': 'sha', '--exceptions': 'exceptions' };
   for (let index = 0; index < argv.length; index += 1) {
-    const key = flags[argv[index]];
+    const key = Object.hasOwn(flags, argv[index]) ? flags[argv[index]] : undefined;
     if (!key) throw new Error(`unknown argument ${argv[index]}. ${USAGE}`);
     const value = argv[index + 1];
-    if (value === undefined || value.startsWith('-')) throw new Error(`missing value for ${argv[index]}. ${USAGE}`);
+    if (!value || value.startsWith('-')) throw new Error(`missing value for ${argv[index]}. ${USAGE}`);
     options[key] = value;
     index += 1;
   }

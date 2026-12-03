@@ -163,7 +163,9 @@ tally(test('parseArgs reads --audit-level, --exceptions and --list-active and re
   assert.deepStrictEqual(parseArgs(['--list-active', '--exceptions', 'x.json']), { level: 'low', exceptions: 'x.json', listActive: true });
   assert.throws(() => parseArgs(['--audit-level', 'severe']), /audit level/);
   assert.throws(() => parseArgs(['--bogus']), /unknown argument --bogus/);
+  assert.throws(() => parseArgs(['constructor', 'x']), /unknown argument constructor/, 'a name the flags object inherits is not a flag');
   assert.throws(() => parseArgs(['--exceptions']), /missing value for --exceptions/);
+  assert.throws(() => parseArgs(['--exceptions', '']), /missing value for --exceptions/, 'an empty value does not fall back to the default file');
 }));
 
 tally(test('main runs npm audit --json, exits 0 when every advisory is held and 1 when one is not', () => {
@@ -216,9 +218,8 @@ console.log('\n=== Testing .github/audit-exceptions.json ===\n');
 
 tally(test('the committed file parses, and every entry gives its reason and a review date', () => {
   const data = JSON.parse(fs.readFileSync(EXCEPTIONS_PATH, 'utf8'));
-  const exceptions = parseExceptions(data, new Date('2000-01-01T00:00:00Z'));
-  assert.strictEqual(exceptions.expired.length, 0);
-  for (const entry of exceptions.active) {
+  const exceptions = parseExceptions(data);
+  for (const entry of [...exceptions.active, ...exceptions.expired]) {
     assert.ok(entry.reason.length >= 40, `${entry.package}: the reason says why the advisories cannot be fixed yet`);
     const dashes = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
     assert.ok(!dashes.test(entry.reason), `${entry.package}: no dashes in the reason`);

@@ -65,4 +65,4 @@ This assessment covers the EGC runtime and its primary components:
 
 ## Assessment Date
 
-2026-06-04 (initial). Updated 2026-07-27 to reflect security work through v1.1.16: destructive-CLI hard blocks, the dispatcher fail-open-to-fail-closed fix, commit-privacy enforcement, state encryption and integrity, and the TOCTOU/concurrent-access fixes. This is a mitigation-tracking update against the same threat categories, not a new independent audit; a fresh third-party review remains a v2.0.0 goal (see `docs/spec/README.md`).
+2026-06-04 (initial). Updated 2026-07-27 to reflect security work through v1.1.16: destructive-CLI hard blocks, the dispatcher fail-open-to-fail-closed fix, commit-privacy enforcement, state encryption and integrity, and the TOCTOU/concurrent-access fixes. The supply chain row was extended since with the scheduled audit of every lockfile (2026-10-31, #2038) and the dated audit exceptions (2026-12-03). This is a mitigation-tracking update against the same threat categories, not a new independent audit; a fresh third-party review remains a v2.0.0 goal (see `docs/spec/README.md`).

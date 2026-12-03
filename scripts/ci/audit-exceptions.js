@@ -147,10 +147,10 @@ function parseArgs(argv) {
       options.listActive = true;
       continue;
     }
-    const key = flags[argv[index]];
+    const key = Object.hasOwn(flags, argv[index]) ? flags[argv[index]] : undefined;
     if (!key) throw new Error(`unknown argument ${argv[index]}. ${USAGE}`);
     const value = argv[index + 1];
-    if (value === undefined || value.startsWith('-')) throw new Error(`missing value for ${argv[index]}. ${USAGE}`);
+    if (!value || value.startsWith('-')) throw new Error(`missing value for ${argv[index]}. ${USAGE}`);
     options[key] = value;
     index += 1;
   }

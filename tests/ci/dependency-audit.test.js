@@ -183,6 +183,24 @@ tally(test('an entry no lockfile needs any more turns the run red and asks for i
   assert.match(unused.output, /tar: no lockfile reports an advisory this entry holds any more; remove the entry/);
 }));
 
+tally(test('an id of an entry no lockfile reports any more is named for removal, while the others keep holding', () => {
+  const via = [{ source: 1, name: 'tar', title: 'tar one', url: `https://github.com/advisories/${TAR_IDS[0]}`, severity: 'high' }];
+  const report = JSON.stringify({ auditReportVersion: 2, vulnerabilities: { tar: { name: 'tar', severity: 'high', via } } });
+  const verdict = runAudits(fakeRunner({ 'npm audit: package-lock.json': { status: 1, output: report } }), AUDITS, TAR_EXCEPTIONS);
+  assert.strictEqual(verdict.results.find(result => result.label === 'npm audit: package-lock.json').ok, true, 'the id still reported is held');
+  const stale = verdict.results.find(result => result.label === 'audit exceptions: .github/audit-exceptions.json');
+  assert.ok(stale, 'the id nobody reports turns the run red');
+  assert.strictEqual(stale.output, `tar: no lockfile reports ${TAR_IDS[1]} any more; remove it from the entry`);
+}));
+
+tally(test('an expired entry no lockfile needs any more is named for removal too', () => {
+  const expired = { active: [], expired: TAR_EXCEPTIONS.active };
+  const verdict = runAudits(fakeRunner({}), AUDITS, expired);
+  assert.strictEqual(verdict.red, true);
+  const stale = verdict.results.find(result => result.label === 'audit exceptions: .github/audit-exceptions.json');
+  assert.ok(stale && /tar: no lockfile reports an advisory this entry holds any more; remove the entry/.test(stale.output));
+}));
+
 tally(test('an npm audit that could not be read does not also report the entries as unused', () => {
   const run = fakeRunner({ 'npm audit: docker/package-lock.json': { status: 1, output: 'npm ERR! network request failed' } });
   const verdict = runAudits(run, AUDITS, TAR_EXCEPTIONS);
@@ -211,7 +229,9 @@ tally(test('parseArgs reads --report, --sha and --exceptions and refuses anythin
   assert.deepStrictEqual(parseArgs(['--report', 'reports/audit.md', '--sha', 'abc']), { report: 'reports/audit.md', sha: 'abc', exceptions: null });
   assert.deepStrictEqual(parseArgs(['--exceptions', 'x.json']), { report: null, sha: '', exceptions: 'x.json' });
   assert.throws(() => parseArgs(['--bogus']), /unknown argument --bogus/);
+  assert.throws(() => parseArgs(['toString', 'x']), /unknown argument toString/, 'a name the flags object inherits is not a flag');
   assert.throws(() => parseArgs(['--report']), /missing value for --report/);
+  assert.throws(() => parseArgs(['--exceptions', '']), /missing value for --exceptions/, 'an empty value does not fall back to the default file');
 }));
 
 tally(test('main writes the report, the step summary and red=1 to the workflow files, and exits 1 when red', () => {
