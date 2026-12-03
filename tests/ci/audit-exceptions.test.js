@@ -210,6 +210,9 @@ tally(test('main runs npm audit --json, exits 0 when every advisory is held and 
     assert.deepStrictEqual(calls[0], ['audit', '--json']);
     fs.writeFileSync(file, JSON.stringify({ exceptions: [tarEntry({ advisories: [TAR_IDS[0]] })] }));
     assert.strictEqual(main(['--exceptions', file], run, TODAY), 1);
+    fs.writeFileSync(file, JSON.stringify({ exceptions: [] }));
+    const killed = () => ({ status: null, output: npmReport({}) });
+    assert.strictEqual(main(['--exceptions', file], killed, TODAY), 1, 'an npm audit killed by a signal is red even with a report that reads clean');
     fs.writeFileSync(file, 'broken');
     assert.strictEqual(main(['--exceptions', file], run, TODAY), 1, 'an unreadable exceptions file is red');
     assert.strictEqual(main(['--nope'], run, TODAY), 2);

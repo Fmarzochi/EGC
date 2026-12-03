@@ -39,7 +39,8 @@ function checkEntry(entry, index) {
   if (!entry || typeof entry !== 'object') throw new Error(`${where} must be an object`);
   if (typeof entry.package !== 'string' || !entry.package.trim()) throw new Error(`${where}.package must name a package`);
   if (!Array.isArray(entry.advisories) || entry.advisories.length === 0) throw new Error(`${where}.advisories must list at least one advisory`);
-  // findIndex visits the holes of a sparse array, which find would let through.
+  // find returns undefined both for no match and for a matching hole of a
+  // sparse array; findIndex returns -1 only when nothing matches.
   const notGhsa = entry.advisories.findIndex(id => typeof id !== 'string' || !GHSA_ID.test(id));
   if (notGhsa !== -1) throw new Error(`${where}.advisories: ${entry.advisories[notGhsa]} is not a GHSA id`);
   if (typeof entry.reason !== 'string' || !entry.reason.trim()) throw new Error(`${where}.reason must say why the advisories cannot be fixed yet`);
@@ -216,7 +217,13 @@ function main(argv, run = runNpmAudit, today = new Date()) {
     process.stdout.write(`${exceptions.active.flatMap(entry => entry.advisories).join(',')}\n`);
     return 0;
   }
-  const { output } = run([...NPM_AUDIT.args]);
+  const { status, output } = run([...NPM_AUDIT.args]);
+  // A run with no exit status was killed or never started: whatever it left
+  // on stdout is not a finished report.
+  if (status === null) {
+    process.stdout.write(`npm audit (${options.level} and above): RED, npm did not finish\n${String(output || '').trim()}\n`);
+    return 1;
+  }
   const verdict = judgeNpmAudit(String(output || '').trim(), exceptions, options.level);
   const heading = `npm audit (${options.level} and above): ${verdict.ok ? 'clean' : 'RED'}`;
   const lines = verdict.output ? [heading, verdict.output] : [heading];

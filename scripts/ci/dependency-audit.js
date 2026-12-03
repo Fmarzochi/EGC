@@ -66,6 +66,11 @@ function judge(audit, status, output, exceptions) {
   if (!audit.json) {
     return { label: audit.label, ok: status === 0, status, output, held: [], seen: [], npm: false, judged: status === 0 };
   }
+  // A run with no exit status was killed or never started: whatever it left
+  // on stdout is not a finished report.
+  if (status === null) {
+    return { label: audit.label, ok: false, status, output: output || 'npm did not finish', held: [], seen: [], npm: true, judged: false };
+  }
   // Every severity counts here, info included, as it did for the bare npm
   // audit, so an id npm reports only at info is seen and never called stale.
   const verdict = judgeNpmAudit(output, exceptions, 'info');

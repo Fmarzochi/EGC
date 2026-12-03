@@ -212,6 +212,12 @@ tally(test('an npm audit that exits 0 is still judged by its report, so an audit
   assert.ok(verdict.results.find(result => result.label === 'npm audit: dashboard/package-lock.json').output.includes('GHSA-5555-6666-7777'));
 }));
 
+tally(test('an npm audit killed by a signal is red even when it left a report that reads clean', () => {
+  const verdict = runAudits(fakeRunner({ 'npm audit: docker/package-lock.json': { status: null, output: CLEAN_NPM_REPORT } }), AUDITS, NO_EXCEPTIONS);
+  assert.strictEqual(verdict.red, true);
+  assert.strictEqual(verdict.results.find(result => result.label === 'npm audit: docker/package-lock.json').ok, false);
+}));
+
 tally(test('an expired entry no lockfile needs any more is named for removal too', () => {
   const expired = { active: [], expired: TAR_EXCEPTIONS.active };
   const verdict = runAudits(fakeRunner({}), AUDITS, expired);
