@@ -66,7 +66,9 @@ function judge(audit, status, output, exceptions) {
   if (status === 0 || !audit.json) {
     return { label: audit.label, ok: status === 0, status, output, held: [], seen: [], npm: Boolean(audit.json), judged: status === 0 };
   }
-  const verdict = judgeNpmAudit(output, exceptions);
+  // Every severity counts here, info included, as it did for the bare npm
+  // audit, so an id npm reports only at info is seen and never called stale.
+  const verdict = judgeNpmAudit(output, exceptions, 'info');
   const seen = [...verdict.findings, ...verdict.held];
   return { label: audit.label, ok: verdict.ok, status, output: verdict.output, held: verdict.held, seen, npm: true, judged: verdict.judged };
 }

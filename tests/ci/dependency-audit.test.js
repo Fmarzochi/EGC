@@ -193,6 +193,14 @@ tally(test('an id of an entry no lockfile reports any more is named for removal,
   assert.strictEqual(stale.output, `tar: no lockfile reports ${TAR_IDS[1]} any more; remove it from the entry`);
 }));
 
+tally(test('an id npm reports only at the info level still counts as reported, so it is held and never named stale', () => {
+  const via = TAR_IDS.map(id => ({ source: 1, name: 'tar', title: `tar ${id}`, url: `https://github.com/advisories/${id}`, severity: 'info' }));
+  const report = JSON.stringify({ auditReportVersion: 2, vulnerabilities: { tar: { name: 'tar', severity: 'info', via } } });
+  const verdict = runAudits(fakeRunner({ 'npm audit: package-lock.json': { status: 1, output: report } }), AUDITS, TAR_EXCEPTIONS);
+  assert.strictEqual(verdict.red, false, verdict.results.filter(result => !result.ok).map(result => result.output).join('\n'));
+  assert.strictEqual(verdict.results.find(result => result.label === 'npm audit: package-lock.json').held.length, 2);
+}));
+
 tally(test('an expired entry no lockfile needs any more is named for removal too', () => {
   const expired = { active: [], expired: TAR_EXCEPTIONS.active };
   const verdict = runAudits(fakeRunner({}), AUDITS, expired);
