@@ -22,7 +22,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { DEFAULT_FILE, FILE_LABEL, loadExceptions, judgeNpmAudit, describeHeld } = require('./audit-exceptions');
+const { DEFAULT_FILE, FILE_LABEL, loadExceptions, judgeNpmAudit, describeHeld, outputOf } = require('./audit-exceptions');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 const USAGE = 'Usage: node scripts/ci/dependency-audit.js [--report <file>] [--sha <commit>] [--exceptions <file>]';
@@ -56,15 +56,15 @@ function defaultRunner(audit) {
     env: { ...process.env, NPM_CONFIG_FUND: 'false' },
   });
   if (result.error) return { status: null, output: result.error.message };
-  const stdout = result.stdout || '';
-  return { status: result.status, output: audit.json ? stdout : `${stdout}${result.stderr || ''}` };
+  return { status: result.status, output: audit.json ? outputOf(result) : `${result.stdout || ''}${result.stderr || ''}` };
 }
 
-// An npm audit that exited 0 is clean; one that did not is judged against the
-// exceptions, and stays red when its output is not a report npm wrote.
+// An npm audit is judged by its report against the exceptions whatever its
+// exit status, since an audit-level set in an npmrc makes npm exit 0 with
+// advisories still listed; a report npm did not write stays red.
 function judge(audit, status, output, exceptions) {
-  if (status === 0 || !audit.json) {
-    return { label: audit.label, ok: status === 0, status, output, held: [], seen: [], npm: Boolean(audit.json), judged: status === 0 };
+  if (!audit.json) {
+    return { label: audit.label, ok: status === 0, status, output, held: [], seen: [], npm: false, judged: status === 0 };
   }
   // Every severity counts here, info included, as it did for the bare npm
   // audit, so an id npm reports only at info is seen and never called stale.

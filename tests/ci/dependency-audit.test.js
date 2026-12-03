@@ -36,11 +36,14 @@ function test(name, fn) {
   }
 }
 
+const CLEAN_NPM_REPORT = JSON.stringify({ auditReportVersion: 2, vulnerabilities: {} });
+
 function fakeRunner(verdicts) {
   const calls = [];
   const run = audit => {
     calls.push(audit);
-    const verdict = verdicts[audit.label] || { status: 0, output: 'found 0 vulnerabilities' };
+    const clean = audit.json ? CLEAN_NPM_REPORT : 'found 0 vulnerabilities';
+    const verdict = verdicts[audit.label] || { status: 0, output: clean };
     return verdict;
   };
   run.calls = calls;
@@ -199,6 +202,14 @@ tally(test('an id npm reports only at the info level still counts as reported, s
   const verdict = runAudits(fakeRunner({ 'npm audit: package-lock.json': { status: 1, output: report } }), AUDITS, TAR_EXCEPTIONS);
   assert.strictEqual(verdict.red, false, verdict.results.filter(result => !result.ok).map(result => result.output).join('\n'));
   assert.strictEqual(verdict.results.find(result => result.label === 'npm audit: package-lock.json').held.length, 2);
+}));
+
+tally(test('an npm audit that exits 0 is still judged by its report, so an audit-level set in npmrc cannot pass an advisory', () => {
+  const via = [{ source: 1, name: 'ws', title: 'ws advisory', url: 'https://github.com/advisories/GHSA-5555-6666-7777', severity: 'low' }];
+  const report = JSON.stringify({ auditReportVersion: 2, vulnerabilities: { ws: { name: 'ws', severity: 'low', via } } });
+  const verdict = runAudits(fakeRunner({ 'npm audit: dashboard/package-lock.json': { status: 0, output: report } }), AUDITS, NO_EXCEPTIONS);
+  assert.strictEqual(verdict.red, true);
+  assert.ok(verdict.results.find(result => result.label === 'npm audit: dashboard/package-lock.json').output.includes('GHSA-5555-6666-7777'));
 }));
 
 tally(test('an expired entry no lockfile needs any more is named for removal too', () => {

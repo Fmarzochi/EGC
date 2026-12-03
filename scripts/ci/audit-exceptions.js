@@ -39,11 +39,12 @@ function checkEntry(entry, index) {
   if (!entry || typeof entry !== 'object') throw new Error(`${where} must be an object`);
   if (typeof entry.package !== 'string' || !entry.package.trim()) throw new Error(`${where}.package must name a package`);
   if (!Array.isArray(entry.advisories) || entry.advisories.length === 0) throw new Error(`${where}.advisories must list at least one advisory`);
-  const notGhsa = entry.advisories.find(id => typeof id !== 'string' || !GHSA_ID.test(id));
-  if (notGhsa !== undefined) throw new Error(`${where}.advisories: ${notGhsa} is not a GHSA id`);
+  // findIndex visits the holes of a sparse array, which find would let through.
+  const notGhsa = entry.advisories.findIndex(id => typeof id !== 'string' || !GHSA_ID.test(id));
+  if (notGhsa !== -1) throw new Error(`${where}.advisories: ${entry.advisories[notGhsa]} is not a GHSA id`);
   if (typeof entry.reason !== 'string' || !entry.reason.trim()) throw new Error(`${where}.reason must say why the advisories cannot be fixed yet`);
   if (typeof entry.reviewBy !== 'string' || !isCalendarDay(entry.reviewBy)) throw new Error(`${where}.reviewBy must be a date as YYYY-MM-DD`);
-  return Object.freeze({ package: entry.package, advisories: Object.freeze([...entry.advisories]), reason: entry.reason.trim(), reviewBy: entry.reviewBy });
+  return Object.freeze({ package: entry.package.trim(), advisories: Object.freeze([...entry.advisories]), reason: entry.reason.trim(), reviewBy: entry.reviewBy });
 }
 
 // An entry holds through the whole of its review date, counted in UTC.
@@ -122,15 +123,27 @@ function parseJson(text) {
   }
 }
 
-// Text that is not npm audit JSON, or JSON that carries an npm error, cannot
-// be judged: it stays red with its own text, as an auditor that failed does.
+// Only the report npm 7 and later write (auditReportVersion 2: an object of
+// vulnerabilities, each with a via list) is read; any other shape could hide
+// an advisory where this script does not look, so it is not judged.
+function isKnownReport(report) {
+  if (!report || typeof report !== 'object' || report.error || report.auditReportVersion !== 2) return false;
+  const { vulnerabilities } = report;
+  if (!vulnerabilities || typeof vulnerabilities !== 'object' || Array.isArray(vulnerabilities)) return false;
+  return Object.values(vulnerabilities).every(entry => entry && typeof entry === 'object' && Array.isArray(entry.via));
+}
+
+// Text that is not npm audit JSON, JSON that carries an npm error or a report
+// with vulnerabilities but no advisory in them cannot be judged: it stays red
+// with its own text, as an auditor that failed does.
 function judgeNpmAudit(text, exceptions, level = 'low') {
   const minimum = levelIndex(level);
   const report = parseJson(text);
-  if (!report || typeof report !== 'object' || report.error || !report.vulnerabilities || typeof report.vulnerabilities !== 'object') {
-    return { ok: false, judged: false, findings: [], held: [], output: text };
-  }
-  const relevant = advisoriesOf(report)
+  const unjudged = { ok: false, judged: false, findings: [], held: [], output: text };
+  if (!isKnownReport(report)) return unjudged;
+  const advisories = advisoriesOf(report);
+  if (advisories.length === 0 && Object.keys(report.vulnerabilities).length > 0) return unjudged;
+  const relevant = advisories
     .filter(item => severityIndex(item) >= minimum)
     .map(item => ({ item, entry: entryFor(exceptions.active, item) }));
   const held = relevant.filter(pair => pair.entry).map(pair => ({ ...pair.item, reviewBy: pair.entry.reviewBy }));
@@ -160,6 +173,13 @@ function parseArgs(argv) {
 
 const NPM_AUDIT = Object.freeze({ command: 'npm', args: Object.freeze(['audit', '--json']) });
 
+// The report is on stdout; stderr carries only warnings then, and becomes the
+// output when stdout is empty, so a failure keeps its own message.
+function outputOf(result) {
+  const stdout = result.stdout || '';
+  return stdout.trim() ? stdout : result.stderr || '';
+}
+
 function runNpmAudit(args) {
   const result = spawnSync(NPM_AUDIT.command, args, {
     cwd: process.cwd(),
@@ -168,7 +188,7 @@ function runNpmAudit(args) {
     env: { ...process.env, NPM_CONFIG_FUND: 'false' },
   });
   if (result.error) return { status: null, output: result.error.message };
-  return { status: result.status, output: result.stdout || '' };
+  return { status: result.status, output: outputOf(result) };
 }
 
 function main(argv, run = runNpmAudit, today = new Date()) {
@@ -208,4 +228,4 @@ if (require.main === module) {
   process.exit(main(process.argv.slice(2)));
 }
 
-module.exports = { SEVERITIES, DEFAULT_FILE, FILE_LABEL, parseExceptions, loadExceptions, advisoriesOf, judgeNpmAudit, describeHeld, parseArgs, main };
+module.exports = { SEVERITIES, DEFAULT_FILE, FILE_LABEL, parseExceptions, loadExceptions, advisoriesOf, judgeNpmAudit, describeHeld, outputOf, parseArgs, main };

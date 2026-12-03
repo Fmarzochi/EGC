@@ -17,7 +17,7 @@ const EXCEPTIONS_PATH = path.join(ROOT, '.github', 'audit-exceptions.json');
 const SECURITY_WORKFLOW_PATH = path.join(ROOT, '.github', 'workflows', 'reusable-security-audit.yml');
 const REVIEW_WORKFLOW_PATH = path.join(ROOT, '.github', 'workflows', 'dependency-review.yml');
 
-const { parseExceptions, loadExceptions, advisoriesOf, judgeNpmAudit, describeHeld, parseArgs, main } = require(SCRIPT_PATH);
+const { parseExceptions, loadExceptions, advisoriesOf, judgeNpmAudit, describeHeld, outputOf, parseArgs, main } = require(SCRIPT_PATH);
 
 function test(name, fn) {
   try {
@@ -77,6 +77,16 @@ tally(test('a file the audit cannot trust is refused instead of read as holding 
   refuse({ exceptions: [tarEntry({ reason: '  ' })] }, /reason/);
   refuse({ exceptions: [tarEntry({ reviewBy: '2026-02-30' })] }, /reviewBy/);
   refuse({ exceptions: [tarEntry({ reviewBy: '31/12/2026' })] }, /reviewBy/);
+  refuse({ exceptions: [tarEntry({ advisories: [TAR_IDS[0], undefined] })] }, /GHSA/);
+  const sparse = [TAR_IDS[0]];
+  sparse[2] = TAR_IDS[1];
+  refuse({ exceptions: [tarEntry({ advisories: sparse })] }, /GHSA/);
+}));
+
+tally(test('a package name with spaces around it is kept trimmed, so it still matches the package npm names', () => {
+  const exceptions = parseExceptions({ exceptions: [tarEntry({ package: ' tar ' })] }, TODAY);
+  assert.strictEqual(exceptions.active[0].package, 'tar');
+  assert.strictEqual(judgeNpmAudit(TAR_REPORT, exceptions).ok, true);
 }));
 
 tally(test('loadExceptions reads the file it is given and names it in its error', () => {
@@ -150,6 +160,25 @@ tally(test('a report that is not npm audit JSON, or carries an npm error, is red
   assert.strictEqual(errored.ok, false);
   assert.strictEqual(errored.judged, false);
   assert.match(errored.output, /ENOLOCK/);
+}));
+
+tally(test('a report in a shape this script does not know is never read as clean', () => {
+  const none = parseExceptions({ exceptions: [tarEntry()] }, TODAY);
+  const unjudged = text => {
+    const verdict = judgeNpmAudit(text, none);
+    assert.deepStrictEqual([verdict.ok, verdict.judged], [false, false], text);
+  };
+  unjudged(JSON.stringify({ auditReportVersion: 3, vulnerabilities: {} }));
+  unjudged(JSON.stringify({ vulnerabilities: {} }));
+  unjudged(JSON.stringify({ auditReportVersion: 2, vulnerabilities: [] }));
+  unjudged(JSON.stringify({ auditReportVersion: 2, vulnerabilities: { tar: null } }));
+  unjudged(JSON.stringify({ auditReportVersion: 2, vulnerabilities: { sqlite3: { name: 'sqlite3', severity: 'high', via: ['tar'] } } }));
+}));
+
+tally(test('the output of an npm run is its stdout, or its stderr when stdout is empty, so a failure keeps its message', () => {
+  assert.strictEqual(outputOf({ stdout: '{"a":1}', stderr: 'npm warn something' }), '{"a":1}');
+  assert.strictEqual(outputOf({ stdout: '  \n', stderr: 'npm error code EUSAGE' }), 'npm error code EUSAGE');
+  assert.strictEqual(outputOf({}), '');
 }));
 
 tally(test('a clean npm report is clean', () => {
