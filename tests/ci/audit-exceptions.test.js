@@ -15,6 +15,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const SCRIPT_PATH = path.join(ROOT, 'scripts', 'ci', 'audit-exceptions.js');
 const EXCEPTIONS_PATH = path.join(ROOT, '.github', 'audit-exceptions.json');
 const SECURITY_WORKFLOW_PATH = path.join(ROOT, '.github', 'workflows', 'reusable-security-audit.yml');
+const REVIEW_WORKFLOW_PATH = path.join(ROOT, '.github', 'workflows', 'dependency-review.yml');
 
 const { parseExceptions, loadExceptions, advisoriesOf, judgeNpmAudit, describeHeld, parseArgs, main } = require(SCRIPT_PATH);
 
@@ -156,9 +157,10 @@ tally(test('a clean npm report is clean', () => {
   assert.deepStrictEqual([verdict.ok, verdict.judged, verdict.findings.length, verdict.held.length], [true, true, 0, 0]);
 }));
 
-tally(test('parseArgs reads --audit-level and --exceptions and refuses anything else', () => {
-  assert.deepStrictEqual(parseArgs([]), { level: 'low', exceptions: null });
-  assert.deepStrictEqual(parseArgs(['--audit-level', 'high', '--exceptions', 'x.json']), { level: 'high', exceptions: 'x.json' });
+tally(test('parseArgs reads --audit-level, --exceptions and --list-active and refuses anything else', () => {
+  assert.deepStrictEqual(parseArgs([]), { level: 'low', exceptions: null, listActive: false });
+  assert.deepStrictEqual(parseArgs(['--audit-level', 'high', '--exceptions', 'x.json']), { level: 'high', exceptions: 'x.json', listActive: false });
+  assert.deepStrictEqual(parseArgs(['--list-active', '--exceptions', 'x.json']), { level: 'low', exceptions: 'x.json', listActive: true });
   assert.throws(() => parseArgs(['--audit-level', 'severe']), /audit level/);
   assert.throws(() => parseArgs(['--bogus']), /unknown argument --bogus/);
   assert.throws(() => parseArgs(['--exceptions']), /missing value for --exceptions/);
@@ -186,6 +188,30 @@ tally(test('main runs npm audit --json, exits 0 when every advisory is held and 
   }
 }));
 
+tally(test('--list-active prints the ids of the entries that still hold, joined by commas, without running npm audit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-audit-exceptions-'));
+  const write = process.stdout.write;
+  const printed = [];
+  try {
+    const file = path.join(dir, 'audit-exceptions.json');
+    const lapsed = tarEntry({ package: 'old', advisories: ['GHSA-2222-3333-4444'], reviewBy: '2026-12-01' });
+    fs.writeFileSync(file, JSON.stringify({ exceptions: [tarEntry(), lapsed] }));
+    const run = () => { throw new Error('npm audit must not run'); };
+    process.stdout.write = chunk => { printed.push(String(chunk)); return true; };
+    assert.strictEqual(main(['--list-active', '--exceptions', file], run, TODAY), 0);
+    assert.strictEqual(printed.join(''), `${TAR_IDS.join(',')}\n`);
+    printed.length = 0;
+    fs.writeFileSync(file, JSON.stringify({ exceptions: [lapsed] }));
+    assert.strictEqual(main(['--list-active', '--exceptions', file], run, TODAY), 0);
+    assert.strictEqual(printed.join(''), '\n', 'nothing holds, so nothing is allowed');
+    fs.writeFileSync(file, 'broken');
+    assert.strictEqual(main(['--list-active', '--exceptions', file], run, TODAY), 1, 'an unreadable file fails the step instead of allowing nothing quietly');
+  } finally {
+    process.stdout.write = write;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}));
+
 console.log('\n=== Testing .github/audit-exceptions.json ===\n');
 
 tally(test('the committed file parses, and every entry gives its reason and a review date', () => {
@@ -206,6 +232,20 @@ tally(test('the CI security job judges the root lockfile through the exceptions 
   const runs = workflow.jobs.audit.steps.map(step => step.run || '').join('\n');
   assert.match(runs, /node scripts\/ci\/audit-exceptions\.js --audit-level high/);
   assert.ok(!/npm audit --audit-level/.test(runs), 'the bare npm audit would ignore the exceptions');
+}));
+
+console.log('\n=== Testing .github/workflows/dependency-review.yml ===\n');
+
+tally(test('the dependency review allows only the advisories the exceptions still hold, read from the same file', () => {
+  const workflow = yaml.load(fs.readFileSync(REVIEW_WORKFLOW_PATH, 'utf8'));
+  const steps = workflow.jobs['dependency-review'].steps;
+  const held = steps.find(step => /node scripts\/ci\/audit-exceptions\.js --list-active/.test(step.run || ''));
+  assert.ok(held && held.id, 'a step with an id lists the active advisories');
+  assert.match(held.run, /GITHUB_OUTPUT/);
+  const review = steps.find(step => /actions\/dependency-review-action@/.test(step.uses || ''));
+  assert.ok(review, 'the review step');
+  assert.strictEqual(review.with && review.with['allow-ghsas'], `\${{ steps.${held.id}.outputs.ghsas }}`);
+  assert.ok(steps.indexOf(held) < steps.indexOf(review), 'the list comes before the review');
 }));
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

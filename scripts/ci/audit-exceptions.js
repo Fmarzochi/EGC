@@ -26,7 +26,7 @@ const SEVERITIES = Object.freeze(['info', 'low', 'moderate', 'high', 'critical']
 const GHSA_ID = /^GHSA(-[0-9a-z]{4}){3}$/;
 const GHSA_IN_URL = /GHSA(-[0-9a-z]{4}){3}/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const USAGE = 'Usage: node scripts/ci/audit-exceptions.js [--audit-level <info|low|moderate|high|critical>] [--exceptions <file>]';
+const USAGE = 'Usage: node scripts/ci/audit-exceptions.js [--audit-level <info|low|moderate|high|critical>] [--exceptions <file>] [--list-active]';
 
 function isCalendarDay(text) {
   if (!DAY.test(text)) return false;
@@ -140,9 +140,13 @@ function judgeNpmAudit(text, exceptions, level = 'low') {
 }
 
 function parseArgs(argv) {
-  const options = { level: 'low', exceptions: null };
+  const options = { level: 'low', exceptions: null, listActive: false };
   const flags = { '--audit-level': 'level', '--exceptions': 'exceptions' };
   for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === '--list-active') {
+      options.listActive = true;
+      continue;
+    }
     const key = flags[argv[index]];
     if (!key) throw new Error(`unknown argument ${argv[index]}. ${USAGE}`);
     const value = argv[index + 1];
@@ -181,6 +185,13 @@ function main(argv, run = runNpmAudit, today = new Date()) {
   } catch (error) {
     process.stdout.write(`npm audit: RED, the exceptions cannot be read: ${error.message}\n`);
     return 1;
+  }
+  // The dependency review takes this list as its allow-ghsas input, so the
+  // advisories it lets through are the ones the audits hold, and only until
+  // the same review date.
+  if (options.listActive) {
+    process.stdout.write(`${exceptions.active.flatMap(entry => entry.advisories).join(',')}\n`);
+    return 0;
   }
   const { output } = run([...NPM_AUDIT.args]);
   const verdict = judgeNpmAudit(String(output || '').trim(), exceptions, options.level);
