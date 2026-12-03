@@ -47,6 +47,18 @@ function fakeRunner(verdicts) {
   return run;
 }
 
+const NO_EXCEPTIONS = Object.freeze({ active: [], expired: [] });
+const TAR_IDS = ['GHSA-25mm-r35j-6hgm', 'GHSA-mhqm-9wj8-w7r4'];
+const TAR_EXCEPTIONS = Object.freeze({
+  active: [{ package: 'tar', advisories: TAR_IDS, reason: 'fixed only in tar 8', reviewBy: '2026-12-31' }],
+  expired: [],
+});
+
+function tarReport(extraIds = []) {
+  const via = [...TAR_IDS, ...extraIds].map(id => ({ source: 1, name: 'tar', title: `tar ${id}`, url: `https://github.com/advisories/${id}`, severity: 'high' }));
+  return JSON.stringify({ auditReportVersion: 2, vulnerabilities: { tar: { name: 'tar', severity: 'high', via } } });
+}
+
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-dependency-audit-'));
   try {
@@ -68,7 +80,8 @@ tally(test('audits every tracked npm lockfile from its own directory, and the Py
   assert.deepStrictEqual(npm.map(audit => audit.cwd).sort(), [...lockfiles].sort());
   for (const cwd of lockfiles) assert.ok(fs.existsSync(path.join(ROOT, cwd, 'package-lock.json')), `${cwd}/package-lock.json must exist`);
   for (const audit of npm) {
-    assert.deepStrictEqual(audit.args, ['audit'], `${audit.cwd}: every severity counts, as it does for a Dependabot alert`);
+    assert.deepStrictEqual(audit.args, ['audit', '--json'], `${audit.cwd}: every severity counts, as it does for a Dependabot alert`);
+    assert.strictEqual(audit.json, true, `${audit.cwd}: the report is read as JSON so the exceptions can apply`);
     assert.ok(audit.label.endsWith('package-lock.json'), audit.label);
   }
   const pip = AUDITS.filter(audit => audit.command === 'pip-audit');
@@ -87,7 +100,7 @@ tally(test('every lockfile git tracks is audited, so a new lockfile cannot slip 
 
 tally(test('a clean run is not red and runs every audit once', () => {
   const run = fakeRunner({});
-  const verdict = runAudits(run);
+  const verdict = runAudits(run, AUDITS, NO_EXCEPTIONS);
   assert.strictEqual(verdict.red, false);
   assert.strictEqual(run.calls.length, AUDITS.length);
   assert.ok(verdict.results.every(result => result.ok));
@@ -97,7 +110,7 @@ tally(test('one red audit makes the run red and keeps the other results', () => 
   const run = fakeRunner({
     'pip-audit: tests/requirements.txt': { status: 1, output: 'pyasn1 0.6.4 CVE-2026-119196 0.6.5' },
   });
-  const verdict = runAudits(run);
+  const verdict = runAudits(run, AUDITS, NO_EXCEPTIONS);
   assert.strictEqual(verdict.red, true);
   const red = verdict.results.filter(result => !result.ok);
   assert.strictEqual(red.length, 1);
@@ -109,7 +122,7 @@ tally(test('an auditor that cannot run counts as red, not as clean', () => {
   const run = fakeRunner({
     'npm audit: package-lock.json': { status: null, output: 'spawn npm ENOENT' },
   });
-  const verdict = runAudits(run);
+  const verdict = runAudits(run, AUDITS, NO_EXCEPTIONS);
   assert.strictEqual(verdict.red, true);
   assert.ok(verdict.results.find(result => result.label === 'npm audit: package-lock.json').output.includes('ENOENT'));
 }));
@@ -118,7 +131,7 @@ tally(test('the report names the commit, the verdict and the output of each red 
   const run = fakeRunner({
     'npm audit: mcp/servers/egc-memory/package-lock.json': { status: 1, output: '@hono/node-server  1.19.10 - 2.1.2\nSeverity: moderate' },
   });
-  const report = renderReport(runAudits(run), 'abc1234');
+  const report = renderReport(runAudits(run, AUDITS, NO_EXCEPTIONS), 'abc1234');
   assert.ok(report.startsWith('## Dependency audit on abc1234: RED'));
   assert.ok(report.includes('### RED: npm audit: mcp/servers/egc-memory/package-lock.json'));
   assert.ok(report.includes('@hono/node-server  1.19.10 - 2.1.2'));
@@ -129,7 +142,7 @@ tally(test('the report names the commit, the verdict and the output of each red 
 }));
 
 tally(test('a clean report says so in the heading and lists every audit as clean', () => {
-  const report = renderReport(runAudits(fakeRunner({})), 'def5678');
+  const report = renderReport(runAudits(fakeRunner({}), AUDITS, NO_EXCEPTIONS), 'def5678');
   assert.ok(report.startsWith('## Dependency audit on def5678: clean'));
   assert.strictEqual((report.match(/^### clean: /gm) || []).length, AUDITS.length);
   assert.ok(!report.includes('```'));
@@ -144,9 +157,59 @@ tally(test('the report fences red output with more backticks than the output car
   assert.ok(plain.includes('\n```text\nno fences here\n```\n'), plain);
 }));
 
-tally(test('parseArgs reads --report and --sha and refuses anything else', () => {
-  assert.deepStrictEqual(parseArgs([]), { report: null, sha: '' });
-  assert.deepStrictEqual(parseArgs(['--report', 'reports/audit.md', '--sha', 'abc']), { report: 'reports/audit.md', sha: 'abc' });
+tally(test('an npm audit whose every advisory is held is clean, and the report names what it held', () => {
+  const run = fakeRunner({ 'npm audit: package-lock.json': { status: 1, output: tarReport() } });
+  const verdict = runAudits(run, AUDITS, TAR_EXCEPTIONS);
+  assert.strictEqual(verdict.red, false);
+  const report = renderReport(verdict, 'abc');
+  assert.ok(report.includes('### clean: npm audit: package-lock.json\n\n2 advisories of tar held until 2026-12-31 by .github/audit-exceptions.json\n'), report);
+}));
+
+tally(test('an advisory no entry holds keeps the npm audit red, and the held ones are still named', () => {
+  const run = fakeRunner({ 'npm audit: package-lock.json': { status: 1, output: tarReport(['GHSA-2222-3333-4444']) } });
+  const verdict = runAudits(run, AUDITS, TAR_EXCEPTIONS);
+  assert.strictEqual(verdict.red, true);
+  const red = verdict.results.find(result => result.label === 'npm audit: package-lock.json');
+  assert.ok(!red.ok);
+  assert.ok(red.output.includes('GHSA-2222-3333-4444'), red.output);
+  assert.ok(red.output.includes('2 advisories of tar held until 2026-12-31'), red.output);
+}));
+
+tally(test('an entry no lockfile needs any more turns the run red and asks for its removal', () => {
+  const verdict = runAudits(fakeRunner({}), AUDITS, TAR_EXCEPTIONS);
+  assert.strictEqual(verdict.red, true);
+  const unused = verdict.results.find(result => result.label === 'audit exceptions: .github/audit-exceptions.json');
+  assert.ok(unused, 'a result for the exceptions file');
+  assert.match(unused.output, /tar: no lockfile reports an advisory this entry holds any more; remove the entry/);
+}));
+
+tally(test('an npm audit that could not be read does not also report the entries as unused', () => {
+  const run = fakeRunner({ 'npm audit: docker/package-lock.json': { status: 1, output: 'npm ERR! network request failed' } });
+  const verdict = runAudits(run, AUDITS, TAR_EXCEPTIONS);
+  assert.strictEqual(verdict.red, true);
+  assert.ok(!verdict.results.some(result => result.label.startsWith('audit exceptions:')));
+  assert.strictEqual(verdict.results.find(result => result.label === 'npm audit: docker/package-lock.json').output, 'npm ERR! network request failed');
+}));
+
+tally(test('main turns an exceptions file it cannot read into a red report without running an audit', () => {
+  withTempDir(dir => {
+    const bad = path.join(dir, 'exceptions.json');
+    fs.writeFileSync(bad, '{ broken');
+    const report = path.join(dir, 'report.md');
+    const output = path.join(dir, 'output.txt');
+    const run = fakeRunner({});
+    const code = main(['--report', report, '--exceptions', bad], { GITHUB_OUTPUT: output }, run);
+    assert.strictEqual(code, 1);
+    assert.strictEqual(run.calls.length, 0);
+    assert.ok(fs.readFileSync(report, 'utf8').includes('### RED: audit exceptions: .github/audit-exceptions.json'));
+    assert.strictEqual(fs.readFileSync(output, 'utf8').trim(), 'red=1');
+  });
+}));
+
+tally(test('parseArgs reads --report, --sha and --exceptions and refuses anything else', () => {
+  assert.deepStrictEqual(parseArgs([]), { report: null, sha: '', exceptions: null });
+  assert.deepStrictEqual(parseArgs(['--report', 'reports/audit.md', '--sha', 'abc']), { report: 'reports/audit.md', sha: 'abc', exceptions: null });
+  assert.deepStrictEqual(parseArgs(['--exceptions', 'x.json']), { report: null, sha: '', exceptions: 'x.json' });
   assert.throws(() => parseArgs(['--bogus']), /unknown argument --bogus/);
   assert.throws(() => parseArgs(['--report']), /missing value for --report/);
 }));
@@ -156,8 +219,10 @@ tally(test('main writes the report, the step summary and red=1 to the workflow f
     const report = path.join(dir, 'report.md');
     const summary = path.join(dir, 'summary.md');
     const output = path.join(dir, 'output.txt');
+    const exceptions = path.join(dir, 'exceptions.json');
+    fs.writeFileSync(exceptions, JSON.stringify({ exceptions: [] }));
     const run = fakeRunner({ 'pip-audit: tests/requirements.txt': { status: 1, output: 'msgpack 1.2.1 CVE-2026-114613 1.2.3' } });
-    const code = main(['--report', report, '--sha', 'c97eac6b'], { GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output }, run);
+    const code = main(['--report', report, '--sha', 'c97eac6b', '--exceptions', exceptions], { GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output }, run);
     assert.strictEqual(code, 1);
     const written = fs.readFileSync(report, 'utf8');
     assert.ok(written.startsWith('## Dependency audit on c97eac6b: RED'));
@@ -170,7 +235,9 @@ tally(test('main exits 0 and records red=0 when every audit is clean, and the sh
   withTempDir(dir => {
     const output = path.join(dir, 'output.txt');
     const summary = path.join(dir, 'summary.md');
-    const code = main([], { GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: '36dea894' }, fakeRunner({}));
+    const exceptions = path.join(dir, 'exceptions.json');
+    fs.writeFileSync(exceptions, JSON.stringify({ exceptions: [] }));
+    const code = main(['--exceptions', exceptions], { GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: '36dea894' }, fakeRunner({}));
     assert.strictEqual(code, 0);
     assert.strictEqual(fs.readFileSync(output, 'utf8').trim(), 'red=0');
     assert.ok(fs.readFileSync(summary, 'utf8').startsWith('## Dependency audit on 36dea894: clean'));
