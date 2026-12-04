@@ -149,7 +149,8 @@
     "katex": "^0.18.2",
     "smol-toml": "^1.9.0",
     "re2js": "^2.8.7",
-    "minimatch": "^11.0.1"
+    "minimatch": "^11.0.1",
+    "tar": "^8.0.2"
   },
   "pnpm": {
     "overrides": {
@@ -163,7 +164,8 @@
       "katex": "^0.18.2",
       "smol-toml": "^1.9.0",
       "re2js": "^2.8.7",
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.1",
+      "tar": "^8.0.2"
     }
   }
 }
