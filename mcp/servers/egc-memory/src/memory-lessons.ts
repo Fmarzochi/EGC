@@ -203,9 +203,16 @@ export async function handleLessonRecall(db: Database, args: unknown) {
     // substring found nothing for a query in other words than the lesson,
     // and a substring per word would let "art" recall "partial". Case and
     // diacritics are folded as the unicode61 tokenizer of FTS5 folds them,
-    // so "cafe" finds "Café" on both engines.
+    // so "cafe" finds "Café" on both engines: the text is decomposed, the
+    // combining diacritics are dropped (a dotted capital I lowercases to an
+    // i and a dot above, a document from macOS may come decomposed), and the
+    // marks of the scripts that spell with them stay inside their words.
+    // A combining mark of the inherited script is a diacritic (an acute, a
+    // dot above); a mark of its own script (a vowel sign of Devanagari) is
+    // part of the word.
+    const diacritics = /(?=\p{M})\p{Script=Inherited}/gu;
     const wordsOf = (text: string): Set<string> => new Set(
-      text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().match(/[\p{L}\p{N}_]+/gu) || []
+      text.toLowerCase().normalize('NFD').replace(diacritics, '').match(/[\p{L}\p{N}\p{M}_]+/gu) || []
     );
     const terms = [...wordsOf(query)];
     const rows = terms.length === 0 ? [] : await db.all<LessonRow[]>(

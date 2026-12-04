@@ -158,6 +158,8 @@ async function runTests() {
         const indexLesson = JSON.parse(await callTool(server, 'lesson_save', { content: 'Rebuild the search index after an import.', context: 'EGC memory maintenance' }));
         const ranked = JSON.parse(await callTool(server, 'lesson_recall', { query: 'suite memory REBUILD' }));
         assert.deepStrictEqual(ranked.lessons.map(lesson => lesson.id), [serverLesson.id, indexLesson.id], `three words of the first lesson, two of the second: ${JSON.stringify(ranked).slice(0, 300)}`);
+        const reversed = JSON.parse(await callTool(server, 'lesson_recall', { query: 'search index REBUILD' }));
+        assert.deepStrictEqual(reversed.lessons.map(lesson => lesson.id), [indexLesson.id, serverLesson.id], 'the other way round, so the order comes from the words matched and not from the rows');
         const together = JSON.parse(await callTool(server, 'lesson_recall', { query: 'maintenance machine' }));
         assert.strictEqual(together.lessons.length, 2, 'a word from the context of each');
         const miss = JSON.parse(await callTool(server, 'lesson_recall', { query: 'postgres migrations' }));
@@ -173,6 +175,8 @@ async function runTests() {
         await initialize(server, 'fallback-test');
         const ids = async (query, limit) => JSON.parse(await callTool(server, 'lesson_recall', { query, ...(limit ? { limit } : {}) })).lessons.map(lesson => lesson.id);
         const quasar = JSON.parse(await callTool(server, 'lesson_save', { content: 'Quasar jets point along the spin axis.', context: 'astronomy notes' }));
+        // The lessons that follow are strictly newer, so the scan by time puts them all above it.
+        await new Promise(resolve => setTimeout(resolve, 5));
         const tagged = JSON.parse(await callTool(server, 'lesson_save', { content: 'Check the certificate chain before blaming the proxy.', context: 'EGC mesh', tags: ['nebulatag', 'tls'] }));
         const partial = JSON.parse(await callTool(server, 'lesson_save', { content: 'A partial answer is still an answer.', context: 'review habits' }));
         for (const ordinal of ['one', 'two', 'three']) {
@@ -185,6 +189,13 @@ async function runTests() {
         const cafe = JSON.parse(await callTool(server, 'lesson_save', { content: 'The café on the corner closes at noon.', context: 'office routine' }));
         assert.deepStrictEqual(await ids('cafe'), [cafe.id], 'diacritics fold as the FTS5 tokenizer folds them');
         assert.deepStrictEqual(await ids('CAFÉ'), [cafe.id], 'and so does the case');
+        const istanbul = JSON.parse(await callTool(server, 'lesson_save', { content: 'İstanbul gateway answers on the second port.', context: 'network' }));
+        assert.deepStrictEqual(await ids('istanbul'), [istanbul.id], 'a dotted capital I lowercases to an i and a combining dot, which must not split the word');
+        const resume = JSON.parse(await callTool(server, 'lesson_save', { content: 'Keep the résumé of the run in the log.', context: 'reporting' }));
+        assert.deepStrictEqual(await ids('résumé'), [resume.id], 'a decomposed word in the lesson is found by its composed spelling');
+        const hindi = JSON.parse(await callTool(server, 'lesson_save', { content: 'हिंदी notes stay in the same file.', context: 'languages' }));
+        assert.deepStrictEqual(await ids('हिंदी'), [hindi.id], 'the vowel signs stay inside the word');
+        assert.deepStrictEqual(await ids('ह'), [], 'and a bare consonant is not a word of it');
       } finally {
         await server.stop();
       }
