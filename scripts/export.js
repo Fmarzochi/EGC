@@ -104,6 +104,7 @@ function toJson(content, scope) {
     project: header.project ?? null,
     branch: header.branch ?? null,
     author: header.author ?? null,
+    machine: header.machine ?? null,
     updated: header.updated ?? null,
     context: '',
     active_decisions: [],

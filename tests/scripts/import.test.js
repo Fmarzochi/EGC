@@ -164,6 +164,23 @@ test('a second document merges: its entries go first, the Context is replaced, N
   }
 });
 
+test('the machine travels like the author: an import into an empty memory brings the one of the document, a merge or a replace keeps the one the memory names', () => {
+  const box = sandbox();
+  try {
+    fs.writeFileSync(box.docPath('first.md'), FIRST.replace('author: someone\n', 'author: someone\nmachine: laptop\n'));
+    fs.writeFileSync(box.docPath('second.md'), SECOND.replace('project: /somewhere/else\n', 'project: /somewhere/else\nmachine: desktop\n'));
+    assert.strictEqual(box.run(IMPORT, [box.docPath('first.md')]).status, 0);
+    assert.match(readState(box), /^author: someone\nmachine: laptop\nupdated: /m, 'the empty target takes the machine of the document, after the author');
+    assert.strictEqual(JSON.parse(box.run(EXPORT, ['--json']).stdout).machine, 'laptop');
+    assert.strictEqual(box.run(IMPORT, [box.docPath('second.md')]).status, 0);
+    assert.match(readState(box), /^machine: laptop$/m, 'the memory keeps its own machine through a merge');
+    assert.strictEqual(box.run(IMPORT, [box.docPath('second.md'), '--replace']).status, 0);
+    assert.match(readState(box), /^machine: laptop$/m, 'and through a replace, as it keeps the author');
+  } finally {
+    box.cleanup();
+  }
+});
+
 test('--replace writes the document in place of the memory', () => {
   const box = sandbox();
   try {

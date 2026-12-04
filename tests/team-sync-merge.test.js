@@ -75,8 +75,10 @@ function makeCheckout(root, relativePath, remoteUrl) {
 
 // A document as the versions before this change wrote it, by hand, so the
 // tests do not depend on the serializer they also check.
-function document({ project = '/home/dev/app', updated, retired, context = 'The app.', decisions = [], avoid = [], preferences = [], next = [] }) {
-  const header = ['# Project State', `project: ${project}`, 'branch: main', 'author: dev', `updated: ${updated}`];
+function document({ project = '/home/dev/app', updated, retired, machine, context = 'The app.', decisions = [], avoid = [], preferences = [], next = [] }) {
+  const header = ['# Project State', `project: ${project}`, 'branch: main', 'author: dev'];
+  if (machine) header.push(`machine: ${machine}`);
+  header.push(`updated: ${updated}`);
   if (retired) header.push(`retired: ${retired}`);
   const list = items => items.map(item => `- ${item}`);
   return [
@@ -122,6 +124,24 @@ async function runTests() {
   const run = (name, fn) => {
     if (test(name, fn)) passed++; else failed++;
   };
+
+  run('buildStateDocument writes the machine after the author, on one line, and no line when the update has no label', () => {
+    const labelled = parse(build({ updated: T.ten, machine: 'laptop' }));
+    assert.deepStrictEqual(labelled.header.map(field => field.key), ['project', 'branch', 'author', 'machine', 'updated']);
+    assert.strictEqual(header(labelled, 'machine'), 'laptop');
+    assert.strictEqual(header(parse(build({ updated: T.ten })), 'machine'), undefined, 'no label, no line');
+    assert.strictEqual(header(parse(build({ updated: T.ten, machine: null })), 'machine'), undefined, 'an identity that cannot be read writes no line');
+    assert.strictEqual(header(parse(build({ updated: T.ten, machine: '  ' })), 'machine'), undefined, 'a blank label writes no line');
+    assert.strictEqual(header(parse(build({ updated: T.ten, machine: 'desk\ntop' })), 'machine'), 'desk top', 'a label never breaks the header');
+  });
+
+  run('the merge keeps the machine of the leading copy, whichever side merges, and none when that copy has no line', () => {
+    const laptop = document({ updated: T.ten, machine: 'laptop', decisions: ['a'] });
+    const desktop = document({ updated: T.eleven, machine: 'desktop', decisions: ['b'] });
+    assert.strictEqual(header(parse(merge(laptop, desktop)), 'machine'), 'desktop');
+    assert.strictEqual(header(parse(merge(desktop, laptop)), 'machine'), 'desktop');
+    assert.strictEqual(header(parse(merge(laptop, document({ updated: T.eleven, decisions: ['b'] }))), 'machine'), undefined, 'the newer copy names no machine, so the result names none');
+  });
 
   run('two documents with different decisions and the same context merge into one that holds both, newest first, the addition of the older side kept ahead of what both have', () => {
     const a = document({ updated: T.ten, decisions: ['A decided: because', 'shared: old'], preferences: ['tabs'] });
@@ -386,6 +406,13 @@ async function runTests() {
         return answer.result.content[0].text;
       };
 
+      // Each home is a machine with a label of its own, as `egc mesh label` leaves it.
+      const label = (home, name) => {
+        fs.mkdirSync(path.join(home, '.egc'), { recursive: true });
+        fs.writeFileSync(path.join(home, '.egc', 'machine.json'), JSON.stringify({ id: crypto.randomBytes(16).toString('hex'), label: name, createdAt: T.ten }));
+      };
+      label(homeA, 'laptop');
+      label(homeB, 'desktop');
       cli(envA, ['init', '--backend', 'git', '--remote', remote]);
       const key = JSON.parse(fs.readFileSync(path.join(homeA, '.egc', 'team.json'), 'utf8')).teamKey;
       assert.match(key, /^[0-9a-f]{64}$/);
@@ -404,11 +431,14 @@ async function runTests() {
         assert.ok(stateOnA.includes(decision), `${decision} is on machine A:\n${stateOnA}`);
       }
       assert.ok(!stateOnA.includes('retired:'), 'the presented state carries no retired line');
+      assert.match(stateOnA, /^author: .+\nmachine: laptop\nupdated: /m, 'the latest write was on A, so the presented state names the laptop, after the author');
       cli(envB, ['sync']);
       const stateOnB = server(envB, 'get_state', { project_path: projectB });
       for (const decision of ['decided on A', 'decided on B', 'decided on A again']) {
         assert.ok(stateOnB.includes(decision), `${decision} is on machine B:\n${stateOnB}`);
       }
+      assert.match(stateOnB, /^machine: laptop$/m, 'the copy that led the last merge was written on the laptop, and B says so');
+      assert.ok(!stateOnB.includes('machine: desktop'), 'the label of the trailing copy is gone');
     });
   } finally {
     removeDirWithRetries(dir);

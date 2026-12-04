@@ -178,8 +178,11 @@ function planImport(opts, target, imported) {
   const mode = opts.replace || !current ? 'replace' : 'merge';
   const now = new Date().toISOString();
   const { sections, retired } = mergeDocuments({ current, imported, mode, now });
+  // The machine travels like the author: the one the document already names
+  // stays, an import into an empty target brings its own.
   const header = {
     author: (current && current.header.author) || imported.header.author || os.userInfo().username,
+    machine: (current && current.header.machine) || imported.header.machine || null,
     retired,
   };
   return { mode, now, content: renderDocument(target, header, sections, now), summary: changeSummary(current ? current.sections : null, sections) };
@@ -189,6 +192,7 @@ function renderDocument(target, header, sections, now) {
   const lines = ['# Project State', `project: ${target.project}`];
   if (target.branch) lines.push(`branch: ${target.branch}`);
   if (header.author) lines.push(`author: ${header.author}`);
+  if (header.machine) lines.push(`machine: ${header.machine}`);
   lines.push(`updated: ${now}`);
   if (header.retired) lines.push(`retired: ${header.retired}`);
   lines.push('');
