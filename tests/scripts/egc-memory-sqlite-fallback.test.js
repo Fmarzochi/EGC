@@ -42,13 +42,14 @@ async function runTests() {
   console.log('\n=== Testing egc-memory sql.js fallback ===\n');
   let passed = 0;
   let failed = 0;
+  const tally = (ok) => { if (ok) passed++; else failed++; };
 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-fallback-home-'));
   const projectDir = path.join(home, 'project');
   fs.mkdirSync(projectDir, { recursive: true });
 
   try {
-    if (await test('the server starts on the portable engine and lists its tools', async () => {
+    tally(await test('the server starts on the portable engine and lists its tools', async () => {
       const server = startServer(home, projectDir, 'wasm');
       try {
         await initialize(server, 'fallback-test');
@@ -59,9 +60,9 @@ async function runTests() {
       } finally {
         await server.stop();
       }
-    })) passed++; else failed++;
+    }));
 
-    if (await test('store_decision says its decisions come back through the history tools, not get_state, in the server and in glama.json (#1524)', async () => {
+    tally(await test('store_decision says its decisions come back through the history tools, not get_state, in the server and in glama.json (#1524)', async () => {
       const server = startServer(home, projectDir, 'wasm');
       try {
         await initialize(server, 'fallback-test');
@@ -77,9 +78,9 @@ async function runTests() {
       } finally {
         await server.stop();
       }
-    })) passed++; else failed++;
+    }));
 
-    if (await test('state written on the portable engine survives a restart', async () => {
+    tally(await test('state written on the portable engine survives a restart', async () => {
       const first = startServer(home, projectDir, 'wasm');
       try {
         await initialize(first, 'fallback-test');
@@ -96,9 +97,9 @@ async function runTests() {
       } finally {
         await second.stop();
       }
-    })) passed++; else failed++;
+    }));
 
-    if (await test('the native engine is still the default when it loads', async () => {
+    tally(await test('the native engine is still the default when it loads', async () => {
       const native = Boolean(loadSqliteDriver());
       const server = startServer(home, projectDir, '');
       try {
@@ -111,13 +112,13 @@ async function runTests() {
       } finally {
         await server.stop();
       }
-    })) passed++; else failed++;
+    }));
 
     // The previous test ran the native engine on this same state.db, so an
     // FTS5-capable engine has already written its virtual tables and sync
     // triggers into the file: exactly what a machine hits when the native
     // binary stops loading after an OS change.
-    if (await test('a file written by the native engine still accepts decisions on the portable engine, and search_history answers by substring', async () => {
+    tally(await test('a file written by the native engine still accepts decisions on the portable engine, and search_history answers by substring', async () => {
       const server = startServer(home, projectDir, 'wasm');
       try {
         await initialize(server, 'fallback-test');
@@ -128,9 +129,9 @@ async function runTests() {
       } finally {
         await server.stop();
       }
-    })) passed++; else failed++;
+    }));
 
-    if (await test('the substring search treats wildcards as text, keeps the FTS row shape and honours min_score', async () => {
+    tally(await test('the substring search treats wildcards as text, keeps the FTS row shape and honours min_score', async () => {
       const server = startServer(home, projectDir, 'wasm');
       try {
         await initialize(server, 'fallback-test');
@@ -147,9 +148,26 @@ async function runTests() {
       } finally {
         await server.stop();
       }
-    })) passed++; else failed++;
+    }));
 
-    if (await test('back on the native engine, the FTS5 index is rebuilt and finds the decision stored on the portable engine', async () => {
+    tally(await test('lesson_recall on the portable engine finds a lesson by any of its words, the lessons holding more of them first, and nothing when no word is there', async () => {
+      const server = startServer(home, projectDir, 'wasm');
+      try {
+        await initialize(server, 'fallback-test');
+        const serverLesson = JSON.parse(await callTool(server, 'lesson_save', { content: 'Rebuild the memory server before the suite runs.', context: 'EGC tests on any machine' }));
+        const indexLesson = JSON.parse(await callTool(server, 'lesson_save', { content: 'Rebuild the search index after an import.', context: 'EGC memory maintenance' }));
+        const ranked = JSON.parse(await callTool(server, 'lesson_recall', { query: 'suite memory REBUILD' }));
+        assert.deepStrictEqual(ranked.lessons.map(lesson => lesson.id), [serverLesson.id, indexLesson.id], `three words of the first lesson, two of the second: ${JSON.stringify(ranked).slice(0, 300)}`);
+        const together = JSON.parse(await callTool(server, 'lesson_recall', { query: 'maintenance machine' }));
+        assert.strictEqual(together.lessons.length, 2, 'a word from the context of each');
+        const miss = JSON.parse(await callTool(server, 'lesson_recall', { query: 'postgres migrations' }));
+        assert.strictEqual(miss.lessons.length, 0, 'no word of the query in any lesson');
+      } finally {
+        await server.stop();
+      }
+    }));
+
+    tally(await test('back on the native engine, the FTS5 index is rebuilt and finds the decision stored on the portable engine', async () => {
       const native = Boolean(loadSqliteDriver());
       if (!native) {
         console.log('    - native sqlite3 does not load here; the rebuild path is not exercised');
@@ -164,7 +182,7 @@ async function runTests() {
       } finally {
         await server.stop();
       }
-    })) passed++; else failed++;
+    }));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

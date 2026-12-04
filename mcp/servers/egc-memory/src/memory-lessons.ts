@@ -196,19 +196,28 @@ export async function handleLessonRecall(db: Database, args: unknown) {
       machine_label: r.machine_label ?? null
     } as LessonRow)).map(presentLesson);
   } else {
-    const lowerQuery = query.toLowerCase();
-    const rows = await db.all<LessonRow[]>(
+    // Without FTS5 (the portable engine), the terms the FTS query would take,
+    // any of them present in the content, the context or the tags, and the
+    // lessons that hold more of them first: the nearest a substring search
+    // gets to the ranked OR of searchLessons. Matching the whole query as one
+    // substring found nothing for a query in other words than the lesson.
+    const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) || [])];
+    const rows = terms.length === 0 ? [] : await db.all<LessonRow[]>(
       `SELECT * FROM lessons
        WHERE archived = 0 AND confidence >= ?
-       ORDER BY confidence DESC, created_at DESC
-       LIMIT ?`,
-      [min_confidence, limit * 3]
+       ORDER BY confidence DESC, created_at DESC`,
+      [min_confidence]
     );
+    const termsIn = (row: LessonRow): number => {
+      const text = `${row.content}\n${row.context}\n${row.tags ?? ''}`.toLowerCase();
+      return terms.filter(term => text.includes(term)).length;
+    };
     matched = rows
-      .filter(r => r.content.toLowerCase().includes(lowerQuery) || r.context.toLowerCase().includes(lowerQuery) || (r.tags?.toLowerCase().includes(lowerQuery) ?? false))
+      .map(row => ({ row, hits: termsIn(row) }))
+      .filter(entry => entry.hits > 0)
+      .sort((a, b) => b.hits - a.hits)
       .slice(0, limit)
-      .map(mapLessonRow)
-      .map(presentLesson);
+      .map(entry => presentLesson(mapLessonRow(entry.row)));
   }
 
   const now = new Date().toISOString();
