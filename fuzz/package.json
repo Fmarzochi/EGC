@@ -11,5 +11,8 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "tar": "^8.0.2"
   }
 }

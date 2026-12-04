@@ -1,5 +1,6 @@
 {
-  "exceptions": [
+  "exceptions": [],
+  "resolved": [
     {
       "package": "tar",
       "advisories": [
@@ -24,7 +25,9 @@
         "GHSA-9hmx-4f52-v64x"
       ],
       "reason": "Fixed only in tar 8, a new API that requires Node 22. The packages that pull tar in still require tar 7 in their latest releases (sqlite3 6.0.1, node-gyp 13.1.0 with 12.x in the lockfiles, cmake-js 8.0.0) and use it only to build from source, on the SQLite archive sqlite3 ships and the Node headers node-gyp downloads from nodejs.org. Remove this entry once they move to tar 8.",
-      "reviewBy": "2026-12-31"
+      "reviewBy": "2026-12-31",
+      "resolvedOn": "2026-12-04",
+      "resolution": "The four lockfiles that contain tar (root, egc-guardian, egc-memory and fuzz) now resolve tar 8.1.2 through an npm override in their package.json, so none of these advisories is reported any more and the entry no longer holds anything."
     }
   ]
 }
