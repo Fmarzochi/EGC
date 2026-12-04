@@ -70,8 +70,9 @@ const TeamInitSchema = z.object({
 
 // Substring search over decisions for SQLite builds without FTS5: every
 // whitespace-separated term must appear in the context or the decision.
-// FTS5 when the index is usable; otherwise the same substring matching
-// lesson_recall already falls back to, so the tool keeps answering.
+// FTS5 when the index is usable; otherwise this substring match per term,
+// so the tool keeps answering (lesson_recall, without FTS5, matches whole
+// words instead, ranked by how many of them a lesson holds).
 async function handleSearchHistory(db: Database, query: string, limit: number, minScore: number | undefined) {
   if (!isSearchIndexReady()) {
     const results = (await searchDecisionsBySubstring(db, query, limit)).filter(r => r.score >= (minScore ?? 0));

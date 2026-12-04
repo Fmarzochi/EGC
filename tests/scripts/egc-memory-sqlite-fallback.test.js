@@ -182,6 +182,9 @@ async function runTests() {
         assert.deepStrictEqual(await ids('art'), [], 'a word inside another word is not a match, as it is not for FTS');
         assert.deepStrictEqual(await ids('partial'), [partial.id], 'the whole word is');
         assert.deepStrictEqual(await ids('quasar', 1), [quasar.id], 'five newer lessons sit above it, and the old scan of three times the limit never reached it');
+        const cafe = JSON.parse(await callTool(server, 'lesson_save', { content: 'The café on the corner closes at noon.', context: 'office routine' }));
+        assert.deepStrictEqual(await ids('cafe'), [cafe.id], 'diacritics fold as the FTS5 tokenizer folds them');
+        assert.deepStrictEqual(await ids('CAFÉ'), [cafe.id], 'and so does the case');
       } finally {
         await server.stop();
       }

@@ -201,8 +201,12 @@ export async function handleLessonRecall(db: Database, args: unknown) {
     // and the lessons that hold more of them first: the nearest a scan gets
     // to the ranked OR of searchLessons. Matching the whole query as one
     // substring found nothing for a query in other words than the lesson,
-    // and a substring per word would let "art" recall "partial".
-    const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) || []);
+    // and a substring per word would let "art" recall "partial". Case and
+    // diacritics are folded as the unicode61 tokenizer of FTS5 folds them,
+    // so "cafe" finds "Café" on both engines.
+    const wordsOf = (text: string): Set<string> => new Set(
+      text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().match(/[\p{L}\p{N}_]+/gu) || []
+    );
     const terms = [...wordsOf(query)];
     const rows = terms.length === 0 ? [] : await db.all<LessonRow[]>(
       `SELECT * FROM lessons

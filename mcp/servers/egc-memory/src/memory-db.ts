@@ -240,7 +240,7 @@ async function runMigrations(db: Database, dbDir: string) {
       table: 'lessons_fts',
       create: createLessonsSearchIndex,
       rebuild: rebuildLessonsSearchIndex,
-      fallbackNote: 'FTS5 unavailable for lessons, lesson_recall falls back to substring matching',
+      fallbackNote: 'FTS5 unavailable for lessons, lesson_recall falls back to matching whole words of the query',
     });
 
     // Migration 6: project_path column in lessons for per-project lesson scoping.
