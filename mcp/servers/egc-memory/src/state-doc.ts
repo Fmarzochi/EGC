@@ -37,6 +37,10 @@ export type StateUpdate = {
   projectPath: string;
   branch: string | null;
   author: string;
+  // The label of the machine that writes the update (`egc mesh label`), so a
+  // person with several machines sees where the latest version came from;
+  // the author alone is the same user name on all of them.
+  machine?: string | null;
   updated: string;
   context?: string;
   decisions?: StateEntry[];
@@ -248,7 +252,10 @@ export function buildStateDocument(update: StateUpdate, existing: StateDocument)
   const retired = settleRetired(marks, { retired: left, restored, at: update.updated });
   const header: HeaderField[] = [{ key: 'project', value: oneLine(update.projectPath) }];
   if (update.branch) header.push({ key: 'branch', value: oneLine(update.branch) });
-  header.push({ key: 'author', value: oneLine(update.author) }, { key: 'updated', value: update.updated });
+  header.push({ key: 'author', value: oneLine(update.author) });
+  const machine = typeof update.machine === 'string' ? oneLine(update.machine) : '';
+  if (machine) header.push({ key: 'machine', value: machine });
+  header.push({ key: 'updated', value: update.updated });
   if (retired.length > 0) header.push({ key: RETIRED_KEY, value: formatRetired(retired) });
   return { header, sections };
 }

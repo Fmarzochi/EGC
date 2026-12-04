@@ -131,6 +131,13 @@ async function main() {
     assert.deepStrictEqual(doc.other_sections['Global Memory'], ['shared lesson']);
   }));
 
+  tally(await test('toJson: carries the machine of the header, null when the document names none', () => {
+    assert.strictEqual(toJson(SAMPLE, 'project').machine, null);
+    const labelled = SAMPLE.replace('author: dev\n', 'author: dev\nmachine: laptop\n');
+    assert.strictEqual(parseHeader(labelled).machine, 'laptop');
+    assert.strictEqual(toJson(labelled, 'project').machine, 'laptop');
+  }));
+
   tally(await test('plain text: prints the stored document byte for byte', () => {
     const home = mktemp('egc-export-text-');
     const project = path.join(home, 'projects', 'orbit-tracker');
