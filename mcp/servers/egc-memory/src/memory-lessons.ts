@@ -196,19 +196,41 @@ export async function handleLessonRecall(db: Database, args: unknown) {
       machine_label: r.machine_label ?? null
     } as LessonRow)).map(presentLesson);
   } else {
-    const lowerQuery = query.toLowerCase();
-    const rows = await db.all<LessonRow[]>(
+    // Without FTS5 (the portable engine), the words the FTS query would take,
+    // any of them among the words of the content, the context or the tags,
+    // and the lessons that hold more of them first: the nearest a scan gets
+    // to the ranked OR of searchLessons. Matching the whole query as one
+    // substring found nothing for a query in other words than the lesson,
+    // and a substring per word would let "art" recall "partial". Case and
+    // diacritics are folded as the unicode61 tokenizer of FTS5 folds them,
+    // so "cafe" finds "Café" on both engines: the text is decomposed, the
+    // combining diacritics are dropped (a dotted capital I lowercases to an
+    // i and a dot above, a document from macOS may come decomposed), and the
+    // marks of the scripts that spell with them stay inside their words.
+    // A combining mark of the inherited script is a diacritic (an acute, a
+    // dot above); a mark of its own script (a vowel sign of Devanagari) is
+    // part of the word.
+    const diacritics = /(?=\p{M})\p{Script=Inherited}/gu;
+    const wordsOf = (text: string): Set<string> => new Set(
+      text.toLowerCase().normalize('NFD').replace(diacritics, '').match(/[\p{L}\p{N}\p{M}_]+/gu) || []
+    );
+    const terms = [...wordsOf(query)];
+    const rows = terms.length === 0 ? [] : await db.all<LessonRow[]>(
       `SELECT * FROM lessons
        WHERE archived = 0 AND confidence >= ?
-       ORDER BY confidence DESC, created_at DESC
-       LIMIT ?`,
-      [min_confidence, limit * 3]
+       ORDER BY confidence DESC, created_at DESC`,
+      [min_confidence]
     );
+    const termsIn = (row: LessonRow): number => {
+      const words = wordsOf(`${row.content}\n${row.context}\n${row.tags ?? ''}`);
+      return terms.filter(term => words.has(term)).length;
+    };
     matched = rows
-      .filter(r => r.content.toLowerCase().includes(lowerQuery) || r.context.toLowerCase().includes(lowerQuery) || (r.tags?.toLowerCase().includes(lowerQuery) ?? false))
+      .map(row => ({ row, hits: termsIn(row) }))
+      .filter(entry => entry.hits > 0)
+      .sort((a, b) => b.hits - a.hits)
       .slice(0, limit)
-      .map(mapLessonRow)
-      .map(presentLesson);
+      .map(entry => presentLesson(mapLessonRow(entry.row)));
   }
 
   const now = new Date().toISOString();
