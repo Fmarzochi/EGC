@@ -13,5 +13,15 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The advisories .github/audit-exceptions.json holds until their review
+      # date, the same list the npm audits honour. The assignment sits on its
+      # own line so that a script that fails fails the step under bash -e.
+      - name: Advisories held by the audit exceptions
+        id: held
+        run: |
+          ghsas=$(node scripts/ci/audit-exceptions.js --list-active)
+          echo "ghsas=$ghsas" >> "$GITHUB_OUTPUT"
       - name: Dependency Review
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          allow-ghsas: ${{ steps.held.outputs.ghsas }}
