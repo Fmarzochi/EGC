@@ -167,6 +167,26 @@ async function runTests() {
       }
     }));
 
+    tally(await test('the portable match is by whole words, reaches the tags, and scans every live lesson instead of the top rows', async () => {
+      const server = startServer(home, projectDir, 'wasm');
+      try {
+        await initialize(server, 'fallback-test');
+        const ids = async (query, limit) => JSON.parse(await callTool(server, 'lesson_recall', { query, ...(limit ? { limit } : {}) })).lessons.map(lesson => lesson.id);
+        const quasar = JSON.parse(await callTool(server, 'lesson_save', { content: 'Quasar jets point along the spin axis.', context: 'astronomy notes' }));
+        const tagged = JSON.parse(await callTool(server, 'lesson_save', { content: 'Check the certificate chain before blaming the proxy.', context: 'EGC mesh', tags: ['nebulatag', 'tls'] }));
+        const partial = JSON.parse(await callTool(server, 'lesson_save', { content: 'A partial answer is still an answer.', context: 'review habits' }));
+        for (const ordinal of ['one', 'two', 'three']) {
+          await callTool(server, 'lesson_save', { content: `Filler lesson ${ordinal} about nothing in particular.`, context: 'filler' });
+        }
+        assert.deepStrictEqual(await ids('nebulatag'), [tagged.id], 'a tag is a word of the lesson');
+        assert.deepStrictEqual(await ids('art'), [], 'a word inside another word is not a match, as it is not for FTS');
+        assert.deepStrictEqual(await ids('partial'), [partial.id], 'the whole word is');
+        assert.deepStrictEqual(await ids('quasar', 1), [quasar.id], 'five newer lessons sit above it, and the old scan of three times the limit never reached it');
+      } finally {
+        await server.stop();
+      }
+    }));
+
     tally(await test('back on the native engine, the FTS5 index is rebuilt and finds the decision stored on the portable engine', async () => {
       const native = Boolean(loadSqliteDriver());
       if (!native) {

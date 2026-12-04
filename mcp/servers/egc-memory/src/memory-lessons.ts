@@ -196,12 +196,14 @@ export async function handleLessonRecall(db: Database, args: unknown) {
       machine_label: r.machine_label ?? null
     } as LessonRow)).map(presentLesson);
   } else {
-    // Without FTS5 (the portable engine), the terms the FTS query would take,
-    // any of them present in the content, the context or the tags, and the
-    // lessons that hold more of them first: the nearest a substring search
-    // gets to the ranked OR of searchLessons. Matching the whole query as one
-    // substring found nothing for a query in other words than the lesson.
-    const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) || [])];
+    // Without FTS5 (the portable engine), the words the FTS query would take,
+    // any of them among the words of the content, the context or the tags,
+    // and the lessons that hold more of them first: the nearest a scan gets
+    // to the ranked OR of searchLessons. Matching the whole query as one
+    // substring found nothing for a query in other words than the lesson,
+    // and a substring per word would let "art" recall "partial".
+    const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) || []);
+    const terms = [...wordsOf(query)];
     const rows = terms.length === 0 ? [] : await db.all<LessonRow[]>(
       `SELECT * FROM lessons
        WHERE archived = 0 AND confidence >= ?
@@ -209,8 +211,8 @@ export async function handleLessonRecall(db: Database, args: unknown) {
       [min_confidence]
     );
     const termsIn = (row: LessonRow): number => {
-      const text = `${row.content}\n${row.context}\n${row.tags ?? ''}`.toLowerCase();
-      return terms.filter(term => text.includes(term)).length;
+      const words = wordsOf(`${row.content}\n${row.context}\n${row.tags ?? ''}`);
+      return terms.filter(term => words.has(term)).length;
     };
     matched = rows
       .map(row => ({ row, hits: termsIn(row) }))
