@@ -182,7 +182,7 @@ function planImport(opts, target, imported) {
   // stays, an import into an empty target brings its own.
   const header = {
     author: (current && current.header.author) || imported.header.author || os.userInfo().username,
-    machine: (current && current.header.machine) || imported.header.machine || null,
+    machine: current?.header.machine || imported.header.machine || null,
     retired,
   };
   return { mode, now, content: renderDocument(target, header, sections, now), summary: changeSummary(current ? current.sections : null, sections) };
