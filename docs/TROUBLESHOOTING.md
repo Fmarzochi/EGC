@@ -260,3 +260,47 @@ fnm use lts-latest
 ```
 
 Then re-run `egc`.
+
+---
+
+## `egc-memory` fails to start because `state.db-wal` holds uncheckpointed write-ahead data
+
+**Symptom:** `egc doctor` (or an AI client starting the MCP server) reports that `egc-memory` exited before answering `tools/list`:
+
+```text
+- [ERROR] egc-memory at .../mcp/servers/egc-memory/build/index.js: exited with code 1 before answering:
+  "msg":"Fatal startup error","error":"Error: ~/.egc/memory/state.db-wal holds 939392 bytes of write-ahead data that the portable engine cannot read; open the database once with a working native sqlite3 so it is checkpointed, or restore a clean copy, before using the portable engine."
+```
+
+**Cause:** A previous run (such as a dev checkout built against a native SQLite binding or an interrupted session) left uncheckpointed frames in `state.db-wal` alongside `state.db`. When EGC switches to or runs with the portable SQLite engine (for example after moving from a source checkout to the global `npm` install on Windows), the portable engine refuses to open a database with a non-empty WAL file so it does not silently discard uncheckpointed writes.
+
+**Fix:** Stop any AI client or `egc-memory` process using this store before you touch the files, and keep them stopped until the checkpoint is done. Back up `~/.egc/memory/` (`state.db`, `state.db-wal`, and `state.db-shm` if present), then checkpoint and truncate the WAL once with a native SQLite engine; confirm `state.db-wal` and `state.db-shm` are `0` bytes or absent before running `egc doctor` again. Resume the clients only after that.
+
+Using the `sqlite3` CLI on Linux/macOS:
+
+```bash
+sqlite3 "$HOME/.egc/memory/state.db" "PRAGMA wal_checkpoint(TRUNCATE);"
+```
+
+In PowerShell on Windows, with the `sqlite3` CLI on `PATH`, resolve the home directory the way `egc-memory` does (`HOME`, then `USERPROFILE`); the automatic `$HOME` variable of PowerShell always points at `USERPROFILE`:
+
+```powershell
+$egcHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
+sqlite3 (Join-Path $egcHome '.egc\memory\state.db') "PRAGMA wal_checkpoint(TRUNCATE);"
+```
+
+If the `sqlite3` CLI is not on `PATH` (common on Windows, and on minimal Linux images), use Python's built-in `sqlite3` module instead.
+
+On Linux/macOS:
+
+```bash
+python3 -c "import os, sqlite3, pathlib; home = os.environ.get('HOME') or os.environ.get('USERPROFILE') or str(pathlib.Path.home()); p = pathlib.Path(home) / '.egc/memory/state.db'; c = sqlite3.connect(p); print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()); c.close()"
+```
+
+On Windows (PowerShell):
+
+```powershell
+python -c "import os, sqlite3, pathlib; home = os.environ.get('HOME') or os.environ.get('USERPROFILE') or str(pathlib.Path.home()); p = pathlib.Path(home) / '.egc/memory/state.db'; c = sqlite3.connect(p); print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()); c.close()"
+```
+
+Once `state.db-wal` is flushed (`0` bytes or removed on close), run `egc doctor` to verify `egc-memory` answers `tools/list`, then reload any already-running AI client (for example `opencode reload` in OpenCode) so it spawns a fresh MCP server process. If the WAL file is corrupted and cannot be checkpointed, move `state.db-wal` and `state.db-shm` out of `~/.egc/memory/` (keep them with the backup) and restore `state.db` from a clean backup instead, because the portable engine refuses any non-empty sidecar.

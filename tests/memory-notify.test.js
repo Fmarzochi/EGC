@@ -16,6 +16,7 @@ const { execFileSync } = require('child_process');
 
 const { MEMORY_SERVER, startMemoryServer, initialize, callTool } = require('./fixtures/memory-server-client');
 const { suiteEnv } = require('./fixtures/suite-env');
+const { CLI_TIMEOUT_MS } = require('./fixtures/subprocess-timeouts');
 
 if (!fs.existsSync(MEMORY_SERVER)) {
   console.log(`[SKIP] memory server build not found under ${path.dirname(MEMORY_SERVER)}. Run 'npm run build' in mcp/servers/egc-memory first.`);
@@ -23,7 +24,10 @@ if (!fs.existsSync(MEMORY_SERVER)) {
 }
 
 const TEAM_CLI = path.join(__dirname, '..', 'scripts', 'team.js');
-const STEP_TIMEOUT_MS = 10000;
+// The scheduled sync runs a dozen git commands after its delay; a loaded
+// Windows runner took more than ten seconds for them (#2196), so the waits
+// use the shared hang budget instead of a figure measured on Linux.
+const STEP_TIMEOUT_MS = CLI_TIMEOUT_MS;
 const BASE_ENV = suiteEnv(process.env);
 // Fixed git locations before a PATH lookup.
 const GIT_BIN = [
