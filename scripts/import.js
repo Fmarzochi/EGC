@@ -178,11 +178,13 @@ function planImport(opts, target, imported) {
   const mode = opts.replace || !current ? 'replace' : 'merge';
   const now = new Date().toISOString();
   const { sections, retired } = mergeDocuments({ current, imported, mode, now });
-  // The machine travels like the author: the one the document already names
-  // stays, an import into an empty target brings its own.
+  // The machine travels like the author: an existing memory keeps the line it
+  // has, or none, and only an import into an empty target brings the one of
+  // the document. A memory without the line never takes the label of a
+  // machine that did not write it.
   const header = {
     author: (current && current.header.author) || imported.header.author || os.userInfo().username,
-    machine: current?.header.machine || imported.header.machine || null,
+    machine: current ? (current.header.machine || null) : (imported.header.machine || null),
     retired,
   };
   return { mode, now, content: renderDocument(target, header, sections, now), summary: changeSummary(current ? current.sections : null, sections) };

@@ -181,6 +181,21 @@ test('the machine travels like the author: an import into an empty memory brings
   }
 });
 
+test('a memory without a machine line does not take the one of a document merged into it', () => {
+  const box = sandbox();
+  try {
+    fs.writeFileSync(box.docPath('first.md'), FIRST);
+    fs.writeFileSync(box.docPath('second.md'), SECOND.replace('project: /somewhere/else\n', 'project: /somewhere/else\nmachine: desktop\n'));
+    assert.strictEqual(box.run(IMPORT, [box.docPath('first.md')]).status, 0);
+    assert.strictEqual(box.run(IMPORT, [box.docPath('second.md')]).status, 0);
+    const state = readState(box);
+    assert.match(state, /^author: someone$/m, 'the author of the memory stays');
+    assert.ok(!/^machine: /m.test(state), `no machine line came from the document:\n${state.split('\n').slice(0, 6).join('\n')}`);
+  } finally {
+    box.cleanup();
+  }
+});
+
 test('--replace writes the document in place of the memory', () => {
   const box = sandbox();
   try {
