@@ -374,6 +374,20 @@
     },
     {
       "adapter": "auggie-home",
+      "surface": "runtime",
+      "path": "~/.augment/scripts/",
+      "status": "egc",
+      "note": "EGC runtime: the scripts the tool's hook entries run (the session hooks and what they load)."
+    },
+    {
+      "adapter": "auggie-home",
+      "surface": "hooks",
+      "path": "~/.augment/settings.json",
+      "status": "documented",
+      "source": "https://docs.augmentcode.com/cli/hooks"
+    },
+    {
+      "adapter": "auggie-home",
       "surface": "state",
       "path": "~/.augment/egc/install-state.json",
       "status": "egc",
@@ -556,6 +570,20 @@
       "path": "~/.agents/plugins/egc-guardian/scripts/",
       "status": "egc",
       "note": "EGC runtime: the scripts the tool's hook or plugin entries run."
+    },
+    {
+      "adapter": "goose-home",
+      "surface": "hooks",
+      "path": "~/.agents/plugins/egc-session/hooks/hooks.json",
+      "status": "documented",
+      "source": "https://goose-docs.ai/docs/guides/context-engineering/hooks"
+    },
+    {
+      "adapter": "goose-home",
+      "surface": "runtime",
+      "path": "~/.agents/plugins/egc-session/scripts/",
+      "status": "egc",
+      "note": "EGC runtime: the session hooks of the egc-session plugin and what they load."
     },
     {
       "adapter": "goose-home",
@@ -1086,6 +1114,14 @@
       "path": "<project>/.devin/config.local.json",
       "status": "documented",
       "source": "https://docs.devin.ai/cli/extensibility/hooks"
+    },
+    {
+      "adapter": "trae-project",
+      "surface": "mcp",
+      "path": "<project>/.trae/mcp.json",
+      "status": "documented",
+      "source": "https://docs.trae.ai/ide/add-mcp-servers",
+      "note": "Project-scope MCP file of Trae, read once Project MCP is enabled in Settings > MCP (read on 2026-11-28): the standard mcpServers object with command, args and env. The global servers live in a file the Trae UI manages, at a path the docs do not name, so EGC writes only this one."
     },
     {
       "adapter": "windsurf-project",
@@ -1918,6 +1954,22 @@
     },
     {
       "adapter": "grok-home",
+      "surface": "hooks",
+      "path": "~/.grok/hooks/egc-session-start.json",
+      "status": "documented",
+      "source": "https://docs.x.ai/build/features/hooks",
+      "note": "The SessionStart hook, a passive event (no matcher, stdout ignored) with sessionId, cwd and workspaceRoot on stdin (read on 2026-11-28): pulls the Team Brain before the session when the team asks for it; the session reads the memory through get_state. EGC owns this whole file."
+    },
+    {
+      "adapter": "grok-home",
+      "surface": "hooks",
+      "path": "~/.grok/hooks/egc-stop.json",
+      "status": "documented",
+      "source": "https://docs.x.ai/build/features/hooks",
+      "note": "The Stop hook, a passive event (read on 2026-11-28): pushes the Team Brain after the response, whatever is new on its first run, with no record yet, then only when a state document changed since the last run. EGC owns this whole file."
+    },
+    {
+      "adapter": "grok-home",
       "surface": "library",
       "path": "~/.grok/egc/library/rules/",
       "status": "egc",
@@ -1976,6 +2028,24 @@
       "status": "documented",
       "source": "https://docs.x.ai/build/features/hooks",
       "note": "Personal hooks live in ~/.grok/hooks/*.json in the Claude Code shape; a PreToolUse hook on the Bash, Edit and Write tools denies with exit code 2 or {\"decision\": \"deny\"} (read on 2026-10-11). EGC owns this whole file.",
+      "variant": "GROK_HOME"
+    },
+    {
+      "adapter": "grok-home",
+      "surface": "hooks",
+      "path": "$GROK_HOME/hooks/egc-session-start.json",
+      "status": "documented",
+      "source": "https://docs.x.ai/build/features/hooks",
+      "note": "The SessionStart hook, a passive event (no matcher, stdout ignored) with sessionId, cwd and workspaceRoot on stdin (read on 2026-11-28): pulls the Team Brain before the session when the team asks for it; the session reads the memory through get_state. EGC owns this whole file.",
+      "variant": "GROK_HOME"
+    },
+    {
+      "adapter": "grok-home",
+      "surface": "hooks",
+      "path": "$GROK_HOME/hooks/egc-stop.json",
+      "status": "documented",
+      "source": "https://docs.x.ai/build/features/hooks",
+      "note": "The Stop hook, a passive event (read on 2026-11-28): pushes the Team Brain after the response, whatever is new on its first run, with no record yet, then only when a state document changed since the last run. EGC owns this whole file.",
       "variant": "GROK_HOME"
     },
     {
@@ -2544,6 +2614,21 @@
       "status": "documented",
       "source": "https://docs.letta.com/letta-code/skills",
       "note": "Letta Code reads skills from four scopes, this one computer-scoped and shared across all agents on the machine (read on 2026-10-13); the other three (agent-scoped MemFS, project-scoped .agents/skills/, bundled) are not written by this adapter."
+    },
+    {
+      "adapter": "letta-home",
+      "surface": "hooks",
+      "path": "~/.letta/settings.json",
+      "status": "documented",
+      "source": "https://docs.letta.com/letta-code/hooks",
+      "note": "User-level hooks in the Claude Code format, merged with the project ones (read on 2026-11-28): EGC adds SessionStart (the Team Brain pull when the team asks for it; event_type and working_directory on stdin) and Stop (the push after the response: whatever is new on its first run, then only when a state document changed since the last run), with no matcher. The rest of the file is the person's."
+    },
+    {
+      "adapter": "letta-home",
+      "surface": "runtime",
+      "path": "~/.letta/scripts/",
+      "status": "egc",
+      "note": "EGC runtime: the scripts the tool's hook entries run."
     },
     {
       "adapter": "letta-home",

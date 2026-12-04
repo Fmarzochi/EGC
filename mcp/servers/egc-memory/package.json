@@ -9,15 +9,16 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@nats-io/transport-node": "~3.4.0",
     "bonjour-service": "^1.4.4",
     "simple-git": "^4.1.0",
     "sqlite": "^5.1.1",
     "sqlite3": "^6.0.1",
-    "ws": "^8.23.0",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
     "typescript": "^7.0.2"
   },
@@ -29,6 +30,7 @@
     "@hono/node-server": "^2.1.6",
     "ip-address": "^10.7.2",
     "hono": "4.13.16",
-    "proxy-addr": "^2.0.8"
+    "proxy-addr": "^2.0.8",
+    "tar": "^8.0.2"
   }
 }

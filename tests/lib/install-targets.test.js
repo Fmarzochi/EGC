@@ -1680,13 +1680,17 @@ function runTests() {
       const scriptOf = name => path.join(targetRoot, 'scripts', 'hooks', name);
       const byJson = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
 
-      const hookOperations = plan.operations.filter(operation => operation.kind === 'merge-claude-settings-hooks');
+      const hookOperations = plan.operations.filter(operation => operation.kind === 'merge-claude-settings-hooks' && operation.hookEvent === 'PreToolUse');
       assert.deepStrictEqual(
         hookOperations.map(operation => [operation.hookEvent, operation.hookMatcher, operation.hookScriptPath, operation.destinationPath]).sort(byJson),
         [
           ['PreToolUse', '^(exec|edit|write|notebook_edit|multi_edit|apply_patch)$', scriptOf('windsurf-gateguard-adapter.js'), configPath],
           ['PreToolUse', '^exec$', scriptOf('windsurf-guardian-adapter.js'), configPath],
         ].sort(byJson)
+      );
+      assert.ok(
+        !plan.operations.some(operation => operation.hookEvent === 'pre_write_code' || operation.hookEvent === 'pre_run_command'),
+        'no hook entry of the plan uses a Cascade event'
       );
       assert.ok(plan.managedRoots.includes(path.resolve(path.dirname(configPath))), 'the folder of the Devin config is a root the install owns');
 
@@ -2916,6 +2920,117 @@ function runTests() {
     assert.strictEqual(hooksFileOperations.at(-1).hookEvent, 'copilot:hooks-version', 'the version of the Copilot hooks file is written after every entry');
   }));
 
+  tally(test('the hosts that read the Claude Code hook format register SessionStart and Stop beside their gates and scaffold the session runtime', () => {
+    const repoRoot = path.join(__dirname, '..', '..');
+    const homeDir = '/Users/example';
+    const projectRoot = '/Users/example/work/demo';
+    const cases = [
+      { target: 'qwen', hooksFile: path.join(projectRoot, '.qwen', 'settings.json'), root: path.join(projectRoot, '.qwen'), script: 'qwen-session-start.js' },
+      { target: 'codebuddy', hooksFile: path.join(projectRoot, '.codebuddy', 'settings.json'), root: path.join(projectRoot, '.codebuddy'), script: 'codebuddy-session-start.js' },
+      { target: 'junie', hooksFile: path.join(homeDir, '.junie', 'config.json'), root: path.join(homeDir, '.junie'), script: 'junie-session-start.js' },
+      { target: 'auggie', hooksFile: path.join(homeDir, '.augment', 'settings.json'), root: path.join(homeDir, '.augment'), script: 'auggie-session-start.js' },
+      { target: 'goose', hooksFile: path.join(homeDir, '.agents', 'plugins', 'egc-session', 'hooks', 'hooks.json'), root: path.join(homeDir, '.agents', 'plugins', 'egc-session'), script: 'goose-session-start.js' },
+      { target: 'droid', hooksFile: path.join(homeDir, '.factory', 'settings.json'), root: path.join(homeDir, '.factory'), script: 'droid-session-start.js' },
+    ];
+    for (const { target, hooksFile, root, script } of cases) {
+      const plan = planInstallTargetScaffold({ target, repoRoot, homeDir, projectRoot, modules: [] });
+      const sessionOperations = plan.operations.filter(operation => (
+        operation.kind === 'merge-claude-settings-hooks' && operation.destinationPath === hooksFile
+        && (operation.hookEvent === 'SessionStart' || operation.hookEvent === 'Stop')
+      ));
+      assert.deepStrictEqual(
+        sessionOperations.map(operation => [operation.hookEvent, operation.hookScriptPath]).sort(),
+        [['SessionStart', path.join(root, 'scripts', 'hooks', script)], ['Stop', path.join(root, 'scripts', 'hooks', 'team-sync-stop.js')]],
+        `${target}: SessionStart runs the wrapper of the host and Stop the shared push script, in ${hooksFile}`
+      );
+      for (const source of [`scripts/hooks/${script}`, 'scripts/hooks/team-sync-stop.js', 'scripts/lib/host-session-start.js', 'scripts/lib/session-start-adapter.js', 'scripts/lib/session-context-loader.js', 'scripts/lib/team-autosync.js', 'scripts/check-state-leak.js']) {
+        assert.ok(
+          plan.operations.some(operation => normalizedRelativePath(operation.sourceRelativePath) === source
+            && operation.destinationPath === path.join(root, ...source.split('/'))),
+          `${target}: ${source} is copied with its path kept, so the requires resolve`
+        );
+      }
+      const destinations = plan.operations.filter(operation => operation.kind !== 'merge-claude-settings-hooks').map(operation => operation.destinationPath);
+      assert.strictEqual(new Set(destinations).size, destinations.length, `${target}: no file is planned twice`);
+    }
+  }));
+
+  tally(test('Devin, Kimi Code, Mistral Vibe and Crush register the session hooks in their own files beside their gates and scaffold the session runtime', () => runWithoutConfigHomeVariables(() => {
+    const repoRoot = path.join(__dirname, '..', '..');
+    const homeDir = '/Users/example';
+    const projectRoot = '/Users/example/work/demo';
+    const previous = { KIMI_CODE_HOME: process.env.KIMI_CODE_HOME, VIBE_HOME: process.env.VIBE_HOME, CRUSH_GLOBAL_CONFIG: process.env.CRUSH_GLOBAL_CONFIG };
+    for (const name of Object.keys(previous)) delete process.env[name];
+    try {
+      // The Devin user config sits under ~/.config on Linux and macOS and
+      // under %APPDATA% on Windows: the module that places it says where.
+      const devinConfig = require('../../scripts/lib/devin-local-hooks').resolveDevinUserConfigPath(homeDir);
+      const cases = [
+        { target: 'windsurf', hooksFile: devinConfig, root: path.join(homeDir, '.codeium', 'windsurf'), script: 'devin-session-start.js', events: ['SessionStart', 'Stop'] },
+        { target: 'kimi', hooksFile: path.join(homeDir, '.kimi-code', 'config.toml'), root: path.join(homeDir, '.kimi-code'), script: 'kimi-session-start.js', events: ['kimi:session_start', 'kimi:stop'] },
+        { target: 'vibe', hooksFile: path.join(homeDir, '.vibe', 'hooks.toml'), root: path.join(homeDir, '.vibe'), script: 'vibe-session-start.js', events: ['vibe:session_start', 'vibe:post_agent'] },
+        { target: 'vibe-project', hooksFile: path.join(projectRoot, '.vibe', 'hooks.toml'), root: path.join(projectRoot, '.vibe'), script: 'vibe-session-start.js', events: ['vibe:session_start', 'vibe:post_agent'] },
+        { target: 'crush', hooksFile: path.join(homeDir, '.config', 'crush', 'crush.json'), root: path.join(homeDir, '.config', 'crush'), script: 'crush-session-start.js', events: ['crush:SessionStart', 'crush:TurnEnd'] },
+      ];
+      for (const { target, hooksFile, root, script, events } of cases) {
+        const plan = planInstallTargetScaffold({ target, repoRoot, homeDir, projectRoot, modules: [] });
+        const sessionOperations = plan.operations.filter(operation => (
+          operation.kind === 'merge-claude-settings-hooks' && operation.moduleId === 'egc-host-session-hook'
+        ));
+        assert.deepStrictEqual(
+          sessionOperations.map(operation => [operation.hookEvent, operation.destinationPath, operation.hookScriptPath, operation.hookMatcher]),
+          [
+            [events[0], hooksFile, path.join(root, 'scripts', 'hooks', script), undefined],
+            [events[1], hooksFile, path.join(root, 'scripts', 'hooks', 'team-sync-stop.js'), undefined],
+          ],
+          `${target}: the session start runs the wrapper of the host and the stop the shared push script, with no matcher, in ${hooksFile}`
+        );
+        for (const source of [`scripts/hooks/${script}`, 'scripts/hooks/team-sync-stop.js', 'scripts/lib/host-session-start.js', 'scripts/lib/session-start-adapter.js', 'scripts/lib/session-context-loader.js', 'scripts/lib/team-autosync.js', 'scripts/check-state-leak.js']) {
+          assert.ok(
+            plan.operations.some(operation => normalizedRelativePath(operation.sourceRelativePath) === source
+              && operation.destinationPath === path.join(root, ...source.split('/'))),
+            `${target}: ${source} is copied with its path kept, so the requires resolve`
+          );
+        }
+        const destinations = plan.operations.filter(operation => operation.kind !== 'merge-claude-settings-hooks').map(operation => operation.destinationPath);
+        assert.strictEqual(new Set(destinations).size, destinations.length, `${target}: no file is planned twice`);
+      }
+      const projectPlan = planInstallTargetScaffold({ target: 'windsurf-project', repoRoot, homeDir, projectRoot, modules: [] });
+      assert.ok(!projectPlan.operations.some(operation => operation.moduleId === 'egc-host-session-hook'), 'the Devin project config gets no session hook: the user config runs them in every project');
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value !== undefined) process.env[name] = value;
+      }
+    }
+  })));
+
+  tally(test('openhands-project registers session_start and stop beside the Guardian in .openhands/hooks.json and scaffolds the session runtime', () => {
+    const repoRoot = path.join(__dirname, '..', '..');
+    const projectRoot = '/workspace/app';
+    const root = path.join(projectRoot, '.openhands');
+    const hooksFile = path.join(root, 'hooks.json');
+    const plan = planInstallTargetScaffold({ target: 'openhands-project', repoRoot, projectRoot, homeDir: '/Users/example', modules: [] });
+    const merges = plan.operations.filter(operation => operation.kind === 'merge-claude-settings-hooks' && operation.destinationPath === hooksFile);
+    assert.deepStrictEqual(
+      merges.map(operation => [operation.hookEvent, operation.hookScriptPath, operation.hookMatcher]).sort(),
+      [
+        ['pre_tool_use', path.join(root, 'scripts', 'hooks', 'openhands-guardian-adapter.js'), undefined],
+        ['session_start', path.join(root, 'scripts', 'hooks', 'openhands-session-start.js'), undefined],
+        ['stop', path.join(root, 'scripts', 'hooks', 'team-sync-stop.js'), undefined],
+      ],
+      'the Guardian keeps its event (its terminal matcher lives in its handler), the session hooks take the snake_case events of the file and carry no matcher, every script under .openhands'
+    );
+    for (const source of ['scripts/hooks/openhands-session-start.js', 'scripts/hooks/team-sync-stop.js', 'scripts/lib/host-session-start.js', 'scripts/lib/session-start-adapter.js', 'scripts/lib/session-context-loader.js', 'scripts/lib/team-autosync.js', 'scripts/check-state-leak.js']) {
+      assert.ok(
+        plan.operations.some(operation => normalizedRelativePath(operation.sourceRelativePath) === source
+          && operation.destinationPath === path.join(root, ...source.split('/'))),
+        `${source} is copied with its path kept, so the requires resolve`
+      );
+    }
+    const destinations = plan.operations.filter(operation => operation.kind !== 'merge-claude-settings-hooks').map(operation => operation.destinationPath);
+    assert.strictEqual(new Set(destinations).size, destinations.length, 'no file is planned twice');
+  }));
+
   tally(test('COPILOT_HOME moves the whole Copilot root: the hooks file, the skills and the managed roots', () => {
     const repoRoot = path.join(__dirname, '..', '..');
     const homeDir = '/Users/example';
@@ -3823,6 +3938,40 @@ function runTests() {
     )), 'opencode scaffolds the write validator script for its plugin');
   }));
 
+  tally(test('trae-project writes the EGC MCP servers into .trae/mcp.json as a merge-json operation, in the mcpServers shape Trae documents', () => {
+    const repoRoot = path.join(__dirname, '..', '..');
+    const projectRoot = '/workspace/app';
+    const savedDisabled = process.env.EGC_DISABLED_MCPS;
+    const savedLegacyDisabled = process.env.ECC_DISABLED_MCPS;
+    delete process.env.EGC_DISABLED_MCPS;
+    delete process.env.ECC_DISABLED_MCPS;
+    try {
+      const plan = planInstallTargetScaffold({ target: 'trae', repoRoot, modules: [], projectRoot });
+      const merges = plan.operations.filter(operation => operation.kind === 'merge-json');
+      assert.strictEqual(merges.length, 1, 'one MCP merge for the project file');
+      const [merge] = merges;
+      assert.strictEqual(merge.destinationPath, path.join(projectRoot, '.trae', 'mcp.json'));
+      assert.strictEqual(merge.moduleId, 'egc-mcp-servers');
+      assert.deepStrictEqual(Object.keys(merge.mergePayload.mcpServers).sort(), ['egc-guardian', 'egc-memory']);
+      for (const name of ['egc-guardian', 'egc-memory']) {
+        assert.deepStrictEqual(merge.mergePayload.mcpServers[name], {
+          command: 'node',
+          args: [path.join(repoRoot, 'mcp', 'servers', name, 'build', 'index.js')],
+          env: {},
+        }, `${name} names the node command, the absolute path of its build and an empty env`);
+      }
+      process.env.EGC_DISABLED_MCPS = 'egc-guardian';
+      const partial = planInstallTargetScaffold({ target: 'trae', repoRoot, modules: [], projectRoot }).operations.filter(operation => operation.kind === 'merge-json');
+      assert.deepStrictEqual(Object.keys(partial[0].mergePayload.mcpServers), ['egc-memory'], 'a disabled server leaves the payload at planning time');
+      delete process.env.EGC_DISABLED_MCPS;
+      const withoutRepo = planInstallTargetScaffold({ target: 'trae', modules: [], projectRoot });
+      assert.ok(!withoutRepo.operations.some(operation => operation.kind === 'merge-json'), 'a plan with no repository root has no server path to write and gets no MCP merge');
+    } finally {
+      if (savedDisabled === undefined) delete process.env.EGC_DISABLED_MCPS; else process.env.EGC_DISABLED_MCPS = savedDisabled;
+      if (savedLegacyDisabled === undefined) delete process.env.ECC_DISABLED_MCPS; else process.env.ECC_DISABLED_MCPS = savedLegacyDisabled;
+    }
+  }));
+
   tally(test('resolves trae adapter root and install-state path from project root', () => {
     const adapter = getInstallTargetAdapter('trae');
     const projectRoot = '/workspace/app';
@@ -3889,7 +4038,7 @@ function runTests() {
       modules: [],
     });
 
-    const mergeOperations = plan.operations.filter(operation => operation.destinationPath === configJsonPath);
+    const mergeOperations = plan.operations.filter(operation => operation.destinationPath === configJsonPath && operation.hookEvent === 'PreToolUse');
     assert.strictEqual(mergeOperations.length, 2, 'Guardian and Crusher should each plan exactly one merge into ~/.junie/config.json');
     assert.ok(
       mergeOperations.every(operation => operation.hookEvent === 'PreToolUse' && operation.hookMatcher === 'Bash'),
@@ -4127,8 +4276,12 @@ function runTests() {
       modules: [{ id: 'workflow', paths: ['skills/workflow/tdd-workflow'] }],
     });
 
+    // The session marker under scripts/lib/crusher travels with the session
+    // hooks; the Token Crusher itself is crusher-hook.js and its PreToolUse
+    // entry, and neither is planned for Goose.
     assert.ok(
-      !plan.operations.some(operation => operation.destinationPath && operation.destinationPath.includes('crusher')),
+      !plan.operations.some(operation => (operation.destinationPath && path.basename(operation.destinationPath) === 'crusher-hook.js')
+        || (operation.hookScriptPath && operation.hookScriptPath.endsWith('crusher-hook.js'))),
       'Goose adapter should not register any Crusher-related operation'
     );
   }));
@@ -4364,7 +4517,7 @@ function runTests() {
       modules: [],
     });
 
-    const mergeOperations = plan.operations.filter(operation => operation.destinationPath === settingsJsonPath);
+    const mergeOperations = plan.operations.filter(operation => operation.destinationPath === settingsJsonPath && operation.hookEvent === 'PreToolUse');
     assert.strictEqual(mergeOperations.length, 2, 'Guardian and Crusher should each plan exactly one merge into .qwen/settings.json');
     assert.ok(
       mergeOperations.every(operation => operation.hookEvent === 'PreToolUse' && operation.hookMatcher === 'run_shell_command'),
@@ -5518,7 +5671,7 @@ function runTests() {
       modules: [],
     });
 
-    const mergeOps = plan.operations.filter(op => op.kind === 'merge-claude-settings-hooks');
+    const mergeOps = plan.operations.filter(op => op.kind === 'merge-claude-settings-hooks' && op.hookEvent === 'crush:PreToolUse');
     assert.strictEqual(mergeOps.length, 2, 'Should plan both Guardian and Crusher hook merge operations');
     const crushJsonPath = path.join(homeDir, '.config', 'crush', 'crush.json');
     assert.ok(mergeOps.every(op => op.destinationPath === crushJsonPath), 'Hooks should target crush.json');
@@ -5680,6 +5833,24 @@ function runTests() {
       assert.strictEqual(hooks[0].destinationPath, path.join(root, 'hooks', 'egc-guardian.json'));
       assert.strictEqual(hooks[0].hookScriptPath, path.join(root, 'scripts', 'hooks', 'grok-guardian-adapter.js'));
       assert.strictEqual(GUARDIAN_MATCHER, 'Bash|Edit|Write|run_terminal_command|monitor|search_replace|write', 'the Guardian judges the shell and the file writes, by Claude name and by Grok native name');
+      const { GROK_SESSION_HOOK_FILES } = require('../../scripts/lib/grok-hooks');
+      const sessionFiles = plan.operations.filter(op => op.kind === 'merge-claude-settings-hooks' && op.hookEvent !== OPERATION_DISPATCH_TAG);
+      assert.deepStrictEqual(
+        sessionFiles.map(op => [op.hookEvent, op.destinationPath, op.hookScriptPath]).sort(),
+        [
+          [GROK_SESSION_HOOK_FILES.SessionStart.tag, path.join(root, 'hooks', 'egc-session-start.json'), path.join(root, 'scripts', 'hooks', 'grok-session-start.js')],
+          [GROK_SESSION_HOOK_FILES.Stop.tag, path.join(root, 'hooks', 'egc-stop.json'), path.join(root, 'scripts', 'hooks', 'team-sync-stop.js')],
+        ],
+        'the two session hooks are whole files EGC owns beside the Guardian one, each naming its script under the root'
+      );
+      const { SESSION_HOOK_LIB_SOURCES } = require('../../scripts/lib/claude-settings-hook-copy-operations');
+      for (const source of ['scripts/hooks/grok-session-start.js', 'scripts/hooks/team-sync-stop.js', ...SESSION_HOOK_LIB_SOURCES]) {
+        assert.ok(
+          plan.operations.some(op => normalizedRelativePath(op.sourceRelativePath) === source && op.destinationPath === path.join(root, ...source.split('/'))),
+          `${source} is copied with its path kept, by the Guardian or by the session hooks, so the requires resolve`
+        );
+      }
+      assert.strictEqual(new Set(destinations).size, destinations.length, 'no file is planned twice: the session runtime leaves to the Guardian what it already plants');
       assert.deepStrictEqual(plan.managedRoots, [path.resolve(root)], 'grok-home manages only its own root');
     } finally {
       if (previous === undefined) delete process.env.GROK_HOME;
@@ -5754,6 +5925,35 @@ function runTests() {
       assert.strictEqual(handlers.inspect(operation), 'drifted');
       assert.deepStrictEqual(handlers.remove(operation), { changed: true });
       assert.ok(!fs.existsSync(operation.destinationPath), 'uninstall removes the file EGC owns');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
+  tally(test('the Grok session hook files are written whole on the passive events with no matcher and a timeout above the default, reported drifted when edited, and removed on uninstall', () => {
+    const fs = require('fs');
+    const { resolveHookOperationHandlers } = require('../../scripts/lib/claude-settings-hooks');
+    const { GROK_SESSION_HOOK_FILES, buildGrokSessionHookDocument } = require('../../scripts/lib/grok-hooks');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-grok-session-hook-'));
+    try {
+      for (const [event, file] of Object.entries(GROK_SESSION_HOOK_FILES)) {
+        const operation = { hookEvent: file.tag, destinationPath: path.join(dir, 'hooks', file.fileName), hookScriptPath: path.join(dir, 'scripts', 'hooks', `${event.toLowerCase()}.js`) };
+        const handlers = resolveHookOperationHandlers(file.tag);
+        assert.deepStrictEqual(handlers.apply(operation), { changed: true }, `${event}: written`);
+        const written = JSON.parse(fs.readFileSync(operation.destinationPath, 'utf8'));
+        assert.deepStrictEqual(written, buildGrokSessionHookDocument(event, operation.hookScriptPath));
+        const [entry] = written.hooks[event];
+        assert.strictEqual(entry.matcher, undefined, `${event}: a passive event takes no matcher`);
+        assert.strictEqual(entry.hooks[0].type, 'command');
+        assert.ok(entry.hooks[0].command.includes(`${event.toLowerCase()}.js`));
+        assert.ok(entry.hooks[0].timeout > 5, `${event}: the timeout leaves room for the sync, above Grok's default of 5 s`);
+        assert.deepStrictEqual(handlers.apply(operation), { changed: false }, `${event}: a second apply is a no-op`);
+        assert.strictEqual(handlers.inspect(operation), 'ok');
+        fs.writeFileSync(operation.destinationPath, '{"hooks":{}}');
+        assert.strictEqual(handlers.inspect(operation), 'drifted');
+        assert.deepStrictEqual(handlers.remove(operation), { changed: true });
+        assert.ok(!fs.existsSync(operation.destinationPath), `${event}: uninstall removes the file EGC owns`);
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -5921,9 +6121,15 @@ function runTests() {
         ['scripts', 'hooks', 'pre-bash-guardian-validate.js'],
         ['scripts', 'hooks', 'pre-write-guardian-validate.js'],
         ['scripts', 'hooks', 'pre-bash-crusher-rewrite.js'],
+        ['scripts', 'lib', 'session-start-adapter.js'],
+        ['scripts', 'lib', 'session-context-loader.js'],
+        ['scripts', 'lib', 'team-autosync.js'],
+        ['scripts', 'check-state-leak.js'],
+        ['scripts', 'hooks', 'mesh-events-inject.js'],
       ]) {
         assert.ok(destinations.includes(path.join(root, ...expected)), `${expected.join('/')} is planned`);
       }
+      assert.strictEqual(new Set(destinations).size, destinations.length, 'no file is planned twice: the session runtime leaves to the gates what they already plant');
       assert.ok(!destinations.some(destination => destination.startsWith(path.join(root, 'commands') + path.sep)), 'commands land as prompt templates, not under commands/');
       process.env.PI_CODING_AGENT_DIR = '~/pi-data';
       assert.strictEqual(adapter.resolveRoot({ homeDir }), path.join(homeDir, 'pi-data'), 'a leading tilde is the home directory');
@@ -5984,16 +6190,26 @@ function runTests() {
       ['scripts', 'hooks', 'pre-bash-guardian-validate.js'],
       ['scripts', 'hooks', 'pre-write-guardian-validate.js'],
       ['scripts', 'hooks', 'crusher-hook.js'],
+      ['scripts', 'hooks', 'droid-session-start.js'],
+      ['scripts', 'hooks', 'team-sync-stop.js'],
+      ['scripts', 'hooks', 'mesh-events-inject.js'],
     ]) {
       assert.ok(destinations.includes(path.join(root, ...expected)), `${expected.join('/')} is planned`);
     }
     assert.ok(!destinations.some(destination => destination.startsWith(path.join(root, 'droids'))), 'no Markdown agent lands among the custom droids');
+    const copies = plan.operations.filter(op => op.kind !== 'merge-claude-settings-hooks').map(op => op.destinationPath);
+    assert.strictEqual(new Set(copies).size, copies.length, 'no file is planned twice: the mesh notice script comes alone, its team sync already travels with the session hooks');
     const hooks = plan.operations.filter(op => op.destinationPath === path.join(root, 'settings.json'));
     assert.deepStrictEqual(hooks.map(op => [op.moduleId, op.hookEvent, op.hookMatcher]), [
       ['egc-bash-guardian-hook', 'PreToolUse', 'Execute'],
       ['claude-write-validator-hook', 'PreToolUse', 'Edit|Create|ApplyPatch'],
       ['egc-crusher-hook', 'PreToolUse', 'Execute'],
+      ['egc-host-session-hook', 'SessionStart', undefined],
+      ['egc-host-session-hook', 'Stop', undefined],
+      ['egc-mesh-notice-hook', 'UserPromptSubmit', undefined],
     ]);
+    const notice = hooks.find(op => op.hookEvent === 'UserPromptSubmit');
+    assert.strictEqual(notice.hookScriptPath, path.join(root, 'scripts', 'hooks', 'mesh-events-inject.js'), 'the UserPromptSubmit entry runs the shared notice script under the Droid root');
   }));
 
   tally(test('droid-home warns when ~/.factory is absent, naming the tool and its docs (#1493)', () => {
@@ -6187,9 +6403,10 @@ function runTests() {
     assert.ok(!destinations.includes(path.join(root, 'AGENTS.md')), 'AGENTS.md never lands at the live root: Letta Code does not read it');
   }));
 
-  tally(test('letta-home has no Guardian, Crusher or MCP registration: no documented hook surface or MCP config file for the Letta Code CLI (#1500)', () => {
+  tally(test('letta-home registers SessionStart and Stop in ~/.letta/settings.json with the session runtime under ~/.letta/scripts, and still no Guardian, Crusher or MCP registration (#1500)', () => {
     const repoRoot = path.join(__dirname, '..', '..');
     const homeDir = '/home/example';
+    const root = path.join(homeDir, '.letta');
 
     const plan = planInstallTargetScaffold({
       target: 'letta',
@@ -6198,12 +6415,29 @@ function runTests() {
       modules: [{ id: 'skills-core', paths: ['skills/ai/continuous-learning/SKILL.md'] }],
     });
 
-    assert.ok(!plan.operations.some(op => op.kind === 'merge-claude-settings-hooks'), 'no hook merge operation is planned');
-    assert.ok(
-      !plan.operations.some(op => op.destinationPath && /crusher|guardian/i.test(op.destinationPath)),
-      'no Guardian or Crusher script is planned'
+    const merges = plan.operations.filter(op => op.kind === 'merge-claude-settings-hooks');
+    assert.deepStrictEqual(
+      merges.map(op => [op.hookEvent, op.destinationPath, op.hookScriptPath, op.hookMatcher]).sort(),
+      [
+        ['SessionStart', path.join(root, 'settings.json'), path.join(root, 'scripts', 'hooks', 'letta-session-start.js'), undefined],
+        ['Stop', path.join(root, 'settings.json'), path.join(root, 'scripts', 'hooks', 'team-sync-stop.js'), undefined],
+      ],
+      'the two session hooks go into the user settings Letta reads, in the Claude Code format, with no matcher'
     );
-    assert.deepStrictEqual(plan.managedRoots, [path.resolve(homeDir, '.letta')], 'letta-home manages only its own root');
+    assert.ok(
+      !plan.operations.some(op => op.destinationPath && /guardian-validate|guardian-adapter|crusher-hook|crusher-rewrite/i.test(path.basename(op.destinationPath))),
+      'no Guardian or Crusher hook script is planned (the session marker under scripts/lib/crusher is part of the session runtime)'
+    );
+    const { SESSION_HOOK_LIB_SOURCES } = require('../../scripts/lib/claude-settings-hook-copy-operations');
+    for (const source of ['scripts/hooks/letta-session-start.js', 'scripts/hooks/team-sync-stop.js', ...SESSION_HOOK_LIB_SOURCES]) {
+      assert.ok(
+        plan.operations.some(op => normalizedRelativePath(op.sourceRelativePath) === source && op.destinationPath === path.join(root, ...source.split('/'))),
+        `${source} is copied with its path kept, so the requires resolve`
+      );
+    }
+    const destinations = plan.operations.filter(op => op.kind !== 'merge-claude-settings-hooks').map(op => op.destinationPath);
+    assert.strictEqual(new Set(destinations).size, destinations.length, 'no file is planned twice');
+    assert.deepStrictEqual(plan.managedRoots, [path.resolve(root)], 'letta-home manages only its own root');
   }));
 
   tally(test('letta-home warns when ~/.letta is absent, naming the tool and its docs (#1500)', () => {

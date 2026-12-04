@@ -17,10 +17,15 @@ const {
 } = require('./kiro-v3-guardian-hooks');
 const {
   GROK_GUARDIAN_ADAPTER_SOURCE_RELATIVE_PATH,
+  GROK_SESSION_HOOK_FILES,
+  GROK_SESSION_START_SOURCE_RELATIVE_PATH,
   OPERATION_DISPATCH_TAG: GROK_GUARDIAN_HOOK_FILE_TAG,
   resolveGrokGuardianHookFilePath,
+  resolveGrokSessionHookFilePath,
 } = require('./grok-hooks');
 const {
+  SESSION_START_EVENT,
+  STOP_EVENT,
   USER_PROMPT_SUBMIT_EVENT,
   PRE_TOOL_USE_EVENT,
   HOOK_OPERATION_KIND,
@@ -245,6 +250,29 @@ function createGrokGuardianHookFileOperation(targetRoot, hookScriptPath) {
   };
 }
 
+// The two session hooks of Grok Build, one owned file each under
+// <root>/hooks: SessionStart runs the Grok wrapper of the shared host session
+// start, Stop runs the shared team-sync-stop.js, both copied by
+// createHostSessionHookCopyOperations with their paths kept.
+function createGrokSessionHookFileOperations(targetRoot) {
+  const scripts = {
+    SessionStart: path.join(targetRoot, ...GROK_SESSION_START_SOURCE_RELATIVE_PATH.split('/')),
+    Stop: resolveTeamSyncStopHookScriptDestination(targetRoot),
+  };
+  const sources = { SessionStart: GROK_SESSION_START_SOURCE_RELATIVE_PATH, Stop: TEAM_SYNC_STOP_HOOK_SCRIPT_SOURCE_RELATIVE_PATH };
+  return Object.entries(GROK_SESSION_HOOK_FILES).map(([event, file]) => ({
+    kind: HOOK_OPERATION_KIND,
+    moduleId: HOST_SESSION_HOOK_MODULE_ID,
+    sourceRelativePath: sources[event],
+    destinationPath: resolveGrokSessionHookFilePath(targetRoot, event),
+    strategy: HOOK_OPERATION_KIND,
+    ownership: 'managed',
+    scaffoldOnly: false,
+    hookEvent: file.tag,
+    hookScriptPath: scripts[event],
+  }));
+}
+
 function createKiroV3GuardianHookFileOperation(targetRoot, hookScriptPath) {
   return {
     kind: HOOK_OPERATION_KIND,
@@ -391,7 +419,147 @@ function createAdapterStdinJsonCopyOperation(createRemappedOperation, targetRoot
   );
 }
 
+// The session hooks of the hosts that read the Claude Code hook format
+// (Copilot, Qwen Code, CodeBuddy, Junie, Auggie, Goose, Droid): SessionStart
+// restores the project memory and pulls the Team Brain when the team asks
+// for it, through the wrapper of the host; Stop pushes what changed, through
+// the shared team-sync-stop.js. What the two load travels with its paths
+// kept, so the requires resolve from <root>/scripts/hooks: the shared
+// session adapter and what restores, decrypts and propagates the state (the
+// list claude-home.js flattens into egc/lib), and the Team Brain sync.
+const HOST_SESSION_HOOK_MODULE_ID = 'egc-host-session-hook';
+const TEAM_SYNC_STOP_HOOK_SCRIPT_SOURCE_RELATIVE_PATH = 'scripts/hooks/team-sync-stop.js';
+const SESSION_HOOK_LIB_SOURCES = [
+  // What state-crypto.js, global-state.js, learning-store.js and
+  // resolve-egc-root.js load at the top: without them the restore and the
+  // sync fail silently where no gate planted them (Goose's own plugin).
+  'scripts/lib/hook-stdin.js',
+  'scripts/lib/utils.js',
+  'scripts/lib/utils-file.js',
+  'scripts/lib/utils-paths.js',
+  'scripts/lib/utils-platform.js',
+  'scripts/lib/utils-session.js',
+  'scripts/lib/host-session-start.js',
+  'scripts/lib/session-start-adapter.js',
+  'scripts/lib/dashboard-token.js',
+  'scripts/lib/crusher/session-marker.js',
+  'scripts/lib/session-context-loader.js',
+  'scripts/lib/branch-state.js',
+  'scripts/lib/global-state.js',
+  'scripts/lib/project-detect.js',
+  'scripts/lib/propagate-state.js',
+  'scripts/lib/state-crypto.js',
+  // The state consolidation the session loader runs when it finds them: a
+  // state file past the threshold is backed up and compacted on the host
+  // the way it is where the hooks run from the repository.
+  'scripts/lib/auto-consolidate.js',
+  'scripts/lib/state-consolidate.js',
+  'scripts/lib/learning-store.js',
+  'scripts/lib/team-config.js',
+  'scripts/lib/team-autosync.js',
+  'scripts/lib/team-mcp-client.js',
+  'scripts/lib/resolve-egc-root.js',
+  // propagate-state.js's commit-privacy guard shells out to this script; with
+  // the scripts/ prefix kept it lands where the runtime looks for it.
+  'scripts/check-state-leak.js',
+];
+
+function resolveTeamSyncStopHookScriptDestination(targetRoot) {
+  return path.join(targetRoot, ...TEAM_SYNC_STOP_HOOK_SCRIPT_SOURCE_RELATIVE_PATH.split('/'));
+}
+
+// A destination the target already plans, as the file itself or as a
+// directory above it: a selected module that copies scripts/lib whole
+// covers every file under it.
+function isPlannedDestination(plannedDestinations, destinationPath) {
+  for (const planned of plannedDestinations) {
+    if (destinationPath === planned || destinationPath.startsWith(planned + path.sep)) return true;
+  }
+  return false;
+}
+
+// The copies of the given sources with their paths kept under targetRoot; a
+// destination the target already plans (the gates share several of these
+// files, and a module may copy a whole folder) is left to that plan, so no
+// file is planned twice.
+function copyWithPathsKept(createRemappedOperation, targetRoot, sources, plannedDestinations) {
+  return sources
+    .map(sourceRelativePath => createRemappedOperation(
+      HOST_SESSION_HOOK_MODULE_ID,
+      sourceRelativePath,
+      path.join(targetRoot, ...sourceRelativePath.split('/')),
+      { strategy: 'preserve-relative-path' }
+    ))
+    .filter(operation => !isPlannedDestination(plannedDestinations, operation.destinationPath));
+}
+
+// The runtime the session work loads, alone: for a host whose session work
+// runs in its own process over the installed scripts (pi's extension) and
+// needs no wrapper and no stop script.
+function createSessionRuntimeCopyOperations(createRemappedOperation, targetRoot, plannedDestinations = new Set()) {
+  return copyWithPathsKept(createRemappedOperation, targetRoot, SESSION_HOOK_LIB_SOURCES, plannedDestinations);
+}
+
+// The copies of the session hooks and what they load, under targetRoot.
+function createHostSessionHookCopyOperations(createRemappedOperation, targetRoot, sessionStartSourceRelativePath, plannedDestinations = new Set()) {
+  return copyWithPathsKept(
+    createRemappedOperation,
+    targetRoot,
+    [sessionStartSourceRelativePath, TEAM_SYNC_STOP_HOOK_SCRIPT_SOURCE_RELATIVE_PATH, ...SESSION_HOOK_LIB_SOURCES],
+    plannedDestinations
+  );
+}
+
+function createSessionStartHookMergeOperationForDestination(destinationPath, hookScriptPath, sourceRelativePath) {
+  return {
+    kind: HOOK_OPERATION_KIND,
+    moduleId: HOST_SESSION_HOOK_MODULE_ID,
+    sourceRelativePath,
+    destinationPath,
+    strategy: HOOK_OPERATION_KIND,
+    ownership: 'managed',
+    scaffoldOnly: false,
+    hookEvent: SESSION_START_EVENT,
+    hookScriptPath,
+  };
+}
+
+function createStopHookMergeOperationForDestination(destinationPath, hookScriptPath) {
+  return {
+    kind: HOOK_OPERATION_KIND,
+    moduleId: HOST_SESSION_HOOK_MODULE_ID,
+    sourceRelativePath: TEAM_SYNC_STOP_HOOK_SCRIPT_SOURCE_RELATIVE_PATH,
+    destinationPath,
+    strategy: HOOK_OPERATION_KIND,
+    ownership: 'managed',
+    scaffoldOnly: false,
+    hookEvent: STOP_EVENT,
+    hookScriptPath,
+  };
+}
+
+// Everything a host needs for its session hooks: the copies under targetRoot
+// and the two entries in its hooks file (settings.json, config.json or a
+// plugin's hooks.json, whatever the host reads), in the Claude Code format.
+function createHostSessionHookOperations({ createRemappedOperation, targetRoot, hooksFilePath, sessionStartSourceRelativePath, plannedDestinations }) {
+  const sessionStartScript = path.join(targetRoot, ...sessionStartSourceRelativePath.split('/'));
+  return [
+    ...createHostSessionHookCopyOperations(createRemappedOperation, targetRoot, sessionStartSourceRelativePath, plannedDestinations),
+    createSessionStartHookMergeOperationForDestination(hooksFilePath, sessionStartScript, sessionStartSourceRelativePath),
+    createStopHookMergeOperationForDestination(hooksFilePath, resolveTeamSyncStopHookScriptDestination(targetRoot)),
+  ];
+}
+
 module.exports = {
+  HOST_SESSION_HOOK_MODULE_ID,
+  SESSION_HOOK_LIB_SOURCES,
+  TEAM_SYNC_STOP_HOOK_SCRIPT_SOURCE_RELATIVE_PATH,
+  createHostSessionHookCopyOperations,
+  createHostSessionHookOperations,
+  createSessionRuntimeCopyOperations,
+  createSessionStartHookMergeOperationForDestination,
+  createStopHookMergeOperationForDestination,
+  resolveTeamSyncStopHookScriptDestination,
   CRUSHER_HOOK_LIB_SOURCES,
   BASH_GUARDIAN_HOOK_LIB_SOURCES,
   createGateGuardHookMergeOperationForDestination,
@@ -404,6 +572,7 @@ module.exports = {
   createMeshNoticeHookMergeOperationForDestination,
   createKiroMeshHookFileOperation,
   createGrokGuardianHookFileOperation,
+  createGrokSessionHookFileOperations,
   createKiroV3GuardianHookFileOperation,
   resolveMeshNoticeHookScriptDestination,
   createBashGuardianScriptCopyOperations,

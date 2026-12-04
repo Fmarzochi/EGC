@@ -80,6 +80,8 @@ Status: **documented** paths are read by the tool per the linked source: its doc
 | commands | `~/.augment/commands/` | default | documented | <https://docs.augmentcode.com/cli/custom-commands> |  |
 | rules | `~/.augment/rules/` | default | documented | <https://docs.augmentcode.com/cli/rules> |  |
 | skills | `~/.augment/skills/` | default | documented | <https://docs.augmentcode.com/cli/skills> |  |
+| runtime | `~/.augment/scripts/` | default | egc |  | EGC runtime: the scripts the tool's hook entries run (the session hooks and what they load). |
+| hooks | `~/.augment/settings.json` | default | documented | <https://docs.augmentcode.com/cli/hooks> |  |
 | state | `~/.augment/egc/install-state.json` | default | egc |  | EGC runtime: the install state EGC writes to track the files it manages. |
 
 ## auggie-project
@@ -126,6 +128,8 @@ Status: **documented** paths are read by the tool per the linked source: its doc
 | library | `~/.agents/commands/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | hooks | `~/.agents/plugins/egc-guardian/hooks/hooks.json` | default | documented | <https://goose-docs.ai/docs/guides/context-engineering/hooks> |  |
 | runtime | `~/.agents/plugins/egc-guardian/scripts/` | default | egc |  | EGC runtime: the scripts the tool's hook or plugin entries run. |
+| hooks | `~/.agents/plugins/egc-session/hooks/hooks.json` | default | documented | <https://goose-docs.ai/docs/guides/context-engineering/hooks> |  |
+| runtime | `~/.agents/plugins/egc-session/scripts/` | default | egc |  | EGC runtime: the session hooks of the egc-session plugin and what they load. |
 | library | `~/.agents/rules/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | skills | `~/.agents/skills/` | default | documented | <https://goose-docs.ai/docs/guides/context-engineering/using-skills> |  |
 | state | `~/.agents/egc/goose-install-state.json` | default | egc |  | EGC runtime: the install state EGC writes to track the files it manages. |
@@ -257,6 +261,19 @@ Status: **documented** paths are read by the tool per the linked source: its doc
 | skills | `<project>/.devin/skills/` | default | documented | <https://docs.devin.ai/desktop/cascade/skills> |  |
 | state | `<project>/.devin/egc-install-state.json` | default | egc |  | EGC runtime: the install state EGC writes to track the files it manages. |
 
+## trae-project
+
+| Surface | Path | Variant | Status | Source | Note |
+| --- | --- | --- | --- | --- | --- |
+| mcp | `<project>/.trae/mcp.json` | default | documented | <https://docs.trae.ai/ide/add-mcp-servers> | Project-scope MCP file of Trae, read once Project MCP is enabled in Settings > MCP (read on 2026-11-28): the standard mcpServers object with command, args and env. The global servers live in a file the Trae UI manages, at a path the docs do not name, so EGC writes only this one. |
+| library | `<project>/.trae/agents/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
+| library | `<project>/.trae/commands/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
+| hooks | `<project>/.trae/hooks.json` | default | documented | <https://docs.trae.ai/ide/hook-configuration-reference> | The Chinese edition reads project hooks from the same $PROJECT_FOLDER/.trae/hooks.json and keeps ~/.trae-cn for its global hooks only (https://docs.trae.cn/ide_hook-configuration-reference, read on 2026-10-11), so TRAE_ENV=cn plans .trae too. On upgrade from an earlier install under <project>/.trae-cn, EGC removes only the copies that still match the bytes it wrote (an edited copy stays), removes only its own entries from <project>/.trae-cn/hooks.json, and keeps that install's state when it cannot be read. |
+| library | `<project>/.trae/rules/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
+| runtime | `<project>/.trae/scripts/` | default | egc |  | EGC runtime: the scripts the tool's hook or plugin entries run. |
+| skills | `<project>/.trae/skills/` | default | documented | <https://docs.trae.ai/ide/skills> | The Chinese edition reads project skills from the same .trae/skills/ and keeps ~/.trae-cn/skills for its global skills only (https://docs.trae.cn/ide/skills, read on 2026-10-11). |
+| state | `<project>/.trae/egc-install-state.json` | default | egc |  | EGC runtime: the install state EGC writes to track the files it manages. |
+
 ## amp-home
 
 | Surface | Path | Variant | Status | Source | Note |
@@ -310,18 +327,6 @@ Status: **documented** paths are read by the tool per the linked source: its doc
 | library | `~/AppData/Roaming/Zed/commands/` | win32 | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | library | `~/AppData/Roaming/Zed/rules/` | win32 | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | state | `~/AppData/Roaming/Zed/egc/install-state.json` | win32 | egc |  | EGC runtime: the install state EGC writes to track the files it manages. |
-
-## trae-project
-
-| Surface | Path | Variant | Status | Source | Note |
-| --- | --- | --- | --- | --- | --- |
-| library | `<project>/.trae/agents/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
-| library | `<project>/.trae/commands/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
-| hooks | `<project>/.trae/hooks.json` | default | documented | <https://docs.trae.ai/ide/hook-configuration-reference> | The Chinese edition reads project hooks from the same $PROJECT_FOLDER/.trae/hooks.json and keeps ~/.trae-cn for its global hooks only (https://docs.trae.cn/ide_hook-configuration-reference, read on 2026-10-11), so TRAE_ENV=cn plans .trae too. On upgrade from an earlier install under <project>/.trae-cn, EGC removes only the copies that still match the bytes it wrote (an edited copy stays), removes only its own entries from <project>/.trae-cn/hooks.json, and keeps that install's state when it cannot be read. |
-| library | `<project>/.trae/rules/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
-| runtime | `<project>/.trae/scripts/` | default | egc |  | EGC runtime: the scripts the tool's hook or plugin entries run. |
-| skills | `<project>/.trae/skills/` | default | documented | <https://docs.trae.ai/ide/skills> | The Chinese edition reads project skills from the same .trae/skills/ and keeps ~/.trae-cn/skills for its global skills only (https://docs.trae.cn/ide/skills, read on 2026-10-11). |
-| state | `<project>/.trae/egc-install-state.json` | default | egc |  | EGC runtime: the install state EGC writes to track the files it manages. |
 
 ## junie-home
 
@@ -424,6 +429,8 @@ Status: **documented** paths are read by the tool per the linked source: its doc
 | library | `~/.grok/egc/library/agents/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | library | `~/.grok/egc/library/commands/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | hooks | `~/.grok/hooks/egc-guardian.json` | default | documented | <https://docs.x.ai/build/features/hooks> | Personal hooks live in ~/.grok/hooks/*.json in the Claude Code shape; a PreToolUse hook on the Bash, Edit and Write tools denies with exit code 2 or {"decision": "deny"} (read on 2026-10-11). EGC owns this whole file. |
+| hooks | `~/.grok/hooks/egc-session-start.json` | default | documented | <https://docs.x.ai/build/features/hooks> | The SessionStart hook, a passive event (no matcher, stdout ignored) with sessionId, cwd and workspaceRoot on stdin (read on 2026-11-28): pulls the Team Brain before the session when the team asks for it; the session reads the memory through get_state. EGC owns this whole file. |
+| hooks | `~/.grok/hooks/egc-stop.json` | default | documented | <https://docs.x.ai/build/features/hooks> | The Stop hook, a passive event (read on 2026-11-28): pushes the Team Brain after the response, whatever is new on its first run, with no record yet, then only when a state document changed since the last run. EGC owns this whole file. |
 | library | `~/.grok/egc/library/rules/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | runtime | `~/.grok/scripts/` | default | egc |  | EGC runtime: the scripts the tool's hook or plugin entries run. |
 | context | `~/.grok/AGENTS.md` | default | documented | <https://docs.x.ai/build/features/project-rules> | Grok reads global rules from ~/.grok/ before the project ones, AGENTS.md first (read on 2026-10-11). |
@@ -432,6 +439,8 @@ Status: **documented** paths are read by the tool per the linked source: its doc
 | library | `$GROK_HOME/egc/library/agents/` | GROK_HOME | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | library | `$GROK_HOME/egc/library/commands/` | GROK_HOME | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | hooks | `$GROK_HOME/hooks/egc-guardian.json` | GROK_HOME | documented | <https://docs.x.ai/build/features/hooks> | Personal hooks live in ~/.grok/hooks/*.json in the Claude Code shape; a PreToolUse hook on the Bash, Edit and Write tools denies with exit code 2 or {"decision": "deny"} (read on 2026-10-11). EGC owns this whole file. |
+| hooks | `$GROK_HOME/hooks/egc-session-start.json` | GROK_HOME | documented | <https://docs.x.ai/build/features/hooks> | The SessionStart hook, a passive event (no matcher, stdout ignored) with sessionId, cwd and workspaceRoot on stdin (read on 2026-11-28): pulls the Team Brain before the session when the team asks for it; the session reads the memory through get_state. EGC owns this whole file. |
+| hooks | `$GROK_HOME/hooks/egc-stop.json` | GROK_HOME | documented | <https://docs.x.ai/build/features/hooks> | The Stop hook, a passive event (read on 2026-11-28): pushes the Team Brain after the response, whatever is new on its first run, with no record yet, then only when a state document changed since the last run. EGC owns this whole file. |
 | library | `$GROK_HOME/egc/library/rules/` | GROK_HOME | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | runtime | `$GROK_HOME/scripts/` | GROK_HOME | egc |  | EGC runtime: the scripts the tool's hook or plugin entries run. |
 | context | `$GROK_HOME/AGENTS.md` | GROK_HOME | documented | <https://docs.x.ai/build/features/project-rules> | Grok reads global rules from ~/.grok/ before the project ones, AGENTS.md first (read on 2026-10-11). |
@@ -527,6 +536,8 @@ Status: **documented** paths are read by the tool per the linked source: its doc
 | Surface | Path | Variant | Status | Source | Note |
 | --- | --- | --- | --- | --- | --- |
 | skills | `~/.letta/skills/` | default | documented | <https://docs.letta.com/letta-code/skills> | Letta Code reads skills from four scopes, this one computer-scoped and shared across all agents on the machine (read on 2026-10-13); the other three (agent-scoped MemFS, project-scoped .agents/skills/, bundled) are not written by this adapter. |
+| hooks | `~/.letta/settings.json` | default | documented | <https://docs.letta.com/letta-code/hooks> | User-level hooks in the Claude Code format, merged with the project ones (read on 2026-11-28): EGC adds SessionStart (the Team Brain pull when the team asks for it; event_type and working_directory on stdin) and Stop (the push after the response: whatever is new on its first run, then only when a state document changed since the last run), with no matcher. The rest of the file is the person's. |
+| runtime | `~/.letta/scripts/` | default | egc |  | EGC runtime: the scripts the tool's hook entries run. |
 | library | `~/.letta/egc/library/agents/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | library | `~/.letta/egc/library/commands/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |
 | library | `~/.letta/egc/library/rules/` | default | egc |  | EGC library folder: a reference copy of the prompt library that the tool does not load on its own. |

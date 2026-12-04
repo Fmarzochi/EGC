@@ -45,11 +45,26 @@ const {
   removeKiroV3GuardianHookFromFile,
 } = require('./kiro-v3-guardian-hooks');
 const {
+  GROK_SESSION_HOOK_FILES,
   OPERATION_DISPATCH_TAG: GROK_GUARDIAN_HOOK_FILE_TAG,
   applyGrokGuardianHookToFile,
+  applyGrokSessionHookToFile,
   inspectGrokGuardianHookFile,
+  inspectGrokSessionHookFile,
   removeGrokGuardianHookFromFile,
+  removeGrokSessionHookFromFile,
 } = require('./grok-hooks');
+
+// One handler trio per owned session file of Grok Build (SessionStart, Stop),
+// keyed by the tag the operation carries, each writing the whole file for its
+// event.
+const GROK_SESSION_HOOK_OPERATION_HANDLERS = Object.fromEntries(
+  Object.entries(GROK_SESSION_HOOK_FILES).map(([event, file]) => [file.tag, {
+    apply: operation => applyGrokSessionHookToFile(operation.destinationPath, operation.hookScriptPath, event),
+    remove: operation => removeGrokSessionHookFromFile(operation.destinationPath),
+    inspect: operation => inspectGrokSessionHookFile(operation.destinationPath, operation.hookScriptPath, event),
+  }])
+);
 const {
   OPERATION_DISPATCH_TAG: AMAZONQ_OPERATION_DISPATCH_TAG,
   applyAmazonQGuardianHookToFile,
@@ -58,9 +73,14 @@ const {
 } = require('./amazonq-guardian-hooks');
 const {
   PRE_TOOL_USE_EVENT: OPENHANDS_PRE_TOOL_USE_EVENT,
+  SESSION_START_EVENT: OPENHANDS_SESSION_START_EVENT,
+  STOP_EVENT: OPENHANDS_STOP_EVENT,
   applyOpenHandsGuardianHookToFile,
+  applyOpenHandsHookToFile,
   inspectOpenHandsGuardianHookFile,
+  inspectOpenHandsHookFile,
   removeOpenHandsGuardianHookFromFile,
+  removeOpenHandsHookFromFile,
 } = require('./openhands-guardian-hooks');
 const {
   ANTIGRAVITY_GUARDIAN_HOOK_TAG,
@@ -87,18 +107,22 @@ const {
   removeRoocodeDenylistFromFile,
 } = require('./vscode-denied-commands');
 const {
+  CRUSH_HOOK_OPERATION_HANDLERS,
   CRUSH_PRE_TOOL_USE_EVENT,
-  applyCrushHookToFile,
-  inspectCrushHookFile,
-  removeCrushHookFromFile,
+  CRUSH_SESSION_START_EVENT,
+  CRUSH_TURN_END_EVENT,
 } = require('./crush-settings-hooks');
 const {
   KIMI_HOOK_OPERATION_HANDLERS,
   KIMI_PRE_TOOL_EVENT,
+  KIMI_SESSION_START_EVENT,
+  KIMI_STOP_EVENT,
 } = require('./kimi-hooks-toml');
 const {
   VIBE_HOOK_OPERATION_HANDLERS,
+  VIBE_POST_AGENT_EVENT,
   VIBE_PRE_TOOL_EVENT,
+  VIBE_SESSION_START_EVENT,
 } = require('./vibe-hooks-toml');
 const {
   STOP_EVENT,
@@ -210,6 +234,7 @@ const HOOK_EVENT_OPERATION_HANDLERS = {
     remove: operation => removeGrokGuardianHookFromFile(operation.destinationPath),
     inspect: operation => inspectGrokGuardianHookFile(operation.destinationPath, operation.hookScriptPath),
   },
+  ...GROK_SESSION_HOOK_OPERATION_HANDLERS,
   [KIRO_V3_GUARDIAN_HOOK_FILE_TAG]: {
     apply: operation => applyKiroV3GuardianHookToFile(operation.destinationPath, operation.hookScriptPath),
     remove: operation => removeKiroV3GuardianHookFromFile(operation.destinationPath),
@@ -235,6 +260,19 @@ const HOOK_EVENT_OPERATION_HANDLERS = {
     apply: operation => applyOpenHandsGuardianHookToFile(operation.destinationPath, operation.hookScriptPath),
     remove: operation => removeOpenHandsGuardianHookFromFile(operation.destinationPath, operation.hookScriptPath),
     inspect: operation => inspectOpenHandsGuardianHookFile(operation.destinationPath, operation.hookScriptPath),
+  },
+  // The session hooks of OpenHands, in the same hooks.json and shape, under
+  // the snake_case events of that file and with no matcher: session_start
+  // restores the project memory, stop pushes the Team Brain.
+  [OPENHANDS_SESSION_START_EVENT]: {
+    apply: operation => applyOpenHandsHookToFile(operation.destinationPath, operation.hookScriptPath, OPENHANDS_SESSION_START_EVENT),
+    remove: operation => removeOpenHandsHookFromFile(operation.destinationPath, operation.hookScriptPath, OPENHANDS_SESSION_START_EVENT),
+    inspect: operation => inspectOpenHandsHookFile(operation.destinationPath, operation.hookScriptPath, OPENHANDS_SESSION_START_EVENT),
+  },
+  [OPENHANDS_STOP_EVENT]: {
+    apply: operation => applyOpenHandsHookToFile(operation.destinationPath, operation.hookScriptPath, OPENHANDS_STOP_EVENT),
+    remove: operation => removeOpenHandsHookFromFile(operation.destinationPath, operation.hookScriptPath, OPENHANDS_STOP_EVENT),
+    inspect: operation => inspectOpenHandsHookFile(operation.destinationPath, operation.hookScriptPath, OPENHANDS_STOP_EVENT),
   },
   [ANTIGRAVITY_GUARDIAN_HOOK_TAG]: {
     // EGC owns the whole egc-guardian named hook in Antigravity's hooks.json,
@@ -265,17 +303,21 @@ const HOOK_EVENT_OPERATION_HANDLERS = {
     remove: operation => removeRoocodeDenylistFromFile(operation.destinationPath),
     inspect: operation => inspectRoocodeDenylistFile(operation.destinationPath),
   },
-  [CRUSH_PRE_TOOL_USE_EVENT]: {
-    apply: operation => applyCrushHookToFile(operation.destinationPath, operation.hookScriptPath, operation.hookMatcher),
-    remove: operation => removeCrushHookFromFile(operation.destinationPath, operation.hookScriptPath),
-    inspect: operation => inspectCrushHookFile(operation.destinationPath, operation.hookScriptPath, operation.hookMatcher),
-  },
+  // Crush: flat entries in crush.json, under the event the operation names
+  // behind its crush: prefix (scripts/lib/crush-settings-hooks.js).
+  [CRUSH_PRE_TOOL_USE_EVENT]: CRUSH_HOOK_OPERATION_HANDLERS,
+  [CRUSH_SESSION_START_EVENT]: CRUSH_HOOK_OPERATION_HANDLERS,
+  [CRUSH_TURN_END_EVENT]: CRUSH_HOOK_OPERATION_HANDLERS,
   // Mistral Vibe: [[hooks]] tables in hooks.toml, by hook name
   // (scripts/lib/vibe-hooks-toml.js).
   [VIBE_PRE_TOOL_EVENT]: VIBE_HOOK_OPERATION_HANDLERS,
-  // Kimi Code CLI: a [[hooks]] table in config.toml, by the adapter its
+  [VIBE_SESSION_START_EVENT]: VIBE_HOOK_OPERATION_HANDLERS,
+  [VIBE_POST_AGENT_EVENT]: VIBE_HOOK_OPERATION_HANDLERS,
+  // Kimi Code CLI: [[hooks]] tables in config.toml, by the EGC script each
   // command runs (scripts/lib/kimi-hooks-toml.js).
   [KIMI_PRE_TOOL_EVENT]: KIMI_HOOK_OPERATION_HANDLERS,
+  [KIMI_SESSION_START_EVENT]: KIMI_HOOK_OPERATION_HANDLERS,
+  [KIMI_STOP_EVENT]: KIMI_HOOK_OPERATION_HANDLERS,
 };
 
 const SESSION_START_HOOK_OPERATION_HANDLERS = {
