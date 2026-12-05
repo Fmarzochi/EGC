@@ -124,12 +124,32 @@ async function runTests() {
       }
     });
 
-    await test('a lock left by a process that is gone is reclaimed at once', async () => {
+    await test('a lock left by a process that is gone is reclaimed at once, within a wait shorter than one poll', async () => {
       const gone = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
       heldBy(lockFile, gone.pid);
       const startedAt = Date.now();
-      await withTeamSyncLock(async () => {}, { lockFile, waitMs: 5000 });
+      await withTeamSyncLock(async () => {}, { lockFile, waitMs: 50 });
       assert.ok(Date.now() - startedAt < 2000, 'no waiting on a process that is gone');
+      assert.ok(!fs.existsSync(lockFile));
+    });
+
+    await test('a lock that names this process with a token it does not hold is a leftover of an earlier life of the PID, reclaimed', async () => {
+      heldBy(lockFile, process.pid);
+      const startedAt = Date.now();
+      let ran = false;
+      await withTeamSyncLock(async () => { ran = true; }, { lockFile, waitMs: 5000 });
+      assert.ok(ran && Date.now() - startedAt < 2000, 'no waiting on a leftover of this process');
+      assert.ok(!fs.existsSync(lockFile));
+    });
+
+    await test('a lock file left empty for over a minute, by a process killed while writing it, is reclaimed', async () => {
+      fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+      fs.writeFileSync(lockFile, '');
+      const anHourAgo = new Date(Date.now() - 3600000);
+      fs.utimesSync(lockFile, anHourAgo, anHourAgo);
+      let ran = false;
+      await withTeamSyncLock(async () => { ran = true; }, { lockFile, waitMs: 5000 });
+      assert.ok(ran, 'the sync ran over the abandoned file');
       assert.ok(!fs.existsSync(lockFile));
     });
 

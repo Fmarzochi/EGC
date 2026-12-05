@@ -470,24 +470,44 @@ async function runTests() {
       const late = new GitBackend(path.join(tempBase, 'brought-late'));
       await late.init({ backend: 'git', remote, branch: 'main' });
       fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'third.md'), '{"egcTeamEnvelope":2}\n');
+      fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'café.md'), '{"egcTeamEnvelope":2}\n');
       assert.strictEqual(await backend.push(), true);
       assert.strictEqual(await late.push(), false, 'nothing of its own to push');
-      assert.deepStrictEqual(await late.pull(), ['state/proj/third.md'], 'the pull after a push reads the remote instead of answering the pull of the init');
+      assert.deepStrictEqual(await late.pull(), ['state/proj/café.md', 'state/proj/third.md'], 'the pull after a push reads the remote instead of answering the pull of the init, and a path with a letter outside ASCII is named as it is');
       await late.destroy();
       await backend.destroy();
     });
 
-    await run('a checkout made anew at the same path gets its commit identity again', async () => {
+    await run('a checkout made anew at the same path, by this process or another, gets its commit identity again', async () => {
       const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'anew');
       stageOneEnvelope(repoDir);
       assert.strictEqual(await backend.push(), true, 'the first checkout commits with the identity it was given');
       await backend.destroy();
+      // Another process makes the checkout anew at the same path, without an
+      // identity: the one this process saw to is another file now.
       fs.rmSync(repoDir, { recursive: true, force: true });
+      fs.mkdirSync(repoDir, { recursive: true });
+      git(['init', '-q', '-b', 'main'], repoDir);
+      git(['remote', 'add', 'origin', remote], repoDir);
       const again = new GitBackend(repoDir);
       await again.init({ backend: 'git', remote, branch: 'main' });
       fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"turn":2}\n');
       assert.strictEqual(await again.push(), true, 'the checkout made anew commits too: its identity was written again');
       assert.ok(git(['config', '--local', '--get', 'user.email'], repoDir).endsWith('@egc.local'), 'the identity is in the new checkout');
+      await again.destroy();
+    });
+
+    await run('an identity the person set is kept, and only a key without a value is written', async () => {
+      const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'kept');
+      await backend.destroy();
+      git(['config', '--local', 'user.email', 'alice@example.com'], repoDir);
+      git(['config', '--local', 'user.name', ''], repoDir);
+      const again = new GitBackend(repoDir);
+      await again.init({ backend: 'git', remote, branch: 'main' });
+      stageOneEnvelope(repoDir);
+      assert.strictEqual(await again.push(), true, 'the commit has a name and an email');
+      assert.strictEqual(git(['config', '--local', '--get', 'user.email'], repoDir), 'alice@example.com', 'the email the person set is kept');
+      assert.ok(git(['config', '--local', '--get', 'user.name'], repoDir).length > 0, 'the empty name was written');
       await again.destroy();
     });
 
