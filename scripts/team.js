@@ -386,20 +386,24 @@ function remoteForOthers(dir) {
   };
 }
 
-// The account of this session, or what the environment says when the system
-// cannot tell (a container with an account number and no name).
+// The account of this session, or a placeholder when the system cannot tell
+// (a container with an account number and no name).
 function accountName() {
   try {
     return os.userInfo().username;
   } catch (_) {
-    return process.env.USER || process.env.USERNAME || 'you';
+    return 'you';
   }
 }
 
 // A value in a command line printed to be copied: quoted when it holds a
-// space or a quote, so it stays one argument.
+// space or a quote, so it stays one argument. A Windows path cannot hold a
+// quote and its backslashes stay as they are inside double quotes; elsewhere
+// the JSON form escapes both a quote and a backslash the way the shell reads
+// them back.
 function quoteArgument(value) {
-  return /[\s"']/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+  if (!/[\s"']/.test(value)) return value;
+  return process.platform === 'win32' ? `"${value}"` : JSON.stringify(value);
 }
 
 // Puts back the team configuration a refused init found: the file as it
