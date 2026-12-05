@@ -685,13 +685,16 @@ function repositoryRoot(projectPath: string): string {
 export function projectIdentity(projectPath: string): ProjectIdentity {
   const root = repositoryRoot(projectPath);
   const urls = detectRemoteUrls(projectPath);
-  const remote = normalizeRemoteUrl(urls.upstream || urls.origin || '', root);
+  const upstream = normalizeRemoteUrl(urls.upstream || '', root);
+  const origin = normalizeRemoteUrl(urls.origin || '', root);
+  // An upstream whose url is no address names nothing: the origin then names
+  // the project, as it does without an upstream.
+  const remote = upstream || origin;
   if (!remote) return { key: projectSlug(projectPath), kind: 'path', remote: null };
   const identity: ProjectIdentity = { key: remoteKey(remote), kind: 'remote', remote };
   // A fork keeps the address of its own: the documents written under it by
   // the versions before, when the fork was a project of its own, are read.
-  const own = urls.upstream ? normalizeRemoteUrl(urls.origin || '', root) : null;
-  if (own && own !== remote) identity.fork = { key: remoteKey(own), remote: own };
+  if (upstream && origin && origin !== upstream) identity.fork = { key: remoteKey(origin), remote: origin };
   return identity;
 }
 
@@ -721,6 +724,15 @@ export function flatStateFile(stateDir: string, projectPath: string): string {
 
 export function branchStateFile(stateDir: string, projectPath: string, branch: string): string {
   return path.join(stateDir, projectKey(projectPath), `${branchStateKey(branch)}.md`);
+}
+
+// The file a fork wrote for the branch as a project of its own, before the
+// repository it was forked from named it; null for a project that is not a
+// fork. Read until the fork is written again, which folds it into the
+// document of the original.
+export function forkBranchStateFile(stateDir: string, projectPath: string, branch: string): string | null {
+  const identity = projectIdentity(projectPath);
+  return identity.fork ? path.join(stateDir, identity.fork.key, `${branchStateKey(branch)}.md`) : null;
 }
 
 // A detached HEAD gets its own file keyed by the exact commit, never the

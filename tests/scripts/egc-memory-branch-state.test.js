@@ -169,6 +169,10 @@ function runIdentityTests(api) {
     assert.strictEqual(projectKey(fork), mirror.projectKey(fork), 'the hooks agree on the key');
     assert.deepStrictEqual(built.projectReadNames(fork), mirror.projectReadNames(fork), 'and on the names read, the own address of the fork included');
     assert.strictEqual(built.projectReadNames(fork).length, 3);
+    for (const config of ['[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n', '[remote "origin"]\n\turl = https://github.com/Someone/Repo.git\n[remote "upstream"]\n\turl = git@github.com:Owner/Repo.git\n', '[remote "origin"] [core]\n\turl = https://github.com/Owner/Repo.git\n']) {
+      assert.deepStrictEqual(built.remoteUrlsFromConfig(config), mirror.remoteUrlsFromConfig(config), `the two parsers agree on the remotes of ${JSON.stringify(config)}`);
+    }
+    assert.deepStrictEqual(built.remoteUrlsFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), { origin: null, upstream: 'https://github.com/other/fork.git' }, 'the url belongs to the last header of the line');
   });
 
   run('two checkouts of one repository share the state, documents keyed by the path are still read, and a worktree is the same project (#2063)', () => {

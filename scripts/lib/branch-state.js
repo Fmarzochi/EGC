@@ -638,13 +638,16 @@ function repositoryRoot(projectPath) {
 function projectIdentity(projectPath) {
   const root = repositoryRoot(projectPath);
   const urls = detectRemoteUrls(projectPath);
-  const remote = normalizeRemoteUrl(urls.upstream || urls.origin || '', root);
+  const upstream = normalizeRemoteUrl(urls.upstream || '', root);
+  const origin = normalizeRemoteUrl(urls.origin || '', root);
+  // An upstream whose url is no address names nothing: the origin then names
+  // the project, as it does without an upstream.
+  const remote = upstream || origin;
   if (!remote) return { key: projectSlug(projectPath), kind: 'path', remote: null };
   const identity = { key: remoteKey(remote), kind: 'remote', remote };
   // A fork keeps the address of its own: the documents written under it by
   // the versions before, when the fork was a project of its own, are read.
-  const own = urls.upstream ? normalizeRemoteUrl(urls.origin || '', root) : null;
-  if (own && own !== remote) identity.fork = { key: remoteKey(own), remote: own };
+  if (upstream && origin && origin !== upstream) identity.fork = { key: remoteKey(origin), remote: origin };
   return identity;
 }
 

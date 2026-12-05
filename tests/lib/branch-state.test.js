@@ -144,6 +144,11 @@ function runIdentityTests(tally) {
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\t# local mirror in C:\\repos\\origin\\\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'a backslash at the end of a comment continues nothing');
     assert.strictEqual(originUrlFromConfig('[core] [remote "origin"]\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'the last of several headers on one line is the section that opens');
     assert.strictEqual(originUrlFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), 'https://github.com/other/fork.git', 'the last of several headers on one line is the section that opens, here the upstream');
+    const { remoteUrlsFromConfig } = require('../../scripts/lib/branch-state');
+    assert.deepStrictEqual(remoteUrlsFromConfig('[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote "upstream"] # mirror\n\turl = https://github.com/other/fork.git\n'), { origin: null, upstream: 'https://github.com/other/fork.git' }, 'a header followed by a comment closes the section before it, and the url belongs to the upstream');
+    assert.deepStrictEqual(remoteUrlsFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), { origin: null, upstream: 'https://github.com/other/fork.git' }, 'the last of several headers on one line is the section that opens');
+    assert.deepStrictEqual(remoteUrlsFromConfig('[remote "origin"] [core]\n\turl = https://github.com/Owner/Repo.git\n'), { origin: null, upstream: null }, 'a header of another section closes the remote');
+    assert.deepStrictEqual(remoteUrlsFromConfig('[remote "origin"]\n\turl = https://github.com/Someone/Repo.git\n\turl = https://github.com/Twice/Repo.git\n[remote "upstream"]\n\turl = git@github.com:Owner/Repo.git\n'), { origin: 'https://github.com/Someone/Repo.git', upstream: 'git@github.com:Owner/Repo.git' }, 'the first url of each remote');
   }));
 
   tally(test('legacyBranchStateFile points at the directory the versions before the identity wrote, and projectReadNames lists the key before it', () => {
@@ -196,6 +201,10 @@ function runIdentityTests(tally) {
     git(upstreamOnly, `remote add upstream ${REMOTE_HTTPS}`);
     assert.strictEqual(projectKey(upstreamOnly), projectKey(original), 'an upstream without origin names the project too');
     assert.strictEqual(projectIdentity(upstreamOnly).fork, undefined, 'and leaves no address of a fork to read');
+    const brokenUpstream = makeRemoteRepo('main', FORK_HTTPS);
+    fs.appendFileSync(path.join(brokenUpstream, '.git', 'config'), '[remote "upstream"]\n\turl = https://\n');
+    assert.strictEqual(projectKey(brokenUpstream), projectKey(makeRemoteRepo('main', FORK_HTTPS)), 'an upstream whose url is no address leaves the origin naming the project');
+    assert.strictEqual(projectIdentity(brokenUpstream).fork, undefined, 'with no address of a fork to read');
   }));
 
   tally(test('detectOriginRemote reads the url of origin from the repository config, worktrees included', () => {

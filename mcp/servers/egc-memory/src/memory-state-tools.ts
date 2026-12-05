@@ -7,7 +7,8 @@ import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { log, ensurePrivateDir, hideEgcRootOnWindows } from './memory-logging';
 import { writeArbitrator, getMaintenanceState, setMaintenanceState, clearStaleMigrationLock, acquireMigrationLock } from './memory-db';
 import { resolveProjectPath } from './memory-project-path';
-import { flatStateFile, resolveHeadState, resolveStateRead, resolveStateWrite } from './branch-state';
+import { flatStateFile, forkBranchStateFile, resolveHeadState, resolveStateRead, resolveStateWrite } from './branch-state';
+import { mergeStateDocuments } from './sync/merge-sections';
 import { GLOBAL_APPENDIX_SECTIONS, buildGlobalAppendix, globalStateFilePath } from './global-state';
 import { resolveHome } from './home';
 import { BUS_SESSION_ID, announcePresenceBestEffort } from './memory-session-bus';
@@ -318,6 +319,16 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   return { content: [{ type: "text", text: `Project memory forgotten.\n${branchLine}File: ${filePath}\nThe team sync carries the deletion to your other machines; a write after it starts the memory anew; the mark stays.${mirrors}` }] };
 }
 
+// The document a fork wrote as a project of its own, folded into the
+// document of the original: it becomes a mark, with no entry retired, so the
+// entries it gave stand in the original and it is not folded again.
+function markFolded(forkFile: string, projectPath: string, branch: string | null, folded: StateDocument): void {
+  const author = process.env.USER || process.env.USERNAME || 'unknown';
+  const mark = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(folded) });
+  writeStateFile(forkFile, serializeStateDocument(mark), getEncKey());
+  writeHmac(forkFile, readStateFile(forkFile, getEncKey()), getIntegrityKey());
+}
+
 // The document at the path, or an empty one when there is none or it cannot
 // be read: a document that cannot be read is forgotten all the same.
 function readIfAny(filePath: string): StateDocument {
@@ -407,12 +418,21 @@ export async function handleUpdateState(db: Database, toolArgs: unknown) {
 
   await withStateMergeLock(filePath, () => {
     const resolved = resolveStateRead(getStateDir(), projPath, branch, detachedCommit);
-    const existing = readExistingStateOrRecover(resolved.filePath, args.force, 'project');
+    const found = readExistingStateOrRecover(resolved.filePath, args.force, 'project');
+    // A fork written since the repository it was forked from named it: the
+    // document the fork wrote as a project of its own joins the document of
+    // the original, section by section, and then becomes a mark, so it joins
+    // once and what is removed later does not come back from it.
+    const forkFile = branch ? forkBranchStateFile(getStateDir(), projPath, branch) : null;
+    const forkDoc = forkFile ? readIfAny(forkFile) : null;
+    const folding = forkFile !== null && forkDoc !== null && !isTombstone(forkDoc) && updatedTime(forkDoc) > 0;
+    const existing = folding && forkFile !== resolved.filePath ? parseStateDocument(mergeStateDocuments(serializeStateDocument(found), serializeStateDocument(forkDoc))) : found;
 
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     writeStateDoc(filePath, projPath, args, existing, branch);
     const writtenContent = readStateFile(filePath, getEncKey());
     writeHmac(filePath, writtenContent, getIntegrityKey());
+    if (folding && forkFile !== filePath) markFolded(forkFile, projPath, branch, forkDoc);
   });
   // Told as soon as the document is written: a propagation that fails on a
   // context file of a tool must not keep the sessions and the team from it.
