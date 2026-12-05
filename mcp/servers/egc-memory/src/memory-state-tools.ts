@@ -468,38 +468,28 @@ function readIfAny(filePath: string): StateDocument {
   }
 }
 
-// The mark written in place of the document, at a moment after whatever the
-// path holds by then and after the documents replaced with it (the one read
-// in its place, which may be a document of an older layout at another path,
-// and the other addresses of a fork), whose entries it retires; the caller
-// holds the lock of the path. Nothing is written when neither the path nor
-// any document replaced holds a memory (each is a mark, or nothing): a
-// second forget, from this session, another or another branch, changes
-// nothing. A mark already there is written again when a document replaced
-// is a memory, to carry its retired marks too. Returns whether the path held
-// a memory, forgotten now.
-function markDocument(filePath: string, projectPath: string, branch: string | null, replaced: readonly string[] = []): boolean {
-  const held = holdsMemory(filePath);
-  if (!held && !replaced.some(holdsMemory)) return false;
-  const current = readIfAny(filePath);
-  const others = replaced.map(file => readIfAny(file));
+// The mark written in place of the document at the path, at a moment after
+// that document and after the others forgotten with it (the one read in its
+// place, which may be a document of an older layout at another path, and the
+// other addresses of a fork), whose entries it retires; the caller holds the
+// lock of the path and read every document before any mark was written.
+function writeMark(filePath: string, projectPath: string, branch: string | null, current: StateDocument, others: readonly StateDocument[]): void {
   const author = process.env.USER || process.env.USERNAME || 'unknown';
   const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(current, ...others) }, current, ...others);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
   writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
-  return held;
 }
 
-// Whether the path holds a memory: a document that is not a mark. One that
-// cannot be read is a memory, forgotten all the same.
-function holdsMemory(filePath: string): boolean {
-  return fs.existsSync(filePath) && !isTombstone(readIfAny(filePath));
-}
-
-// The mark written under the lock of the path, as a write takes it.
-function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced: readonly string[] = []): Promise<boolean> {
-  return withStateMergeLock(filePath, () => markDocument(filePath, projectPath, branch, replaced));
+// The mark written under the lock of the path, as a write takes it; nothing
+// when the path holds the mark already: a second forget changes nothing.
+function writeTombstone(filePath: string, projectPath: string, branch: string | null): Promise<boolean> {
+  return withStateMergeLock(filePath, () => {
+    const current = readIfAny(filePath);
+    if (isTombstone(current)) return false;
+    writeMark(filePath, projectPath, branch, current, []);
+    return true;
+  });
 }
 
 type ResolvedRead = ReturnType<typeof resolveStateRead>;
@@ -525,7 +515,8 @@ async function forgetProjectDocuments(projPath: string, branch: string | null, d
   // is taken too, by looking again.
   const candidates = () => existingOthers([flat, read, ...forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit)], filePath);
   const others = candidates();
-  const marked = await withStateMergeLocks([filePath, ...others], () => {
+  // The document of the default branch is locked too while its entries are read for the mark.
+  const marked = await withStateMergeLocks([filePath, ...others, ...inherited], () => {
     if (attempt < OWN_FILES_ATTEMPTS && candidates().some(file => !others.includes(file))) return null;
     // Only what is locked is marked: a file that appeared on the last look
     // is left for the next forget. The document of the oldest layout is read
@@ -534,9 +525,18 @@ async function forgetProjectDocuments(projPath: string, branch: string | null, d
     // name of a branch may be of another branch with the same name once
     // sanitized, and is left alone then.
     const targets = others.filter(file => file === flat || isDocumentOfBranch(file, branch));
-    const written = [markDocument(filePath, projPath, branch, [...inherited, ...targets])];
-    for (const file of targets) written.push(markOrTell(file, projPath, branch, existingOthers([filePath, ...inherited, ...targets], file)));
-    return written.some(Boolean);
+    // Every document is read before any mark is written, so each mark
+    // carries the entries of all of them, a mark already there written again
+    // with the new retired marks. Nothing is written when none of them holds
+    // a memory (each is a mark, or nothing): a second forget, from this
+    // session, another or another branch, changes nothing.
+    const documents = new Map<string, StateDocument | null>([filePath, ...targets, ...inherited].map(file => [file, fs.existsSync(file) ? readIfAny(file) : null]));
+    if (![...documents.values()].some(doc => doc !== null && !isTombstone(doc))) return false;
+    const docOf = (file: string) => documents.get(file) ?? parseStateDocument('');
+    const othersOf = (file: string) => [...documents.keys()].filter(other => other !== file).map(docOf);
+    writeMark(filePath, projPath, branch, docOf(filePath), othersOf(filePath));
+    for (const file of targets) markOrTell(file, () => writeMark(file, projPath, branch, docOf(file), othersOf(file)));
+    return true;
   });
   return marked ?? forgetProjectDocuments(projPath, branch, detachedCommit, resolved, filePath, attempt + 1);
 }
@@ -555,12 +555,11 @@ function isDocumentOfBranch(file: string, branch: string | null): boolean {
 // The mark of an address of the fork, or of an older layout, written where
 // it can be; an address that cannot be written keeps its document and is
 // named in the log, and the others are marked all the same.
-function markOrTell(file: string, projectPath: string, branch: string | null, replaced: readonly string[]): boolean {
+function markOrTell(file: string, mark: () => void): void {
   try {
-    return markDocument(file, projectPath, branch, replaced);
+    mark();
   } catch (error) {
     log('WARN', 'forget_state: an address of the fork could not be marked and keeps its document', { file, error: String(error) });
-    return false;
   }
 }
 

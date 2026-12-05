@@ -215,9 +215,16 @@ async function runTests() {
       } finally {
         nameUpstream(fork);
       }
+      // The original writes while the address of the fork holds a mark; the
+      // next forget in the fork writes that mark again, carrying the entries
+      // of the original as retired.
+      await callTool(server, 'update_state', { project_path: original, decisions: [{ what: 'original anew', why: 'written by the original after the forget' }] });
+      const staleMark = fs.readFileSync(ofFork);
+      assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'), 'the memory of the original is forgotten from the fork');
+      assert.ok(!fs.readFileSync(ofFork).equals(staleMark), 'the mark under the address of the fork was written again with the entries of the original retired');
       await callTool(server, 'update_state', { project_path: fork, context: 'Started anew after the forget.', decisions: [{ what: 'anew', why: 'after the forget' }] });
       const anew = await callTool(server, 'get_state', { project_path: original });
-      assert.ok(anew.includes('anew') && !anew.includes('fork decision') && !anew.includes('clone decision'), `the memory starts anew for both:\n${anew}`);
+      assert.ok(anew.includes('anew') && !anew.includes('fork decision') && !anew.includes('clone decision') && !anew.includes('original anew'), `the memory starts anew for both:\n${anew}`);
       // A branch without a document of its own starts from the document of
       // the default branch, in a fork as anywhere.
       git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/feat/inherits']);
@@ -228,6 +235,16 @@ async function runTests() {
       } finally {
         git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
       }
+      // A forget on a branch without a document of its own forgets what that
+      // branch reads, and the default branch keeps its memory.
+      git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/feat/forgets-inherited']);
+      try {
+        assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'), 'the memory read from the default branch is forgotten on this branch');
+        assert.ok((await callTool(server, 'get_state', { project_path: fork })).includes('was forgotten on'), 'and this branch reads the mark');
+      } finally {
+        git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      }
+      assert.ok((await callTool(server, 'get_state', { project_path: fork })).includes('anew'), 'while the default branch keeps its memory');
     });
 
     await test('a document of the older layout of the fork joins too, and a lesson the fork saved on its own is found from the original after the next start', async () => {

@@ -304,6 +304,19 @@ function closingBracket(line) {
   return -1;
 }
 
+// The index of the quote that closes the one at `open`, a backslash escaping
+// the character after it; -1 when none does.
+function closingQuote(text, open) {
+  for (let index = open + 1; index < text.length; index += 1) {
+    if (text[index] === '\\') index += 1;
+    else if (text[index] === '"') return index;
+  }
+  return -1;
+}
+
+// The characters git allows in the name of a section.
+const SECTION_NAME = /^[a-z0-9.-]+$/;
+
 // A subsection name between quotes: a backslash escapes the next character
 // and is dropped, as git reads it.
 function unescapeSubsection(text) {
@@ -328,10 +341,13 @@ function configSection(line) {
   const rest = line.slice(close + 1).trim();
   const quote = inner.indexOf('"');
   if (quote >= 0) {
-    const lastQuote = inner.lastIndexOf('"');
-    // The closing quote ends the header, as git requires: [remote "origin" junk] opens no section.
-    if (lastQuote === quote || lastQuote !== inner.length - 1) return null;
-    return { name: inner.slice(0, quote).trim().toLowerCase(), subsection: unescapeSubsection(inner.slice(quote + 1, lastQuote)), rest };
+    const closing = closingQuote(inner, quote);
+    const name = inner.slice(0, quote).trim().toLowerCase();
+    // One name, then one quoted subsection whose closing quote ends the
+    // header, as git requires: [remote "origin" junk], [remote "origin"
+    // "extra"] and [remote x "origin"] open no section.
+    if (closing !== inner.length - 1 || !SECTION_NAME.test(name)) return null;
+    return { name, subsection: unescapeSubsection(inner.slice(quote + 1, closing)), rest };
   }
   const dot = inner.indexOf('.');
   if (dot >= 0) return { name: inner.slice(0, dot).trim().toLowerCase(), subsection: inner.slice(dot + 1).trim().toLowerCase(), rest };

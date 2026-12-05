@@ -2,10 +2,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { originUrlFromConfig, remoteUrlsFromConfig } from './git-config';
+import { remoteUrlsFromConfig } from './git-config';
 import type { RemoteUrls } from './git-config';
-export { originUrlFromConfig, remoteUrlsFromConfig };
-export type { RemoteUrls };
+export { originUrlFromConfig, remoteUrlsFromConfig } from './git-config';
+export type { RemoteUrls } from './git-config';
 
 export const DEFAULT_BRANCH_FILE = 'main.md';
 const BRANCH_FILE_PREFIX_LENGTH = 120;

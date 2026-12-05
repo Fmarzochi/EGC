@@ -11,6 +11,7 @@ const {
   projectSlug,
   normalizeRemoteUrl,
   detectOriginRemote,
+  detectRemoteUrls,
   projectIdentity,
   projectKey,
   sanitizeBranchName,
@@ -217,6 +218,22 @@ function runIdentityTests(tally) {
     assert.strictEqual(projectKey(worktree), projectKey(repo), 'a worktree is the same project as its repository');
     assert.strictEqual(detectOriginRemote(makeGitRepo('main')), null);
     assert.strictEqual(detectOriginRemote(makeTmpDir('egc-branch-state-norepo-')), null);
+    // A repository gone mid-read (its directory vanishing between the look
+    // that found it and the next) has no remote identity: the slug of the
+    // path names the project, as without a repository.
+    const vanishing = makeRemoteRepo('main', REMOTE_HTTPS);
+    const vanishingGitDir = path.join(path.resolve(vanishing), '.git');
+    const statSync = fs.statSync;
+    fs.statSync = (target, ...rest) => {
+      if (target === vanishingGitDir) throw Object.assign(new Error('gone mid-read'), { code: 'ENOENT' });
+      return statSync(target, ...rest);
+    };
+    try {
+      assert.deepStrictEqual(detectRemoteUrls(vanishing), { origin: null, upstream: null }, 'a repository gone mid-read has no remote identity');
+      assert.strictEqual(projectKey(vanishing), projectSlug(vanishing), 'and the slug of the path names the project');
+    } finally {
+      fs.statSync = statSync;
+    }
   }));
 
   tally(test('resolveStateRead keeps reading the documents keyed by the path slug after the upgrade, and writes under the remote key', () => {
