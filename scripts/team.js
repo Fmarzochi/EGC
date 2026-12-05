@@ -73,6 +73,7 @@ function showHelp() {
 EGC Team Memory: Sync state across teammates
 
 Usage:
+  egc team host [--dir <path>] [--branch <branch>] [--no-init] [--no-autosync]
   egc team init --backend <backend> --remote <url> [--branch <branch>] [--key [<hex>]] [--no-autosync]
   egc team invite [--port <n>] [--host <address>] [--no-announce]
   egc team join [<host:port>]
@@ -82,6 +83,9 @@ Usage:
   egc team status
 
 Commands:
+  host      Make this machine the vault of the team: a bare git repository under ~/.egc (or --dir),
+            the address the other machines use for it over SSH, and the team initialized here against
+            it in the same step, key included (--no-init makes the vault and prints the addresses alone)
   init      Configure a sync backend (e.g. git) and a remote URL
   invite    Hand the team to a new machine of yours by a short code: both screens show the same six
             digits, you confirm on both, and the key crosses sealed by the exchange (no key to copy)
@@ -102,8 +106,12 @@ Options:
               create a new team
   --branch    Git branch to use (default: main)
   --no-autosync  Leave the sync around the session off at init (it is on otherwise)
+  --dir       Where egc team host makes the vault (default: ~/.egc/team-vault.git)
+  --no-init   egc team host makes the vault and prints the addresses without touching the team of this machine
 
 Examples:
+  egc team host                        # this machine is the vault: repository, addresses, team and key
+  egc team host --dir /srv/egc-vault.git --no-init
   egc team init --backend git --remote git@github.com:org/egc-memory
   egc team init --backend git --remote git@github.com:org/egc-memory --branch team
   egc team init --backend git --remote git@github.com:org/egc-memory --key   # asks for the key, not shown
@@ -224,6 +232,69 @@ async function handleInit(args) {
     printPromptHint(err, console.log);
     console.log('The config file is saved. Run "egc team sync" to start syncing.');
   }
+}
+
+// `egc team host`: this machine becomes the vault of the team. A bare git
+// repository is made under the home (or at --dir) on the branch named, and
+// the addresses are printed: the path for this machine and the SSH address
+// the other machines use (they reach this one over SSH, with a key of theirs
+// authorized here). When this machine has no team yet, the team is
+// initialized here against the vault in the same command, key included, so
+// the first machine is done in one step; --no-init leaves that out. A vault
+// already there is kept as it is and its addresses are printed again.
+async function handleHost(args) {
+  const dir = path.resolve(optionValue(args, '--dir', path.join(os.homedir(), '.egc', 'team-vault.git')));
+  const branch = optionValue(args, '--branch', 'main');
+  const state = vaultState(dir);
+  if (state === 'other') {
+    console.error(`Error: ${dir} exists and is neither empty nor a bare git repository. Choose another place with --dir.`);
+    process.exit(1);
+  }
+  if (state === 'absent') {
+    fs.mkdirSync(dir, { recursive: true });
+    safeGit(['init', '--bare', '-q'], dir);
+    safeGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], dir);
+  }
+  const user = os.userInfo().username;
+  const host = os.hostname();
+  console.log(`Team vault on this machine${state === 'bare' ? ' (already there)' : ''}:
+  Vault:   ${dir}
+  Branch:  ${branch}
+  Here:    egc team init --backend git --remote ${dir}
+  Others:  egc team init --backend git --remote ${sshAddressOf(user, host, dir)} --key
+           (the key typed, not shown), or egc team join from an invitation of this machine (egc team invite)
+The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for ${user}, and git installed here. Away from home, put the address of your VPN in place of ${host}.`);
+  if (args.includes('--no-init')) return;
+  if (fs.existsSync(TEAM_CONFIG_PATH)) {
+    const config = readTeamConfig();
+    const remote = config && config.remote ? displayRemote(config.remote) : 'unreadable configuration';
+    console.log(`This machine is already in a team (remote: ${remote}): the vault is ready and the team was left as it is.`);
+    return;
+  }
+  const initArgs = ['--backend', 'git', '--remote', dir, '--branch', branch];
+  if (args.includes('--no-autosync')) initArgs.push('--no-autosync');
+  await handleInit(initArgs);
+}
+
+// What sits at the place of the vault: nothing or an empty directory, a bare
+// git repository, or something else.
+function vaultState(dir) {
+  if (!fs.existsSync(dir)) return 'absent';
+  if (!fs.statSync(dir).isDirectory()) return 'other';
+  if (fs.readdirSync(dir).length === 0) return 'absent';
+  try {
+    return safeGit(['rev-parse', '--is-bare-repository'], dir) === 'true' ? 'bare' : 'other';
+  } catch (_) {
+    return 'other';
+  }
+}
+
+// The address the other machines use for a vault on this one: an SSH URL
+// with the account, the host name and the absolute path (a Windows path
+// keeps its drive after the slash, the way git reads it).
+function sshAddressOf(user, host, dir) {
+  const posixPath = process.platform === 'win32' ? `/${dir.replace(/\\/g, '/')}` : dir;
+  return `ssh://${user}@${host}${posixPath}`;
 }
 
 // Puts back the team configuration a refused init found: the file as it
@@ -559,6 +630,10 @@ async function main() {
   }
 
   switch (firstArg) {
+    case 'host':
+      await handleHost(args);
+      break;
+
     case 'init':
       await handleInit(args);
       break;
