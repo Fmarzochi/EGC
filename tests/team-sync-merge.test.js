@@ -387,7 +387,7 @@ async function runTests() {
       assert.strictEqual(encryption.readStateFile(path.join(stateDir, relative), key), oldLayout, 'the local text is exactly as it was');
     });
 
-    run('the mark stays on the machine and in the shared tree, an older copy that meets it becomes the mark and nothing of it is staged back, and a copy written since stays and goes out', () => {
+    run('the mark stays on the machine and in the shared tree, an older copy that meets it becomes the mark and nothing of it is staged back, a copy written since stays and goes out, and the entries forgotten stay out of an older copy that meets the memory started anew', () => {
       const syncDir = path.join(dir, 'kept', 'sync', 'state');
       const stateDir = path.join(dir, 'kept', 'home', '.egc', 'state');
       const teamKey = crypto.randomBytes(32);
@@ -395,14 +395,17 @@ async function runTests() {
       const relative = path.join(`Repo--${'b'.repeat(64)}`, 'main.md');
       const dayMs = 24 * 60 * 60 * 1000;
       const live = (updated, text) => `# Project State\nproject: /y\nauthor: b\nupdated: ${updated}\n\n## Context\n\n${text}\n\n## Active Decisions\n- ${text}\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`;
-      const mark = stateDoc.serializeStateDocument(stateDoc.buildTombstone({ projectPath: '/y', branch: null, author: 'a', at: new Date(Date.now() - 40 * dayMs).toISOString() }));
+      const before = live(new Date(Date.now() - 20 * dayMs).toISOString(), 'from before');
+      // The mark, ten days old, of the document that held 'from before'.
+      const mark = stateDoc.serializeStateDocument(stateDoc.buildTombstone({ projectPath: '/y', branch: null, author: 'a', at: new Date(Date.now() - 10 * dayMs).toISOString() }, stateDoc.parseStateDocument(before)));
+      assert.ok(mark.includes('retired: '), `the mark retires the entries of the document forgotten:\n${mark}`);
       // What the shared tree holds, read by a machine that holds nothing.
       const shared = () => {
         const probe = fs.mkdtempSync(path.join(dir, 'kept', 'probe-'));
         teamSync.mergeTeamStateFrom(syncDir, probe, teamKey, key);
         return fs.existsSync(path.join(probe, relative)) ? encryption.readStateFile(path.join(probe, relative), key) : null;
       };
-      // The machine that forgot, forty days on: the mark is still its
+      // The machine that forgot, ten days on: the mark is still its
       // document, and still goes out when the tree lacks it.
       fs.mkdirSync(path.dirname(path.join(stateDir, relative)), { recursive: true });
       encryption.writeStateFile(path.join(stateDir, relative), mark, key);
@@ -414,26 +417,36 @@ async function runTests() {
       fs.rmSync(path.join(syncDir, relative));
       teamSync.stageTeamState(stateDir, syncDir, teamKey, key);
       assert.strictEqual(shared(), mark, 'the mark goes out again when the tree lacks it');
-      // A machine away for longer than that, with a copy from before the
-      // deletion: the mark it meets wins over the older copy, and nothing of
-      // the forgotten document is staged back.
+      // A machine away since before the deletion, with the copy from before:
+      // the mark it meets wins over the older copy, and nothing of the
+      // forgotten document is staged back.
       const away = path.join(dir, 'kept', 'away', '.egc', 'state');
       fs.mkdirSync(path.dirname(path.join(away, relative)), { recursive: true });
-      encryption.writeStateFile(path.join(away, relative), live(new Date(Date.now() - 50 * dayMs).toISOString(), 'from before'), key);
+      encryption.writeStateFile(path.join(away, relative), before, key);
       assert.strictEqual(teamSync.mergeTeamStateFrom(syncDir, away, teamKey, key).merged, 1, 'the older copy was replaced');
       assert.strictEqual(encryption.readStateFile(path.join(away, relative), key), mark, 'the older copy became the mark');
       teamSync.stageTeamState(away, syncDir, teamKey, key);
       assert.strictEqual(shared(), mark, 'the shared tree still holds the mark');
-      // A copy written since the deletion stays when the mark arrives, and
-      // goes out in place of the mark.
+      // A copy written since the deletion, from the mark as update_state
+      // writes it, stays when the mark arrives, and goes out in its place.
       const other = path.join(dir, 'kept', 'other', '.egc', 'state');
-      const written = live(new Date().toISOString(), 'anew');
+      const written = stateDoc.serializeStateDocument(stateDoc.buildStateDocument({ projectPath: '/y', branch: null, author: 'b', updated: new Date().toISOString(), context: 'anew', decisions: [{ what: 'anew' }] }, stateDoc.parseStateDocument(mark)));
       fs.mkdirSync(path.dirname(path.join(other, relative)), { recursive: true });
       encryption.writeStateFile(path.join(other, relative), written, key);
       teamSync.mergeTeamStateFrom(syncDir, other, teamKey, key);
       assert.strictEqual(encryption.readStateFile(path.join(other, relative), key), written, 'the copy written since the deletion stays');
       teamSync.stageTeamState(other, syncDir, teamKey, key);
       assert.strictEqual(shared(), written, 'and goes out in place of the mark');
+      // Another machine away since before the deletion meets the memory
+      // started anew: the entries forgotten stay out, as retired entries do.
+      const late = path.join(dir, 'kept', 'late', '.egc', 'state');
+      fs.mkdirSync(path.dirname(path.join(late, relative)), { recursive: true });
+      encryption.writeStateFile(path.join(late, relative), before, key);
+      teamSync.mergeTeamStateFrom(syncDir, late, teamKey, key);
+      teamSync.stageTeamState(late, syncDir, teamKey, key);
+      const afterLate = shared();
+      assert.ok(afterLate.includes('- anew') && !afterLate.includes('from before'), `the entries forgotten stay out of the memory started anew:\n${afterLate}`);
+      assert.ok(!encryption.readStateFile(path.join(late, relative), key).includes('from before'), 'and out of the machine that brought them');
     });
 
     run('the walkthrough end to end: two homes, one bare remote, both members write a decision between syncs, both decisions survive on both machines', () => {

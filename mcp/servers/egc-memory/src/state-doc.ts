@@ -128,13 +128,21 @@ export function isTombstone(doc: StateDocument): boolean {
 // The document after a forget: the header of a write (project, branch,
 // author, machine) with the moment of the deletion as its time and as its
 // mark, and every section empty.
-export function buildTombstone(mark: { projectPath: string; branch: string | null; author: string; machine?: string | null; at: string }): StateDocument {
+export function buildTombstone(mark: { projectPath: string; branch: string | null; author: string; machine?: string | null; at: string }, ...replaced: StateDocument[]): StateDocument {
   const header: HeaderField[] = [{ key: 'project', value: oneLine(mark.projectPath) }];
   if (mark.branch) header.push({ key: 'branch', value: oneLine(mark.branch) });
   header.push({ key: 'author', value: oneLine(mark.author) });
   const machine = typeof mark.machine === 'string' ? oneLine(mark.machine) : '';
   if (machine) header.push({ key: 'machine', value: machine });
   header.push({ key: 'updated', value: mark.at }, { key: DELETED_KEY, value: mark.at });
+  // The entries of the document forgotten are retired at the moment of the
+  // deletion, as the entries a write drops are: a copy from before the
+  // deletion that meets the memory started anew after the mark keeps them
+  // out, within the window and the cap of the retired marks.
+  const entries = replaced.flatMap(doc => Object.entries(doc.sections).filter(([heading]) => heading !== CONTEXT_SECTION).flatMap(([, lines]) => lines));
+  const marks = replaced.flatMap(doc => parseRetired(headerValue(doc, RETIRED_KEY)));
+  const retired = settleRetired(marks, { retired: entries, restored: [], at: mark.at });
+  if (retired.length > 0) header.push({ key: RETIRED_KEY, value: formatRetired(retired) });
   return { header, sections: emptySections() };
 }
 

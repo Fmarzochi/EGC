@@ -15,6 +15,7 @@ import { notifyMemoryChanged } from './memory-notify';
 import { loadOrCreateKey, writeHmac, verifyHmac } from './integrity';
 import { loadOrCreateEncKey, readStateFile, writeStateFile, quarantineUndecryptableStateFile } from './encryption';
 import { clearStateMirrors, propagateStateToTools } from './propagate';
+import type { PropagateResult } from './propagate';
 import { sweepExpired } from './working-memory';
 import { sanitizeStateFields, scrubPresentedLines, scrubStateFields } from './sanitize.js';
 import { runLessonDecaySweep } from './memory-lessons';
@@ -89,8 +90,11 @@ function writeStateDoc(filePath: string, projectPath: string, data: {
 // document it replaces, so a write in the same millisecond as the forget
 // before it, or a document that came from a machine whose clock runs ahead,
 // never ties with or outranks what replaces it when the copies are merged.
-function laterThan(existing: StateDocument): string {
-  return new Date(Math.max(Date.now(), updatedTime(existing) + 1)).toISOString();
+function laterThan(...replaced: StateDocument[]): string {
+  const floor = Math.max(...replaced.map(doc => updatedTime(doc))) + 1;
+  const at = new Date(Math.max(Date.now(), floor));
+  // A document stamped beyond what a date can hold is replaced at this moment.
+  return Number.isNaN(at.getTime()) ? new Date().toISOString() : at.toISOString();
 }
 
 export const GetStateSchema = z.object({
@@ -265,19 +269,18 @@ export const ForgetStateSchema = z.object({
 const FORGET_NEEDS_CONFIRM = 'Nothing forgotten: forget_state needs confirm: true. It erases the memory of the project (or the user-wide memory, with scope global) on this machine and, through the team sync, on your other machines; a write after it starts the memory anew.';
 
 // The memory of a project (or the user-wide memory) forgotten: the document
-// becomes the mark of its deletion, a header with the moment and no
-// sections, which the sessions of the machine are told about like any write
-// and the team sync carries to the other machines like any document, where
-// the merge takes it as the newer copy. A write after it starts the memory
-// anew; the mark leaves after thirty days, as a retired mark does. Nothing
-// is forgotten without confirm: true.
+// becomes the mark of its deletion, a header with the moment, the retired
+// marks of its entries and five empty sections, which the sessions of the
+// machine are told about like any write and the team sync carries to the
+// other machines like any document, where the merge takes it as the newer
+// copy. A write after it starts the memory anew; the mark stays. Nothing is
+// forgotten without confirm: true.
 export async function handleForgetState(db: Database, toolArgs: unknown) {
   const args = ForgetStateSchema.parse(toolArgs || {});
   if (args.confirm !== true) return { content: [{ type: "text", text: FORGET_NEEDS_CONFIRM }] };
   if (args.scope === 'global') {
     const globalFile = getGlobalStateFile();
-    if (!fs.existsSync(globalFile) || alreadyForgotten(globalFile)) return { content: [{ type: "text", text: 'Nothing to forget: there is no user-wide memory.' }] };
-    await writeTombstone(globalFile, 'global', null);
+    if (!fs.existsSync(globalFile) || !(await writeTombstone(globalFile, 'global', null))) return { content: [{ type: "text", text: 'Nothing to forget: there is no user-wide memory.' }] };
     await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: null, scope: 'global' });
     log('INFO', 'Global state forgotten');
     return { content: [{ type: "text", text: `User-wide memory forgotten.\nFile: ${globalFile}\nThe team sync carries the deletion to your other machines; a write with scope global starts it anew; the mark stays.` }] };
@@ -286,45 +289,68 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   const { branch, detachedCommit } = resolveHeadState(projPath);
   const resolved = resolveStateRead(getStateDir(), projPath, branch, detachedCommit);
   const where = branch ? ` on branch ${branch}` : '';
-  const nothing = { content: [{ type: "text", text: `Nothing to forget: no state for this project${where}.` }] };
-  if (resolved.source === 'none' || alreadyForgotten(resolved.filePath)) return nothing;
+  const nothing = `Nothing to forget: no state for this project${where}.`;
+  if (resolved.source === 'none') return { content: [{ type: "text", text: nothing }] };
   const filePath = resolveStateWrite(getStateDir(), projPath, branch, detachedCommit);
-  await writeTombstone(filePath, projPath, branch, resolved.filePath);
-  await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
-  // The mirrors in the context files of the tools carry nothing now.
-  clearStateMirrors(projPath);
+  const written = await writeTombstone(filePath, projPath, branch, resolved.filePath);
+  // A document of the older layout, keyed by the path, becomes the mark too:
+  // what was forgotten does not stay on disk under another name.
+  if (written && resolved.source === 'flat' && resolved.filePath !== filePath) await writeTombstone(resolved.filePath, projPath, branch);
+  if (written) await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
+  const mirrors = await clearMirrorsOfForgotten(filePath, projPath);
+  if (!written) return { content: [{ type: "text", text: `${nothing}${mirrors}` }] };
   log('INFO', 'Project state forgotten', { project: projPath, branch: branch || 'none' });
   const branchLine = branch ? `Branch: ${branch}\n` : '';
-  return { content: [{ type: "text", text: `Project memory forgotten.\n${branchLine}File: ${filePath}\nThe team sync carries the deletion to your other machines; a write after it starts the memory anew; the mark stays.` }] };
+  return { content: [{ type: "text", text: `Project memory forgotten.\n${branchLine}File: ${filePath}\nThe team sync carries the deletion to your other machines; a write after it starts the memory anew; the mark stays.${mirrors}` }] };
 }
 
-// Whether the document at the path is the mark of a deletion already; a
-// document that cannot be read is not, and is forgotten all the same.
-function alreadyForgotten(filePath: string): boolean {
+// The document at the path, or an empty one when there is none or it cannot
+// be read: a document that cannot be read is forgotten all the same.
+function readIfAny(filePath: string): StateDocument {
   try {
-    return isTombstone(readStateDoc(filePath));
+    return readStateDoc(filePath);
   } catch {
-    return false;
+    return parseStateDocument('');
   }
 }
 
 // The mark written in place of the document, under the same lock as a write,
-// at a moment after the document it replaces: the one found, which may be a
-// document of an older layout at another path.
-async function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced = filePath): Promise<void> {
+// at a moment after the document it replaces (the one found, which may be a
+// document of an older layout at another path) and after whatever the path
+// holds by then. Returns false, and writes nothing, when the path already
+// holds the mark: a second forget, from this session or another, changes
+// nothing.
+async function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced = filePath): Promise<boolean> {
+  let written = false;
   await withStateMergeLock(filePath, () => {
-    let existing = parseStateDocument('');
-    try {
-      existing = readStateDoc(replaced);
-    } catch {
-      // a document that cannot be read has no moment to come after
-    }
+    const current = readIfAny(filePath);
+    if (isTombstone(current)) return;
+    const found = replaced === filePath ? current : readIfAny(replaced);
     const author = process.env.USER || process.env.USERNAME || 'unknown';
-    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(existing) });
+    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(current, found) }, current, found);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
     writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
+    written = true;
   });
+  return written;
+}
+
+// The mirrors in the context files of the tools, emptied under the lock of
+// the document and only while the document is the mark: a write that ran
+// since has mirrors of its own. A context file that could not be written is
+// named in the answer; the memory is forgotten all the same.
+async function clearMirrorsOfForgotten(filePath: string, projectPath: string): Promise<string> {
+  let failure = '';
+  await withStateMergeLock(filePath, () => {
+    if (!isTombstone(readIfAny(filePath))) return;
+    try {
+      clearStateMirrors(projectPath);
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+  });
+  return failure ? `\nA context file could not be emptied: ${failure}` : '';
 }
 
 export async function handleUpdateState(db: Database, toolArgs: unknown) {
@@ -365,17 +391,23 @@ export async function handleUpdateState(db: Database, toolArgs: unknown) {
   // Told as soon as the document is written: a propagation that fails on a
   // context file of a tool must not keep the sessions and the team from it.
   await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
-  const mergedForPropagation = readStateDoc(filePath).sections;
-  const scrubbed = scrubStateFields({
-    context: (mergedForPropagation['Context'] ?? []).join('\n') || undefined,
-    decisions: (mergedForPropagation['Active Decisions'] || []).map(what => ({ what })),
-    next: mergedForPropagation['Next Session'] || undefined,
+  // The mirrors are written under the lock of the document, from the
+  // document as it is then: a forget that ran since leaves them empty, and a
+  // write that ran since leaves them its own.
+  let propagated: PropagateResult | null = null;
+  await withStateMergeLock(filePath, () => {
+    const mergedForPropagation = readStateDoc(filePath).sections;
+    const scrubbed = scrubStateFields({
+      context: (mergedForPropagation['Context'] ?? []).join('\n') || undefined,
+      decisions: (mergedForPropagation['Active Decisions'] || []).map(what => ({ what })),
+      next: mergedForPropagation['Next Session'] || undefined,
+    });
+    if (scrubbed.reasons.length > 0) {
+      log('WARN', 'update_state: suspicious stored entries withheld from propagation', { reasons: scrubbed.reasons });
+    }
+    propagated = propagateStateToTools({ projectPath: projPath, ...scrubbed.fields });
   });
-  if (scrubbed.reasons.length > 0) {
-    log('WARN', 'update_state: suspicious stored entries withheld from propagation', { reasons: scrubbed.reasons });
-  }
-  const propagated = propagateStateToTools({ projectPath: projPath, ...scrubbed.fields });
-  const propagatedTools = Object.entries(propagated)
+  const propagatedTools = Object.entries(propagated ?? {})
     .filter(([, p]) => p !== null)
     .map(([tool]) => tool);
 

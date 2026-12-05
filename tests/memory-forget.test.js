@@ -99,6 +99,18 @@ async function runTests() {
       assert.ok(nothing.includes('Nothing to forget'), nothing);
     });
 
+    await test('a document of the older layout, keyed by the path, is forgotten too, and nothing of it stays on disk', async () => {
+      const { flatStateFile } = require(path.join(path.dirname(MEMORY_SERVER), 'branch-state.js'));
+      const flat = flatStateFile(path.join(homeA, '.egc', 'state'), project);
+      fs.mkdirSync(path.dirname(flat), { recursive: true });
+      fs.writeFileSync(flat, `# Project State\nproject: ${project}\nauthor: old\nupdated: ${new Date(Date.now() - 60000).toISOString()}\n\n## Context\n\nThe old layout.\n\n## Active Decisions\n- legacy secret\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`);
+      assert.ok((await callTool(a, 'get_state', { project_path: project })).includes('legacy secret'), 'the document of the older layout is read');
+      const forgotten = await callTool(a, 'forget_state', { project_path: project, confirm: true });
+      assert.ok(forgotten.includes('Project memory forgotten'), forgotten);
+      assert.ok(!(await callTool(a, 'get_state', { project_path: project })).includes('legacy secret'), 'the memory is forgotten');
+      assert.ok(!fs.readFileSync(flat, 'utf8').includes('legacy secret'), 'the file of the older layout became the mark too');
+    });
+
     await test('a document forgotten on one machine reads as no state there and, after a sync each way, on the other; a write after it starts anew and comes back', async () => {
       // A context file of the project with a memory block written earlier:
       // the forget empties the block whether or not a write could refresh
