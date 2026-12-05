@@ -33,10 +33,36 @@ The automatic pull has a floor: several sessions starting on one machine within 
 ## Before you start
 
 - Node and git on every machine, and `egc` installed with the memory server built (`egc doctor` checks this).
-- An empty git repository that you own, for example a private repository on your git host. Use a private one: the files are sealed, but their directory names show the names of your repositories (not the host, the owner or your folders), or the last two folder names of a directory without an `origin`, and their file names the names of your branches.
+- A place for the vault that you own: a machine of yours that stays on, where `egc team host` makes it (see below), or an empty git repository, for example a private repository on your git host. Use a private one: the files are sealed, but their directory names show the names of your repositories (not the host, the owner or your folders), or the last two folder names of a directory without an `origin`, and their file names the names of your branches.
 - Credentials for that remote on every machine (an SSH key or a credential helper). `egc team sync` runs git without a terminal, so it cannot ask for a password.
 
 ## Set up the first machine
+
+On a machine of yours that stays on, one command makes the vault and the team:
+
+```text
+$ egc team host
+Team vault on this machine:
+  Vault:   ~/.egc/team-vault.git
+  Branch:  main
+  Here:    egc team init --backend git --remote ~/.egc/team-vault.git
+  Others:  egc team init --backend git --remote ssh://you@your-machine/home/you/.egc/team-vault.git --key
+           (the key typed, not shown), or egc team join from an invitation of this machine (egc team invite)
+The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for you, and git installed here. Away from home, put the address of your VPN in place of your-machine.
+Team initialized:
+  Backend: git
+  Remote:  ~/.egc/team-vault.git
+  Branch:  main
+  Autosync: on
+  Config:  ~/.egc/team.json
+Team key (share it out of band; teammates join with --key):
+  <64 hexadecimal characters>
+Sync backend configured successfully.
+```
+
+`--dir <path>` puts the vault elsewhere (a disk that is backed up, a folder the machines share), `--no-init` makes the vault and prints the addresses without touching the team of this machine, and a vault already there is kept and its addresses printed again. The other machines then use the SSH address with a key of theirs authorized on this one; with a team on this machine, they can also join by invitation (`egc team invite` here, `egc team join` there).
+
+With a repository on a git host instead:
 
 ```text
 $ egc team init --backend git --remote https://github.com/you/egc-memory.git
@@ -311,7 +337,7 @@ The git sync carries the memory between sessions. The mesh carries, in seconds, 
 
 The central is one process that listens on one port and holds the team key; it runs wherever Node.js 20 or later runs, and the machines reach it by an address. Without a central, the state of the Team Brain still syncs through the git remote; the presence, the events, the locks and the sessions of your other machines need the central. Pick one:
 
-1. **Your own computer.** `egc mesh serve --install` on the machine that is on the most. On a Mac or a Windows machine, keep it from sleeping while it serves the others (Energy settings, or Sleep set to Never); on Linux, `loginctl enable-linger` keeps the service up with nobody logged in. The other machines on the same network find it with `egc mesh connect` and no address.
+1. **Your own computer.** `egc mesh serve --install` on the machine that is on the most. On a Mac or a Windows machine, keep it from sleeping while it serves the others (Energy settings, or Sleep set to Never); on Linux, `loginctl enable-linger` keeps the service up with nobody logged in. The other machines on the same network find it with `egc mesh connect` and no address. The vault of the git sync can live on that machine too: `egc team host` makes it there and prints the SSH address the other machines use.
 2. **A device that stays on.** A Raspberry Pi or a NAS that runs Node.js 20 or later: install EGC there (`npm install -g @egchq/egc`), join the team (`egc team join` from an invitation, or `egc team init --backend git --remote <your remote> --key`, the key typed) and run the same `egc mesh serve --install`. A NAS that only runs containers: build the image of this repository on the NAS (`docker build -t egc -f docker/Dockerfile .`) and give the central a volume with the team configuration, copied once from a machine of the team over SSH and the standard input, so the key is never on a command line and the image needs no git; the image owns its home, so a new volume mounted there is writable without root. From the machine of the team: `cat ~/.egc/team.json | ssh <nas> "docker run --rm -i -v egc-central:/home/node/.egc egc sh -c 'cat > /home/node/.egc/team.json && chmod 600 /home/node/.egc/team.json'"`. Then, on the NAS, keep the central up: `docker run -d --name egc-central --restart unless-stopped -p 47470:47470 -v egc-central:/home/node/.egc egc node scripts/egc.js mesh serve --host 0.0.0.0 --no-announce`. A container does not announce itself on your network, so the machines connect by the address of the NAS: `egc mesh connect <nas>:47470`.
 3. **A server of yours (a VPS).** Any provider works, since the central is only an address: on the server, install Node.js 20 or later and EGC, join the team with `egc team init --backend git --remote <your remote> --key` (the key typed, not pasted), and run `egc mesh serve --install --host 0.0.0.0 --no-announce` with `loginctl enable-linger`. Open TCP 47470 to your machines in the firewall of the provider (on Oracle Cloud, in the security list of the subnet and in the firewall inside the Ubuntu image, both). Each machine connects with `egc mesh connect <server>:47470`. What crosses is sealed end to end, so a plain `ws://` address leaks who talks to whom, when and how much, not what is said; where that matters, put a reverse proxy with TLS in front and connect to its `wss://` address.
 4. **The vault in GitHub, GitLab or Gitea.** This is where the record lives, not where the central runs: the git remote is what the machines reconcile against, with or without a central, and the central only adds the real time. Keep the remote where you already keep code, private, and run the central at home (1), on a device (2) or on a server (3). A machine that is often offline keeps its state up to date through the remote alone.
