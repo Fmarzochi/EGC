@@ -407,43 +407,62 @@ function isConfigComment(line: string): boolean {
   return !line || line.startsWith('#') || line.startsWith(';');
 }
 
-// The first url of [remote "origin"] in the text of a git config, read as
-// git reads it; include directives are not followed, so an origin declared
-// only in an included file is not seen, and the project then keeps its
-// path slug.
-export function originUrlFromConfig(config: string): string | null {
-  let inOrigin = false;
+// The first url of [remote "origin"] and of [remote "upstream"] in the text
+// of a git config, read as git reads it; include directives are not
+// followed, so a remote declared only in an included file is not seen.
+export function remoteUrlsFromConfig(config: string): RemoteUrls {
+  const urls: RemoteUrls = { origin: null, upstream: null };
+  let remote: keyof RemoteUrls | null = null;
   for (const rawLine of configLines(config)) {
     let line = rawLine.trim();
     if (isConfigComment(line)) continue;
     // Git reads any number of headers on one line, then an assignment.
     for (let section = configSection(line); section; section = configSection(line)) {
-      inOrigin = section.name === 'remote' && section.subsection === 'origin';
+      remote = section.name === 'remote' && (section.subsection === 'origin' || section.subsection === 'upstream') ? section.subsection : null;
       line = section.rest;
     }
-    if (isConfigComment(line) || !inOrigin) continue;
+    if (isConfigComment(line) || remote === null || urls[remote]) continue;
     const url = configEntry(line, 'url');
-    if (url) return url;
+    if (url) urls[remote] = url;
   }
-  return null;
+  return urls;
 }
 
-// The url of the origin remote as the config of the repository states it,
-// or null outside a repository, without an origin or when the config cannot
-// be read. Read from the config file, like HEAD: no git on PATH is needed.
+// The url that names the project: the one of [remote "upstream"] when the
+// checkout is a fork (a fork and the repository it was forked from share one
+// memory), else the one of [remote "origin"]; null when the config names
+// neither, and the project then keeps its path slug.
+export function originUrlFromConfig(config: string): string | null {
+  const urls = remoteUrlsFromConfig(config);
+  return urls.upstream ?? urls.origin;
+}
+
+// The url that names the project as the config of the repository states it
+// (see originUrlFromConfig), or null outside a repository, without a remote
+// or when the config cannot be read.
 export function detectOriginRemote(projectPath: string): string | null {
+  const urls = detectRemoteUrls(projectPath);
+  return urls.upstream ?? urls.origin;
+}
+
+// The urls of origin and of upstream as the config of the repository states
+// them, null each when absent, both null outside a repository or when the
+// config cannot be read. Read from the config file, like HEAD: no git on
+// PATH is needed.
+export function detectRemoteUrls(projectPath: string): RemoteUrls {
+  const none: RemoteUrls = { origin: null, upstream: null };
   try {
     const gitDir = resolveGitDir(projectPath);
-    if (!gitDir) return null;
+    if (!gitDir) return none;
     const commonDir = resolveCommonDir(gitDir);
-    if (!commonDir) return null;
+    if (!commonDir) return none;
     const config = readGitFile(commonDir, 'config');
-    return config === null ? null : originUrlFromConfig(config);
+    return config === null ? none : remoteUrlsFromConfig(config);
   } catch {
     // A repository that cannot be inspected (gone mid-read, a sealed
     // directory, a link loop) has no remote identity: the project keeps
     // the slug of its path, as it would without a repository.
-    return null;
+    return none;
   }
 }
 
@@ -498,6 +517,14 @@ export interface ProjectIdentity {
   key: string;
   kind: ProjectIdentityKind;
   remote: string | null;
+  // The address of a fork of its own, when the project is named by the
+  // repository it was forked from: the documents written under it are read.
+  fork?: { key: string; remote: string };
+}
+
+export interface RemoteUrls {
+  origin: string | null;
+  upstream: string | null;
 }
 
 // The port a scheme uses when the URL names none; a port equal to it is not
@@ -656,9 +683,16 @@ function repositoryRoot(projectPath: string): string {
 }
 
 export function projectIdentity(projectPath: string): ProjectIdentity {
-  const remote = normalizeRemoteUrl(detectOriginRemote(projectPath) || '', repositoryRoot(projectPath));
-  if (remote) return { key: remoteKey(remote), kind: 'remote', remote };
-  return { key: projectSlug(projectPath), kind: 'path', remote: null };
+  const root = repositoryRoot(projectPath);
+  const urls = detectRemoteUrls(projectPath);
+  const remote = normalizeRemoteUrl(urls.upstream || urls.origin || '', root);
+  if (!remote) return { key: projectSlug(projectPath), kind: 'path', remote: null };
+  const identity: ProjectIdentity = { key: remoteKey(remote), kind: 'remote', remote };
+  // A fork keeps the address of its own: the documents written under it by
+  // the versions before, when the fork was a project of its own, are read.
+  const own = urls.upstream ? normalizeRemoteUrl(urls.origin || '', root) : null;
+  if (own && own !== remote) identity.fork = { key: remoteKey(own), remote: own };
+  return identity;
 }
 
 export function projectKey(projectPath: string): string {
@@ -666,14 +700,15 @@ export function projectKey(projectPath: string): string {
 }
 
 // The directories the documents of a project are read from, in order: its
-// key and, for a project keyed by its remote, the slug of its path too,
-// where the versions before the identity wrote them. A machine upgraded
-// from one of them keeps reading them with no manual step; the keyed name
-// is tried first at every step, so a document written by this version
-// shadows the older one.
+// key, for a fork the key of its own address, and for a project keyed by its
+// remote the slug of its path too, where the versions before the identity
+// wrote them. A machine upgraded from one of them keeps reading them with no
+// manual step; the keyed name is tried first at every step, so a document
+// written by this version shadows the older one.
 export function projectReadNames(projectPath: string): string[] {
   const identity = projectIdentity(projectPath);
-  return identity.kind === 'remote' ? [identity.key, projectSlug(projectPath)] : [identity.key];
+  if (identity.kind !== 'remote') return [identity.key];
+  return identity.fork ? [identity.key, identity.fork.key, projectSlug(projectPath)] : [identity.key, projectSlug(projectPath)];
 }
 
 function firstExisting(candidates: readonly string[]): string | null {
