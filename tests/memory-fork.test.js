@@ -134,22 +134,29 @@ async function runTests() {
         nameUpstream(fork);
       }
 
-      // A file of the older layout named by the sanitized name of another
-      // branch (feat/login and feat-login sanitize alike) belongs to that
-      // branch, as its header says: once the branch has a document of its
-      // own, that file neither joins nor is written.
+      // A file of the older layout named by the sanitized name of the branch
+      // joins when its header names this branch, and is left alone when it
+      // names another branch that sanitizes alike (feat/login and feat-login).
       const built = require(path.join(path.dirname(MEMORY_SERVER), 'branch-state.js'));
-      const otherBranchFile = path.join(home, '.egc', 'state', built.projectSlug(fork), `${built.sanitizeBranchName('feat-login')}.md`);
-      const otherBranchText = `# Project State\nproject: ${fork}\nbranch: feat/login\nauthor: old\nupdated: ${new Date(Date.now() - 60000).toISOString()}\n\n## Context\n\nThe slash branch.\n\n## Active Decisions\n- slash decision\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`;
+      const legacyFile = path.join(home, '.egc', 'state', built.projectSlug(fork), `${built.sanitizeBranchName('feat-login')}.md`);
+      const legacyDoc = (branchName, entry) => `# Project State\nproject: ${fork}\nbranch: ${branchName}\nauthor: old\nupdated: ${new Date(Date.now() - 60000).toISOString()}\n\n## Context\n\nThe older layout.\n\n## Active Decisions\n- ${entry}\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`;
       git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/feat-login']);
       try {
         await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'dash decision', why: 'written on feat-login' }] });
-        fs.mkdirSync(path.dirname(otherBranchFile), { recursive: true });
-        fs.writeFileSync(otherBranchFile, otherBranchText);
+        fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
+        fs.writeFileSync(legacyFile, legacyDoc('feat-login', 'legacy dash decision'));
         await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'dash two', why: 'written on feat-login again' }] });
-        const dash = await callTool(server, 'get_state', { project_path: fork });
-        assert.ok(dash.includes('dash decision') && dash.includes('dash two') && !dash.includes('slash decision'), `the document of the other branch did not join:\n${dash}`);
-        assert.strictEqual(fs.readFileSync(otherBranchFile, 'utf8'), otherBranchText, 'and was left as it was');
+        const joined = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(joined.includes('legacy dash decision') && joined.includes('dash two'), `the file of the older layout of this branch joined:\n${joined}`);
+        assert.ok(!fs.readFileSync(legacyFile, 'utf8').includes('legacy dash decision'), 'and was written again as the merged document');
+
+        const otherBranchText = legacyDoc('feat/login', 'slash decision');
+        fs.chmodSync(legacyFile, 0o600);
+        fs.writeFileSync(legacyFile, otherBranchText);
+        await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'dash three', why: 'written on feat-login once more' }] });
+        const apart = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(apart.includes('dash three') && !apart.includes('slash decision'), `the document of the other branch did not join:\n${apart}`);
+        assert.strictEqual(fs.readFileSync(legacyFile, 'utf8'), otherBranchText, 'and was left as it was');
       } finally {
         git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
       }

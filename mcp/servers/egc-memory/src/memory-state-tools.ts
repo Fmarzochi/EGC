@@ -317,6 +317,42 @@ interface OwnDocument {
   text: string;
 }
 
+type ProjectWrite = Parameters<typeof writeStateDoc>[2] & { force?: boolean };
+
+// How many times the write looks again for the files of the fork before it
+// goes ahead with the ones it holds.
+const OWN_FILES_ATTEMPTS = 3;
+
+// The document of a project written under the locks of every file it
+// touches: the file of the branch and, for a fork named by the repository it
+// was forked from, the files the fork wrote for the branch as a project of
+// its own (under its former address or the older layouts). Those join the
+// document of the original, each from its own text, marks included, and the
+// document written goes to them too, so a clone of the fork that has not
+// named the upstream, here or on another machine, reads the same memory,
+// nothing is folded twice, and what one of them forgot stays forgotten. A
+// file of the fork that appears while the locks are waited for (a clone
+// without the upstream, a pull of the team) is taken too, by looking again
+// under the locks.
+async function writeProjectDocument(args: ProjectWrite, projPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3], filePath: string, attempt = 1): Promise<void> {
+  const ownNow = () => forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit).filter(file => file !== filePath && fs.existsSync(file));
+  const ownFiles = ownNow();
+  const written = await withStateMergeLocks([filePath, ...ownFiles], () => {
+    if (attempt < OWN_FILES_ATTEMPTS && ownNow().some(file => !ownFiles.includes(file))) return false;
+    const resolved = resolveStateRead(getStateDir(), projPath, branch, detachedCommit);
+    const found = readExistingStateOrRecover(resolved.filePath, args.force, 'project');
+    const own = ownDocuments(ownFiles.filter(file => fs.existsSync(file)), branch);
+    const existing = foldInto(found, resolved.filePath, own);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    writeStateDoc(filePath, projPath, args, existing, branch);
+    const writtenContent = readStateFile(filePath, getEncKey());
+    writeHmac(filePath, writtenContent, getIntegrityKey());
+    mirrorTo(own.map(doc => doc.file), writtenContent);
+    return true;
+  });
+  if (!written) await writeProjectDocument(args, projPath, branch, detachedCommit, filePath, attempt + 1);
+}
+
 // The documents among the files a fork wrote as a project of its own that
 // can be read and belong to the branch (a file named by the sanitized name
 // of a branch may belong to another branch with the same name once
@@ -332,6 +368,11 @@ function ownDocuments(files: readonly string[], branch: string | null): OwnDocum
     }
     const ownBranch = headerValue(parseStateDocument(text), 'branch');
     if (branch && ownBranch && ownBranch !== branch) continue;
+    // Integrity is told, as get_state tells it, and the document is folded
+    // as it is: the write signs the result, as it signs any document it
+    // starts from.
+    const verify = verifyHmac(file, text, getIntegrityKey());
+    if (!verify.ok) log('WARN', '[EGC integrity] a document of the fork failed its integrity check and is folded as it is', { file, reason: (verify as { ok: false; reason: string }).reason });
     documents.push({ file, text });
   }
   return documents;
@@ -359,6 +400,10 @@ function mirrorTo(files: readonly string[], text: string): void {
   for (const file of files) {
     try {
       fs.chmodSync(file, 0o600);
+    } catch {
+      // a file that cannot be made writable fails below, with its reason
+    }
+    try {
       writeStateFile(file, text, getEncKey());
       writeHmac(file, readStateFile(file, getEncKey()), getIntegrityKey());
     } catch (error) {
@@ -368,10 +413,11 @@ function mirrorTo(files: readonly string[], text: string): void {
 }
 
 // The locks of several documents, taken one inside the other in one order
-// (the order of their paths), so two writers that need the same documents
-// never wait on each other, and released in the reverse order.
+// (the order of their paths by code unit, the same in every process whatever
+// its locale), so two writers that need the same documents never wait on
+// each other, and released in the reverse order.
 function withStateMergeLocks<T>(files: readonly string[], fn: () => T | Promise<T>): Promise<T> {
-  const [first, ...rest] = [...new Set(files)].sort((a, b) => a.localeCompare(b));
+  const [first, ...rest] = [...new Set(files)].sort();
   if (first === undefined) return Promise.resolve(fn());
   return withStateMergeLock(first, () => withStateMergeLocks(rest, fn));
 }
@@ -500,27 +546,7 @@ export async function handleUpdateState(db: Database, toolArgs: unknown) {
 
   const filePath = resolveStateWrite(getStateDir(), projPath, branch, detachedCommit);
 
-  // A fork named by the repository it was forked from: the documents it
-  // wrote for the branch as a project of its own (under its former address
-  // or the older layouts) join the document of the original, each from its
-  // own text, and the document written goes to them too, so a clone of the
-  // fork that has not named the upstream, here or on another machine, reads
-  // the same memory, nothing is folded twice, and what one of them forgot
-  // stays forgotten. Every file involved is locked for the whole write, in
-  // one order, so nothing written to them meanwhile is lost.
-  const ownFiles = forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit).filter(file => file !== filePath && fs.existsSync(file));
-  await withStateMergeLocks([filePath, ...ownFiles], () => {
-    const resolved = resolveStateRead(getStateDir(), projPath, branch, detachedCommit);
-    const found = readExistingStateOrRecover(resolved.filePath, args.force, 'project');
-    const own = ownDocuments(ownFiles, branch);
-    const existing = foldInto(found, resolved.filePath, own);
-
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    writeStateDoc(filePath, projPath, args, existing, branch);
-    const writtenContent = readStateFile(filePath, getEncKey());
-    writeHmac(filePath, writtenContent, getIntegrityKey());
-    mirrorTo(own.map(doc => doc.file), writtenContent);
-  });
+  await writeProjectDocument(args, projPath, branch, detachedCommit, filePath);
   // Told as soon as the document is written: a propagation that fails on a
   // context file of a tool must not keep the sessions and the team from it.
   await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
