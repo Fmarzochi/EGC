@@ -102,9 +102,11 @@
     "simple-git": "^4.0.2",
     "sql.js": "^1.15.1",
     "sqlite": "^5.1.1",
-    "sqlite3": "^6.0.1",
     "ws": "^8.22.0",
     "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "sqlite3": "^6.0.1"
   },
   "keywords": [
     "egc",

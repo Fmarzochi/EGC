@@ -11,6 +11,8 @@ egc install
 
 That's it. The installer detects which AI tools you have installed and configures all of them automatically.
 
+The memory lives in a SQLite database. The native driver (`sqlite3`) is an optional dependency with a prebuilt binary for macOS (arm64 and x64), Linux (x64 and arm64, glibc and musl) and Windows x64, so on those systems it installs with the command above. Where no prebuilt binary exists (Windows on ARM or 32 bit, Linux ARMv7, FreeBSD) the install finishes without it and EGC opens the same database through its portable engine (`sql.js`, SQLite compiled to WebAssembly): everything works, full-text search becomes a search by words, and locking between processes is file-based. The installer says so once when that is the case.
+
 > **Note:** If you use a Node.js version manager (mise, nvm, asdf, fnm), install EGC under your **default** Node version (the one active outside any project directory). Installing it under multiple Node versions causes version conflicts. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for details.
 >
 > **Permissions:** if `npm install -g` fails with `EACCES` (typical when Node comes from your distro's package manager or a system-wide installer and the global npm prefix is root-owned, as on a stock Ubuntu with `apt` Node or a Homebrew Node on macOS), the clean fix is a user-writable prefix: a Node version manager (mise, nvm, asdf, fnm) or a custom npm global prefix under your home directory, as described in [TROUBLESHOOTING.md](TROUBLESHOOTING.md). If you would rather keep the system Node, `sudo npm install -g @egchq/egc` works as a one-off; run `egc install` and everything after it **without** sudo, so the files EGC writes under your home stay owned by you.
