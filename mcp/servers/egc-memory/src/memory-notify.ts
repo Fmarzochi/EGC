@@ -164,16 +164,34 @@ function reportSync(result: unknown): void {
   if (Array.isArray(errors) && errors.length > 0) log('WARN', 'memory sync after a write reported errors', { errors });
 }
 
+// What a sync moved, for the line the log keeps of each run: the files the
+// pull brought, whether a push went out (one commit carries every document,
+// so the push is a yes or a no) and how many errors it reported. How long it
+// took tells a slow checkout apart from a sync that never ran.
+function countsOf(result: unknown): Record<string, number | boolean> {
+  const counts = result as { pulledCount?: number; pushedCount?: number; errors?: unknown } | null;
+  return {
+    pulled: counts?.pulledCount ?? 0,
+    pushed: (counts?.pushedCount ?? 0) > 0,
+    errors: Array.isArray(counts?.errors) ? counts.errors.length : 0,
+  };
+}
+
 async function runSync(): Promise<void> {
   if (activeRun !== null) {
     again = true;
     return;
   }
   activeRun = (async () => {
+    const startedAt = Date.now();
     try {
-      reportSync(await options.sync());
+      const result = await options.sync();
+      reportSync(result);
+      log('INFO', 'memory sync after a write ran', { ms: Date.now() - startedAt, ...countsOf(result) });
     } catch (error) {
-      log('WARN', 'memory sync after a write failed', { error: error instanceof Error ? error.message : String(error) });
+      // A sync that waited for the lock of another and gave up ends here
+      // too: how long it waited is part of what the log says.
+      log('WARN', 'memory sync after a write failed', { ms: Date.now() - startedAt, ...countsOf(null), error: error instanceof Error ? error.message : String(error) });
     }
   })().finally(() => {
     activeRun = null;

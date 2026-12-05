@@ -341,11 +341,19 @@ async function runTests() {
       await backend.destroy();
     });
 
-    await run('pull throws when the remote stops being readable, instead of returning an empty list', async () => {
-      const { backend, remote } = await pushingBackend(GitBackend, tempBase, 'vanishing');
-      fs.rmSync(remote, { recursive: true, force: true });
-      await assert.rejects(() => backend.pull(), /cannot be read: \S/);
+    await run('a remote that stops being readable fails the init of the next sync, and a pull that has to read it, with the reason', async () => {
+      const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'vanishing');
       await backend.destroy();
+      fs.rmSync(remote, { recursive: true, force: true });
+      const again = new GitBackend(repoDir);
+      await assert.rejects(() => again.init({ backend: 'git', remote, branch: 'main' }), /cannot be read: \S/);
+      await again.destroy();
+      // An init that did not read the remote leaves the reading to the pull,
+      // which throws instead of returning an empty list.
+      const local = new GitBackend(repoDir);
+      await local.init({ backend: 'git', remote, branch: 'main' }, { readRemote: false });
+      await assert.rejects(() => local.pull(), /cannot be read: \S/);
+      await local.destroy();
     });
 
     await run('status answers from the local checkout when the remote cannot be read, with a local-only init', async () => {
@@ -401,6 +409,105 @@ async function runTests() {
       const again = new GitBackend(repoDir);
       await again.init({ backend: 'git', remote, branch: 'main' });
       assert.strictEqual(git(['symbolic-ref', '--short', 'HEAD'], repoDir), 'main');
+      await again.destroy();
+    });
+
+    // The shim that counts the git commands is a shell script on the PATH,
+    // which git on Windows is not started through: the count holds there
+    // too, proved here on the other platforms.
+    if (process.platform !== 'win32') {
+      await run('a sync round against a remote that has the branch runs git twelve times at most, the remote asked once', async () => {
+        const shimDir = path.join(tempBase, 'git-shim');
+        fs.mkdirSync(shimDir, { recursive: true });
+        const log = path.join(tempBase, 'git-shim.log');
+        fs.writeFileSync(path.join(shimDir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${GIT_BIN}" "$@"\n`, { mode: 0o755 });
+        const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'counted');
+        stageOneEnvelope(repoDir);
+        assert.strictEqual(await backend.push(), true, 'the remote has the branch before the round that is counted');
+        await backend.destroy();
+        const previousPath = process.env.PATH;
+        process.env.PATH = `${shimDir}${path.delimiter}${previousPath}`;
+        try {
+          // The round of a sync: init, pull, push.
+          const again = new GitBackend(repoDir);
+          await again.init({ backend: 'git', remote, branch: 'main' });
+          await again.pull();
+          fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"turn":2}\n');
+          assert.strictEqual(await again.push(), true, 'the round pushes the change');
+          await again.destroy();
+        } finally {
+          process.env.PATH = previousPath;
+        }
+        const commands = fs.readFileSync(log, 'utf8').trim().split('\n');
+        const listing = commands.join('\n');
+        const verb = line => line.split(' ').find(word => word !== '-c' && !word.includes('='));
+        const count = word => commands.filter(line => verb(line) === word).length;
+        assert.ok(commands.length <= 12, `at most twelve git commands for the round, got ${commands.length}:\n${listing}`);
+        assert.strictEqual(count('ls-remote'), 1, `the remote is asked once whether it has the branch:\n${listing}`);
+        assert.strictEqual(count('pull'), 1, `one pull per round:\n${listing}`);
+        assert.strictEqual(count('remote'), 1, `the remotes are read once:\n${listing}`);
+        assert.strictEqual(count('status'), 0, `no status is read by the round:\n${listing}`);
+        const identityWrites = commands.filter(line => verb(line) === 'config' && /user\.(name|email)/.test(line) && !line.includes('--get'));
+        assert.deepStrictEqual(identityWrites, [], `the identity of the checkout is not rewritten every round:\n${listing}`);
+      });
+    }
+
+    await run('the pull answers the files it brought, into an empty checkout and into one that is behind, and a pull after a push reads the remote again', async () => {
+      const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'brought');
+      stageOneEnvelope(repoDir);
+      assert.strictEqual(await backend.push(), true);
+      const fresh = new GitBackend(path.join(tempBase, 'brought-fresh'));
+      await fresh.init({ backend: 'git', remote, branch: 'main' });
+      assert.deepStrictEqual(await fresh.pull(), ['state/proj/main.md'], 'the first pull into an empty checkout names the file it brought');
+      fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'other.md'), '{"egcTeamEnvelope":2}\n');
+      assert.strictEqual(await backend.push(), true);
+      assert.strictEqual(await fresh.push(), false, 'nothing of its own to push');
+      assert.deepStrictEqual(await fresh.pull(), ['state/proj/other.md'], 'the pull after the push reads the remote and names what arrived');
+      assert.deepStrictEqual(await fresh.pull(), [], 'nothing new, nothing named');
+      await fresh.destroy();
+      // A checkout whose init pulled, then pushed before its first pull(): the
+      // push leaves the pull of the init behind, and the pull reads the remote.
+      const late = new GitBackend(path.join(tempBase, 'brought-late'));
+      await late.init({ backend: 'git', remote, branch: 'main' });
+      fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'third.md'), '{"egcTeamEnvelope":2}\n');
+      fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'café.md'), '{"egcTeamEnvelope":2}\n');
+      assert.strictEqual(await backend.push(), true);
+      assert.strictEqual(await late.push(), false, 'nothing of its own to push');
+      assert.deepStrictEqual(await late.pull(), ['state/proj/café.md', 'state/proj/third.md'], 'the pull after a push reads the remote instead of answering the pull of the init, and a path with a letter outside ASCII is named as it is');
+      await late.destroy();
+      await backend.destroy();
+    });
+
+    await run('a checkout made anew at the same path, by this process or another, gets its commit identity again', async () => {
+      const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'anew');
+      stageOneEnvelope(repoDir);
+      assert.strictEqual(await backend.push(), true, 'the first checkout commits with the identity it was given');
+      await backend.destroy();
+      // Another process makes the checkout anew at the same path, without an
+      // identity: the one this process saw to is another file now.
+      fs.rmSync(repoDir, { recursive: true, force: true });
+      fs.mkdirSync(repoDir, { recursive: true });
+      git(['init', '-q', '-b', 'main'], repoDir);
+      git(['remote', 'add', 'origin', remote], repoDir);
+      const again = new GitBackend(repoDir);
+      await again.init({ backend: 'git', remote, branch: 'main' });
+      fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"turn":2}\n');
+      assert.strictEqual(await again.push(), true, 'the checkout made anew commits too: its identity was written again');
+      assert.ok(git(['config', '--local', '--get', 'user.email'], repoDir).endsWith('@egc.local'), 'the identity is in the new checkout');
+      await again.destroy();
+    });
+
+    await run('an identity the person set is kept, and only a key without a value is written', async () => {
+      const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'kept');
+      await backend.destroy();
+      git(['config', '--local', 'user.email', 'alice@example.com'], repoDir);
+      git(['config', '--local', 'user.name', ''], repoDir);
+      const again = new GitBackend(repoDir);
+      await again.init({ backend: 'git', remote, branch: 'main' });
+      stageOneEnvelope(repoDir);
+      assert.strictEqual(await again.push(), true, 'the commit has a name and an email');
+      assert.strictEqual(git(['config', '--local', '--get', 'user.email'], repoDir), 'alice@example.com', 'the email the person set is kept');
+      assert.ok(git(['config', '--local', '--get', 'user.name'], repoDir).length > 0, 'the empty name was written');
       await again.destroy();
     });
 

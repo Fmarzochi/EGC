@@ -237,20 +237,76 @@ function releaseFileLock(lockPath, token) {
   }
 }
 
-function checkDeadProcessHolder(holder, lockPath) {
-  if (!holder) return;
+// A lock file with no readable holder is being written, for the moments a
+// holder needs between creating it and writing its name; one left that way
+// for this long was abandoned by a process that was killed in between.
+const EMPTY_LOCK_STALE_MS = 60000;
+
+function emptyLockIsStale(lockPath) {
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs > EMPTY_LOCK_STALE_MS;
+  } catch (_) {
+    return false;
+  }
+}
+
+// The lock of a holder that is gone, taken over in one step: the file is
+// renamed aside (one waiter gets it, the others find the path gone and try
+// the exclusive create again) and read where it landed. The lock that was
+// seen (the holder named, or no readable holder when none was seen) is
+// removed, and the caller tries the exclusive create again at once. A file
+// that is not that lock (a lock another process took at the same path in
+// the meantime, or one that was written in between) is linked back where it
+// was, a link that fails because a newer lock already sits there leaving
+// that newer lock untouched.
+function reclaimDeadLock(lockPath, holder) {
+  const aside = `${lockPath}.reclaim-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    retryWhileWindowsBusy(() => fs.renameSync(lockPath, aside));
+  } catch (_) {
+    // Gone (another waiter got it first) or busy: the next poll looks again.
+    return false;
+  }
+  const taken = readLockHolder(aside);
+  const isTheOneSeen = holder ? (taken !== null && taken.token === holder.token && taken.pid === holder.pid) : taken === null;
+  if (isTheOneSeen) {
+    try { fs.unlinkSync(aside); } catch (_) { /* already gone */ }
+    return true;
+  }
+  try {
+    fs.linkSync(aside, lockPath);
+  } catch (_) {
+    // A newer lock holds the path: it stays, and what was set aside is not a lock anyone waits on.
+  }
+  try { fs.unlinkSync(aside); } catch (_) { /* ignore */ }
+  return false;
+}
+
+// A holder that is gone (a dead PID of this host) is, by default, a lock to
+// recover by hand: the database behind it may be half written. A caller
+// whose work is safe to run again (the team sync: git refuses its own locks
+// and a push that did not happen is reported) asks to reclaim it instead: the
+// lock of a dead process, the lock that names this very process with a token
+// it does not hold (a leftover of an earlier life of this PID, a restarted
+// container for one), and a lock left with no holder written for a minute.
+// Answers whether a lock was reclaimed, so the caller tries again at once.
+function checkDeadProcessHolder(holder, lockPath, reclaimDead = false) {
+  if (!holder) return reclaimDead && emptyLockIsStale(lockPath) ? reclaimDeadLock(lockPath, null) : false;
   const sameHost = holder.hostname === os.hostname();
   const isValidPid = Number.isInteger(holder.pid) && holder.pid > 0;
   const isDeadLocalPid = sameHost && isValidPid && !isProcessAlive(holder.pid);
-  if (isDeadLocalPid) {
-    const currentHolder = readLockHolder(lockPath);
-    if (currentHolder && currentHolder.token === holder.token && currentHolder.pid === holder.pid) {
-      throw new Error(
-        `[sqlite-compat] Lock file "${lockPath}" is held by dead process PID ${holder.pid} on host ${holder.hostname}. ` +
-        `Automatic stale-lock recovery is disabled to ensure strict mutual exclusion. ` +
-        `To recover manually, verify that process ${holder.pid} is not running, then remove the lock file: rm "${lockPath}"`
-      );
-    }
+  if (reclaimDead) {
+    const isOwnLeftover = sameHost && holder.pid === process.pid && heldLocks.get(lockPath) !== holder.token;
+    return (isDeadLocalPid || isOwnLeftover) ? reclaimDeadLock(lockPath, holder) : false;
+  }
+  if (!isDeadLocalPid) return false;
+  const currentHolder = readLockHolder(lockPath);
+  if (currentHolder && currentHolder.token === holder.token && currentHolder.pid === holder.pid) {
+    throw new Error(
+      `[sqlite-compat] Lock file "${lockPath}" is held by dead process PID ${holder.pid} on host ${holder.hostname}. ` +
+      `Automatic stale-lock recovery is disabled to ensure strict mutual exclusion. ` +
+      `To recover manually, verify that process ${holder.pid} is not running, then remove the lock file: rm "${lockPath}"`
+    );
   }
 }
 
@@ -276,16 +332,18 @@ function delayWithJitter(retryIntervalMs) {
 // One attempt per call, then a jittered pause and the next attempt, until
 // the lock is taken or the deadline passes; the last holder seen is carried
 // along for the timeout message.
-async function pollLockUntilAcquired(lockPath, token, deadline, retryIntervalMs, lastHolder = null) {
-  if (Date.now() >= deadline) return { token: null, lastHolder };
+async function pollLockUntilAcquired(lockPath, token, deadline, retryIntervalMs, reclaimDead, lastHolder = null) {
+  // One attempt before the deadline is looked at, so a wait of zero still
+  // tries once; a lock just reclaimed is tried again without a pause.
   if (tryAcquireLockOnce(lockPath, token)) {
     heldLocks.set(lockPath, token);
     return { token, lastHolder: null };
   }
+  if (Date.now() >= deadline) return { token: null, lastHolder };
   const holder = readLockHolder(lockPath);
-  if (holder) checkDeadProcessHolder(holder, lockPath);
-  await delayWithJitter(retryIntervalMs);
-  return pollLockUntilAcquired(lockPath, token, deadline, retryIntervalMs, holder || lastHolder);
+  const reclaimed = checkDeadProcessHolder(holder, lockPath, reclaimDead);
+  if (!reclaimed) await delayWithJitter(retryIntervalMs);
+  return pollLockUntilAcquired(lockPath, token, deadline, retryIntervalMs, reclaimDead, holder || lastHolder);
 }
 
 function lockTimeoutError(lockPath, timeoutMs, lastHolder) {
@@ -294,11 +352,11 @@ function lockTimeoutError(lockPath, timeoutMs, lastHolder) {
   return new Error(`[sqlite-compat] Lock timeout after ${timeoutMs}ms acquiring ${lockPath}${holderInfo}`);
 }
 
-async function acquireFileLock(lockPath, { timeoutMs = 15000, retryIntervalMs = 25 } = {}) {
+async function acquireFileLock(lockPath, { timeoutMs = 15000, retryIntervalMs = 25, reclaimDead = false } = {}) {
   registerSignalHandlersOnce();
   const token = crypto.randomUUID();
   const deadline = Date.now() + timeoutMs;
-  const result = await pollLockUntilAcquired(lockPath, token, deadline, retryIntervalMs);
+  const result = await pollLockUntilAcquired(lockPath, token, deadline, retryIntervalMs, reclaimDead);
   if (result.token) {
     return result.token;
   }
