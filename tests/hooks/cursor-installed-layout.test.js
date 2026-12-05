@@ -121,7 +121,9 @@ function parseJson(text) {
   }
 }
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-cursor-installed-'));
+// The real path: on macOS the temporary folder is a link (/var to
+// /private/var), and the hooks compare the paths Node resolved.
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'egc-cursor-installed-')));
 const home = path.join(root, 'home');
 fs.mkdirSync(path.join(home, '.egc', 'state'), { recursive: true });
 const project = buildInstalledProject(root);
@@ -188,9 +190,10 @@ try {
       assert.strictEqual(result.code, 0, result.stderr);
       const afterChange = countOf(syncLog(home), / session-end: ok: /g);
       assert.strictEqual(afterChange, before + 1, `one push went through after the turn that changed the state:\n${syncLog(home)}`);
+      const attempts = countOf(syncLog(home), / session-end: /g);
       const again = runCursorHook(project, home, 'stop.js', stopPayload, { EGC_DIR: REPO_ROOT });
       assert.strictEqual(again.code, 0, again.stderr);
-      assert.strictEqual(countOf(syncLog(home), / session-end: ok: /g), afterChange, 'a turn that changed nothing pushes nothing');
+      assert.strictEqual(countOf(syncLog(home), / session-end: /g), attempts, 'a turn that changed nothing attempts no push at all');
     } finally {
       fs.rmSync(path.join(home, '.egc', 'team.json'), { force: true });
     }
