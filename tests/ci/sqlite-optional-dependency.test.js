@@ -56,6 +56,7 @@ for (const dir of PACKAGES) {
     const lock = readJson(path.join(dir, 'package-lock.json'));
     assert.ok(manifest.dependencies.tar, 'tar under dependencies');
     assert.strictEqual(manifest.dependencies.tar, manifest.overrides && manifest.overrides.tar, 'the same range as the override');
+    assert.strictEqual(lock.packages[''].dependencies.tar, manifest.dependencies.tar, 'the lockfile root requires tar as the manifest does');
     assert.strictEqual(lock.packages['node_modules/tar'].optional, undefined, 'the lockfile does not mark tar optional');
   }));
 }
