@@ -120,6 +120,19 @@ async function runTests() {
       } finally {
         git(project, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
       }
+      // The branch holds its mark already and a document of the older layout
+      // turns up live beside it: forgetting again marks that one too.
+      fs.rmSync(`${flat}.hmac`, { force: true });
+      fs.chmodSync(flat, 0o600);
+      fs.writeFileSync(flat, `# Project State\nproject: ${project}\nauthor: old\nupdated: ${new Date(Date.now() - 30000).toISOString()}\n\n## Context\n\nThe old layout again.\n\n## Active Decisions\n- legacy secret two\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`);
+      assert.ok((await callTool(a, 'forget_state', { project_path: project, confirm: true })).includes('Project memory forgotten'), 'the document of the older layout beside the mark is forgotten');
+      git(project, ['symbolic-ref', 'HEAD', 'refs/heads/other']);
+      try {
+        const onOther = await callTool(a, 'get_state', { project_path: project });
+        assert.ok(onOther.includes('was forgotten on') && !onOther.includes('legacy secret two'), `and reads as the mark on a branch without a document of its own:\n${onOther}`);
+      } finally {
+        git(project, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      }
     });
 
     await test('a document forgotten on one machine reads as no state there and, after a sync each way, on the other; a write after it starts anew and comes back', async () => {

@@ -86,18 +86,15 @@ function writeStateDoc(filePath: string, projectPath: string, data: {
   writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
 }
 
-// The last moment a date can hold.
-const LAST_DATE_MS = 8_640_000_000_000_000;
-
 // The moment of a write or a forget: now, and always after the moment of the
 // document it replaces, so a write in the same millisecond as the forget
 // before it, or a document that came from a machine whose clock runs ahead,
 // never ties with or outranks what replaces it when the copies are merged.
+// A document stamped further ahead than a clock can run reads as having no
+// moment (updatedTime), so no replacement is pushed past what a date holds.
 function laterThan(...replaced: StateDocument[]): string {
   const floor = Math.max(...replaced.map(doc => updatedTime(doc))) + 1;
-  // A document stamped at the last moment a date can hold is replaced at
-  // that moment, where the merge still lets the mark lead.
-  return new Date(Math.min(LAST_DATE_MS, Math.max(Date.now(), floor))).toISOString();
+  return new Date(Math.max(Date.now(), floor)).toISOString();
 }
 
 export const GetStateSchema = z.object({
@@ -300,10 +297,13 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   // in the mark and it becomes a mark itself, so what was forgotten neither
   // stays on disk under another name nor comes back on a branch without a
   // document of its own.
-  const flat = flatStateFile(getStateDir(), projPath);
-  const replaced = [...new Set([resolved.filePath, flat])].filter(file => file !== filePath && fs.existsSync(file));
-  const written = await writeTombstone(filePath, projPath, branch, replaced);
-  if (written && flat !== filePath && fs.existsSync(flat)) await writeTombstone(flat, projPath, branch);
+  // A detached checkout keeps a document of its own and never reads the one
+  // of the older layout, so it never forgets it either.
+  const flat = detachedCommit ? null : flatStateFile(getStateDir(), projPath);
+  const replaced = [...new Set([resolved.filePath, flat])].filter((file): file is string => file !== null && file !== filePath && fs.existsSync(file));
+  const ownWritten = await writeTombstone(filePath, projPath, branch, replaced);
+  const flatWritten = flat !== null && flat !== filePath && fs.existsSync(flat) ? await writeTombstone(flat, projPath, branch) : false;
+  const written = ownWritten || flatWritten;
   if (written) await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
   const mirrors = await clearMirrorsOfForgotten(projPath, branch, detachedCommit);
   if (!written) return { content: [{ type: "text", text: `${nothing}${mirrors}` }] };
@@ -348,15 +348,17 @@ async function writeTombstone(filePath: string, projectPath: string, branch: str
 }
 
 // The mirrors in the context files of the tools, emptied under the lock of
-// the document and only while the document a reader gets is the mark: a
-// write that ran since has mirrors of its own. A context file that could not
-// be written is named in the answer; the memory is forgotten all the same.
+// the document a reader gets and only while that document is the mark: a
+// write that ran since gave the reader another document, with mirrors of its
+// own. A context file that could not be written is named in the answer; the
+// memory is forgotten all the same.
 async function clearMirrorsOfForgotten(projectPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3]): Promise<string> {
-  const filePath = resolveStateWrite(getStateDir(), projectPath, branch, detachedCommit);
+  const read = resolveStateRead(getStateDir(), projectPath, branch, detachedCommit);
+  if (read.source === 'none') return '';
   let failure = '';
-  await withStateMergeLock(filePath, () => {
+  await withStateMergeLock(read.filePath, () => {
     const now = resolveStateRead(getStateDir(), projectPath, branch, detachedCommit);
-    if (now.source === 'none' || !isTombstone(readIfAny(now.filePath))) return;
+    if (now.source === 'none' || now.filePath !== read.filePath || !isTombstone(readIfAny(now.filePath))) return;
     try {
       clearStateMirrors(projectPath);
     } catch (error) {
