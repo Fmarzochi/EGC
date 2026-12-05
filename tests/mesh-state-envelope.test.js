@@ -59,6 +59,7 @@ async function runTests() {
   const sync = await import(pathToFileURL(path.join(BUILD, 'sync', 'envelope.js')).href);
   const encryption = await import(pathToFileURL(path.join(BUILD, 'encryption.js')).href);
   const branchState = await import(pathToFileURL(path.join(BUILD, 'branch-state.js')).href);
+  const stateDoc = await import(pathToFileURL(path.join(BUILD, 'state-doc.js')).href);
   const teamKey = Buffer.alloc(32, 5);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-state-envelope-'));
   const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, EGC_ENCRYPTION_KEY_FILE: process.env.EGC_ENCRYPTION_KEY_FILE };
@@ -166,38 +167,63 @@ async function runTests() {
         return file;
       };
       const read = (m, file) => encryption.readStateFile(file, m.keys.personal);
+      const parsed = (m, file) => stateDoc.parseStateDocument(read(m, file));
       const count = (text, needle) => text.split(needle).length - 1;
-      const base = ['base decision: made before the race'];
-      const fileA = write(a, document(at(0), base, 'Shared start.'));
-      const fileB = write(b, document(at(0), base, 'Shared start.'));
-      // At the same moment, each machine writes a decision of its own and
-      // seals its document for the other, as the bridge does on a write.
-      write(a, document(at(1000), [...base, 'decided on A: while B wrote too'], 'A wrote.'));
-      write(b, document(at(1000), [...base, 'decided on B: while A wrote too'], 'B wrote.'));
+      const holdsOnce = (m, file, entries, context, updated) => {
+        const text = read(m, file);
+        for (const entry of entries) assert.strictEqual(count(text, `- ${entry}`), 1, `${path.basename(m.home)} holds "${entry}" once:\n${text}`);
+        const doc = parsed(m, file);
+        assert.deepStrictEqual(doc.sections.Context, [context], `${path.basename(m.home)} holds the context "${context}"`);
+        assert.strictEqual(stateDoc.headerValue(doc, 'updated'), updated, `${path.basename(m.home)} is dated ${updated}`);
+      };
+      const base = 'base decision: made before the race';
+      const onA = 'decided on A: while B wrote too';
+      const onB = 'decided on B: while A wrote too';
+      const onAagain = 'decided on A again: after the race';
+      const fileA = write(a, document(at(0), [base], 'Shared start.'));
+      const fileB = write(b, document(at(0), [base], 'Shared start.'));
+      // At the same moment, by clocks fifty milliseconds apart, each machine
+      // writes a decision of its own and seals its document for the other,
+      // as the bridge does on a write: A takes a document newer than its
+      // own, B one older than its own.
+      write(a, document(at(1000), [base, onA], 'A wrote.'));
+      write(b, document(at(1050), [base, onB], 'B wrote.'));
       const fromA = envelopes.sealStateDocument(a.home, a.keys, teamKey, noticeFor(project, 'main'));
       const fromB = envelopes.sealStateDocument(b.home, b.keys, teamKey, noticeFor(project, 'main'));
       assert.ok(fromA && fromB, 'both documents are sealed');
       assert.strictEqual(envelopes.receiveStateEnvelope(a.home, a.keys, teamKey, fromB).merged, 1, 'A takes the document of B');
       assert.strictEqual(envelopes.receiveStateEnvelope(b.home, b.keys, teamKey, fromA).merged, 1, 'B takes the document of A');
-      for (const [m, file] of [[a, fileA], [b, fileB]]) {
-        const text = read(m, file);
-        for (const entry of ['base decision', 'decided on A', 'decided on B']) assert.strictEqual(count(text, entry), 1, `${path.basename(m.home)} holds "${entry}" once:\n${text}`);
-      }
+      holdsOnce(a, fileA, [base, onA, onB], 'B wrote.', at(1050));
+      holdsOnce(b, fileB, [base, onA, onB], 'B wrote.', at(1050));
       assert.strictEqual(read(a, fileA), read(b, fileB), 'both machines hold one and the same document, whichever merged first');
-      // A box kept at the central and delivered late, or delivered twice,
-      // changes nothing: the document already contains it.
+      // A box delivered twice is taken and changes nothing: the document
+      // already contains it.
+      const taken = (m, envelope) => {
+        const outcome = envelopes.receiveStateEnvelope(m.home, m.keys, teamKey, envelope);
+        assert.ok(outcome && outcome.opened === 1 && outcome.rejected.length === 0, `the box is taken on ${path.basename(m.home)}: ${JSON.stringify(outcome)}`);
+      };
       const settled = read(a, fileA);
-      envelopes.receiveStateEnvelope(a.home, a.keys, teamKey, fromA);
-      envelopes.receiveStateEnvelope(a.home, a.keys, teamKey, fromB);
-      assert.strictEqual(read(a, fileA), settled, 'a copy that arrives late changes nothing');
-      // The next write on A carries both decisions and one more; B takes it
-      // without losing or doubling anything.
-      write(a, document(at(2000), [...base, 'decided on A: while B wrote too', 'decided on B: while A wrote too', 'decided on A again: after the race'], 'A wrote again.'));
+      taken(a, fromA);
+      taken(a, fromB);
+      assert.strictEqual(read(a, fileA), settled, 'a copy delivered twice changes nothing');
+      // The next write on A starts from the merged document it holds, as
+      // update_state would, and adds one decision; B takes it without losing
+      // or doubling anything.
+      const mergedOnA = parsed(a, fileA);
+      write(a, stateDoc.serializeStateDocument({
+        header: mergedOnA.header.map(field => (field.key === 'updated' ? { key: 'updated', value: at(2000) } : field)),
+        sections: { ...mergedOnA.sections, Context: ['A wrote again.'], 'Active Decisions': [...mergedOnA.sections['Active Decisions'], onAagain] },
+      }));
       const again = envelopes.sealStateDocument(a.home, a.keys, teamKey, noticeFor(project, 'main'));
       assert.strictEqual(envelopes.receiveStateEnvelope(b.home, b.keys, teamKey, again).merged, 1, 'B takes the next document of A');
-      const final = read(b, fileB);
-      for (const entry of ['base decision', 'decided on A:', 'decided on B', 'decided on A again']) assert.strictEqual(count(final, entry), 1, `B holds "${entry}" once after the next write:\n${final}`);
-      assert.ok(final.includes('A wrote again.'), 'and the newer context leads');
+      holdsOnce(b, fileB, [base, onA, onB, onAagain], 'A wrote again.', at(2000));
+      // A box kept at the central and delivered after the machine moved on
+      // changes nothing either: the older copy neither takes the context
+      // back nor drops what came after it.
+      const advanced = read(b, fileB);
+      taken(b, fromB);
+      taken(b, fromA);
+      assert.strictEqual(read(b, fileB), advanced, 'a copy that arrives late changes nothing');
     });
 
     await test('the keys of the machine take the personal key from EGC_ENCRYPTION_KEY_FILE when it is set', () => {
