@@ -482,9 +482,11 @@ function writeMark(filePath: string, projectPath: string, branch: string | null,
 }
 
 // The mark written under the lock of the path, as a write takes it; nothing
-// when the path holds the mark already: a second forget changes nothing.
+// when the path holds the mark already, or nothing: a second forget changes
+// nothing.
 function writeTombstone(filePath: string, projectPath: string, branch: string | null): Promise<boolean> {
   return withStateMergeLock(filePath, () => {
+    if (!fs.existsSync(filePath)) return false;
     const current = readIfAny(filePath);
     if (isTombstone(current)) return false;
     writeMark(filePath, projectPath, branch, current, []);
