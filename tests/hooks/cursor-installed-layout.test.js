@@ -61,9 +61,10 @@ function countOf(text, pattern) {
 }
 
 // The state document of the project, written as a turn of the tool would
-// leave it. Once a sync has touched it the server keeps it read-only (the
-// mode becomes the read-only attribute on Windows), so a rewrite makes it
-// writable first, the way update_state does before its own rename.
+// leave it. Once a sync has touched it the server publishes it read-only
+// (the mode becomes the read-only attribute on Windows), and writeFileSync
+// needs the write bit, so a rewrite makes it writable first; update_state
+// itself writes a fresh file and renames it over the old one.
 function writeStateDocument(home, text) {
   const file = path.join(home, '.egc', 'state', 'ws--demo.md');
   if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
