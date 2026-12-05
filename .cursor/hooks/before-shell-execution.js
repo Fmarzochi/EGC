@@ -1,6 +1,9 @@
 #!/usr/bin/env node
-const { readStdin, hookEnabled } = require('./adapter');
-const { splitShellSegments } = require('../../scripts/lib/shell-split');
+const path = require('path');
+const { readStdin, hookEnabled, resolveRuntimePath } = require('./adapter');
+// The shell splitter from the runtime the install copied next to the hooks,
+// or from the repository in a checkout.
+const { splitShellSegments } = require(resolveRuntimePath(path.join('scripts', 'lib', 'shell-split.js')));
 
 readStdin()
   .then(raw => {

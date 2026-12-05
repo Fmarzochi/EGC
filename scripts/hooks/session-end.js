@@ -350,6 +350,18 @@ function createNewSession(sessionFile, today, currentTime, sessionMetadata, summ
   log('[SessionEnd] Created session file');
 }
 
+// The Cursor adapter marks the payload it hands over (`_cursor`), and Cursor's
+// stop hook runs cursor-stop.js for the Team Brain push behind a gate of its
+// own, so this hook leaves the push to it there: one gate, one push.
+function pushBelongsToHost(stdin) {
+  try {
+    const input = JSON.parse(stdin);
+    return Boolean(input && typeof input === 'object' && input._cursor);
+  } catch {
+    return false;
+  }
+}
+
 // The Team Brain sync after the state is saved, inside what is left of the
 // hook's budget, only when the team configuration asks for it and a state
 // file changed since the last run. A sync that fails or has no budget is
@@ -395,7 +407,7 @@ async function main() {
     createNewSession(sessionFile, today, currentTime, sessionMetadata, summary);
   }
 
-  await syncTeamState(deadline);
+  if (!pushBelongsToHost(stdinData)) await syncTeamState(deadline);
   process.exit(0);
 }
 
