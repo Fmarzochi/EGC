@@ -6,11 +6,11 @@ const fs = require('node:fs');
 
 const os = require('node:os');
 const readline = require('node:readline');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const { callMcpTool: callMemoryTool } = require('./lib/team-mcp-client');
 const { NOT_BUILT, loadRelay } = require('./lib/relay-module');
-const { teamConfigPath, readTeamConfig, publishTeamConfigText, writeTeamConfig } = require('./lib/team-config');
+const { teamConfigPath, readTeamConfig, publishTeamConfigText, writeTeamConfig, makePrivate } = require('./lib/team-config');
 const { lastAutosync, clearAutosyncStamp } = require('./lib/team-autosync');
 
 const MEMORY_SERVER_SCRIPT = path.join(__dirname, '..', 'mcp', 'servers', 'egc-memory', 'build', 'index.js');
@@ -244,26 +244,42 @@ async function handleInit(args) {
 // already there is kept as it is and its addresses are printed again.
 async function handleHost(args) {
   const dir = path.resolve(optionValue(args, '--dir', path.join(os.homedir(), '.egc', 'team-vault.git')));
-  const branch = optionValue(args, '--branch', 'main');
   const state = vaultState(dir);
   if (state === 'other') {
     console.error(`Error: ${dir} exists and is neither empty nor a bare git repository. Choose another place with --dir.`);
     process.exit(1);
   }
+  // The branch: the one asked for, the one a vault already there is on, or
+  // main. A name git refuses is refused here, before anything is made, and a
+  // vault already there is not moved to another branch.
+  const asked = optionValue(args, '--branch', null);
+  if (asked !== null && !isBranchName(asked)) {
+    console.error(`Error: "${asked}" is not a branch name git accepts.`);
+    process.exit(1);
+  }
+  const current = state === 'bare' ? vaultBranch(dir) : null;
+  if (current !== null && asked !== null && asked !== current) {
+    console.error(`Error: the vault at ${dir} is on branch ${current}, not ${asked}. Run without --branch to use it as it is, or choose another place with --dir.`);
+    process.exit(1);
+  }
+  const branch = asked ?? current ?? 'main';
   if (state === 'absent') {
-    fs.mkdirSync(dir, { recursive: true });
+    // Kept to the account, as ~/.egc is: the names in the vault say which
+    // repositories and branches the person works on.
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    makePrivate(dir, 0o700, { directory: true });
     safeGit(['init', '--bare', '-q'], dir);
     safeGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], dir);
   }
-  const user = os.userInfo().username;
-  const host = os.hostname();
+  const branchOption = branch === 'main' ? '' : ` --branch ${branch}`;
+  const others = remoteForOthers(dir);
   console.log(`Team vault on this machine${state === 'bare' ? ' (already there)' : ''}:
   Vault:   ${dir}
   Branch:  ${branch}
-  Here:    egc team init --backend git --remote ${dir}
-  Others:  egc team init --backend git --remote ${sshAddressOf(user, host, dir)} --key
+  Here:    egc team init --backend git --remote ${quoteArgument(dir)}${branchOption}
+  Others:  egc team init --backend git --remote ${quoteArgument(others.remote)}${branchOption} --key
            (the key typed, not shown), or egc team join from an invitation of this machine (egc team invite)
-The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for ${user}, and git installed here. Away from home, put the address of your VPN in place of ${host}.`);
+${others.note}`);
   if (args.includes('--no-init')) return;
   if (fs.existsSync(TEAM_CONFIG_PATH)) {
     const config = readTeamConfig();
@@ -277,24 +293,72 @@ The other machines reach this one over SSH: an SSH server running here, a key of
 }
 
 // What sits at the place of the vault: nothing or an empty directory, a bare
-// git repository, or something else.
+// git repository (judged on that directory alone, never on a repository
+// above it), or something else (a file, a link to nowhere, a directory with
+// files in it).
 function vaultState(dir) {
-  if (!fs.existsSync(dir)) return 'absent';
-  if (!fs.statSync(dir).isDirectory()) return 'other';
+  const stat = fs.statSync(dir, { throwIfNoEntry: false });
+  if (stat === undefined) {
+    // Nothing at the path, or a link to nowhere: only the first can hold the vault.
+    return fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined ? 'absent' : 'other';
+  }
+  if (!stat.isDirectory()) return 'other';
   if (fs.readdirSync(dir).length === 0) return 'absent';
   try {
-    return safeGit(['rev-parse', '--is-bare-repository'], dir) === 'true' ? 'bare' : 'other';
+    return safeGit(['--git-dir', '.', 'rev-parse', '--is-bare-repository'], dir) === 'true' ? 'bare' : 'other';
   } catch (_) {
     return 'other';
   }
 }
 
-// The address the other machines use for a vault on this one: an SSH URL
-// with the account, the host name and the absolute path (a Windows path
-// keeps its drive after the slash, the way git reads it).
-function sshAddressOf(user, host, dir) {
+// The branch a vault is on, from its HEAD.
+function vaultBranch(dir) {
+  try {
+    return safeGit(['--git-dir', '.', 'symbolic-ref', '--short', 'HEAD'], dir) || 'main';
+  } catch (_) {
+    return 'main';
+  }
+}
+
+// Whether git takes the name as the name of a branch.
+function isBranchName(name) {
+  if (!name || name.startsWith('-')) return false;
+  return spawnSync(GIT_BIN, ['check-ref-format', `refs/heads/${name}`], { stdio: 'ignore' }).status === 0;
+}
+
+// The remote the other machines use for a vault on this one. A network share
+// on Windows (\\server\share\...) is opened by the machines as a path;
+// anything else is reached over SSH, with the account, the host name and the
+// absolute path (a Windows path keeps its drive after the slash, the way git
+// reads it), each part encoded for a URL.
+function remoteForOthers(dir) {
+  if (process.platform === 'win32' && dir.startsWith('\\\\')) {
+    return { remote: dir, note: 'The other machines open the share by that path, so it has to be reachable from each of them under the same name.' };
+  }
+  const account = accountName();
+  const host = os.hostname();
   const posixPath = process.platform === 'win32' ? `/${dir.replace(/\\/g, '/')}` : dir;
-  return `ssh://${user}@${host}${posixPath}`;
+  const encodedPath = posixPath.split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
+  return {
+    remote: `ssh://${encodeURIComponent(account)}@${host}${encodedPath}`,
+    note: `The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for ${account}, and git installed here. Away from home, put the address of your VPN in place of ${host}.`,
+  };
+}
+
+// The account of this session, or what the environment says when the system
+// cannot tell (a container with an account number and no name).
+function accountName() {
+  try {
+    return os.userInfo().username;
+  } catch (_) {
+    return process.env.USER || process.env.USERNAME || 'you';
+  }
+}
+
+// A value in a command line printed to be copied: quoted when it holds a
+// space or a quote, so it stays one argument.
+function quoteArgument(value) {
+  return /[\s"']/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
 }
 
 // Puts back the team configuration a refused init found: the file as it

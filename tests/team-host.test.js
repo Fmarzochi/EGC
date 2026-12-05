@@ -1,10 +1,12 @@
 /**
  * `egc team host`: this machine becomes the vault of the team. A bare git
- * repository under the home or at --dir, on the branch named; the path for
- * this machine and the SSH address for the others printed; the team
+ * repository under the home or at --dir, on the branch named, kept to the
+ * account; the path for this machine and the SSH address for the others
+ * printed, quoted and encoded when the path has a space; the team
  * initialized here against the vault in the same step unless --no-init; a
- * vault already there kept; a place that is neither empty nor a bare
- * repository refused. Runs with a home of its own; the step that
+ * vault already there kept on its branch; a branch name git refuses, a place
+ * that is neither empty nor a bare repository, a folder inside a repository
+ * and a link to nowhere refused. Runs with homes of its own; the step that
  * initializes the team runs the built memory server and is skipped without
  * the build.
  */
@@ -16,6 +18,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const { permissionBitsEnforced } = require('./fixtures/dir-permissions');
 const { FULL_INSTALL_TIMEOUT_MS } = require('./fixtures/subprocess-timeouts');
 const { suiteEnv } = require('./fixtures/suite-env');
 
@@ -32,11 +35,9 @@ const GIT_BIN = [
 ].find(candidate => fs.existsSync(candidate)) || 'git';
 
 // The command and the server read the home directory, so the suite runs
-// with a home of its own: the real ~/.egc is never read or touched.
+// with homes of its own: the real ~/.egc is never read or touched.
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-team-host-home-'));
-const TEST_ENV = { ...suiteEnv(process.env), HOME, USERPROFILE: HOME };
 const DEFAULT_VAULT = path.join(HOME, '.egc', 'team-vault.git');
-const TEAM_CONFIG = path.join(HOME, '.egc', 'team.json');
 
 let passed = 0;
 let failed = 0;
@@ -52,77 +53,138 @@ function test(name, fn) {
   }
 }
 
-function teamCli(args) {
-  return spawnSync(process.execPath, [TEAM_CLI, ...args], { encoding: 'utf8', env: TEST_ENV, timeout: FULL_INSTALL_TIMEOUT_MS });
+function teamCli(args, home = HOME) {
+  return spawnSync(process.execPath, [TEAM_CLI, ...args], {
+    encoding: 'utf8',
+    env: { ...suiteEnv(process.env), HOME: home, USERPROFILE: home },
+    timeout: FULL_INSTALL_TIMEOUT_MS,
+  });
 }
 
 function git(args, cwd) {
-  return execFileSync(GIT_BIN, args, { cwd, encoding: 'utf8', env: TEST_ENV, stdio: 'pipe' }).trim();
+  return execFileSync(GIT_BIN, args, { cwd, encoding: 'utf8', env: { ...suiteEnv(process.env), HOME, USERPROFILE: HOME }, stdio: 'pipe' }).trim();
 }
 
-function sshPathOf(dir) {
-  return process.platform === 'win32' ? `/${dir.replace(/\\/g, '/')}` : dir;
+function account() {
+  try {
+    return os.userInfo().username;
+  } catch (_) {
+    return process.env.USER || process.env.USERNAME || 'you';
+  }
+}
+
+function sshAddressOf(dir) {
+  const posixPath = process.platform === 'win32' ? `/${dir.replace(/\\/g, '/')}` : dir;
+  const encoded = posixPath.split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
+  return `ssh://${encodeURIComponent(account())}@${os.hostname()}${encoded}`;
 }
 
 console.log('\n=== Testing egc team host ===\n');
 
 try {
-  test('host --no-init makes the vault under the home, on main, prints the addresses and leaves this machine without a team', () => {
+  test('host --no-init makes the vault under the home, on main and kept to the account, prints the addresses and leaves this machine without a team', () => {
     const result = teamCli(['host', '--no-init']);
     assert.strictEqual(result.status, 0, result.stderr);
-    assert.strictEqual(git(['rev-parse', '--is-bare-repository'], DEFAULT_VAULT), 'true', 'the vault is a bare repository');
-    assert.strictEqual(git(['symbolic-ref', 'HEAD'], DEFAULT_VAULT), 'refs/heads/main', 'on main');
-    assert.ok(result.stdout.includes(`egc team init --backend git --remote ${DEFAULT_VAULT}`), `the command for this machine is printed:\n${result.stdout}`);
-    assert.ok(result.stdout.includes(`ssh://${os.userInfo().username}@${os.hostname()}${sshPathOf(DEFAULT_VAULT)}`), `the SSH address for the others is printed:\n${result.stdout}`);
+    assert.strictEqual(git(['--git-dir', '.', 'rev-parse', '--is-bare-repository'], DEFAULT_VAULT), 'true', 'the vault is a bare repository');
+    assert.strictEqual(git(['--git-dir', '.', 'symbolic-ref', 'HEAD'], DEFAULT_VAULT), 'refs/heads/main', 'on main');
+    if (permissionBitsEnforced()) assert.strictEqual(fs.statSync(DEFAULT_VAULT).mode & 0o777, 0o700, 'the vault is kept to the account');
+    assert.ok(result.stdout.includes(`egc team init --backend git --remote ${DEFAULT_VAULT}\n`), `the command for this machine is printed, on main without --branch:\n${result.stdout}`);
+    assert.ok(result.stdout.includes(`egc team init --backend git --remote ${sshAddressOf(DEFAULT_VAULT)} --key`), `the SSH address for the others is printed:\n${result.stdout}`);
     assert.ok(result.stdout.includes('egc team join'), 'the invitation path is named too');
-    assert.ok(!fs.existsSync(TEAM_CONFIG), 'no team on this machine');
+    assert.ok(!fs.existsSync(path.join(HOME, '.egc', 'team.json')), 'no team on this machine');
   });
 
-  test('--dir and --branch put the vault elsewhere, on another branch', () => {
+  test('--dir and --branch put the vault elsewhere, on another branch, and the commands printed carry the branch', () => {
     const vault = path.join(HOME, 'vaults', 'team.git');
     const result = teamCli(['host', '--no-init', '--dir', vault, '--branch', 'team']);
     assert.strictEqual(result.status, 0, result.stderr);
-    assert.strictEqual(git(['rev-parse', '--is-bare-repository'], vault), 'true');
-    assert.strictEqual(git(['symbolic-ref', 'HEAD'], vault), 'refs/heads/team');
+    assert.strictEqual(git(['--git-dir', '.', 'rev-parse', '--is-bare-repository'], vault), 'true');
+    assert.strictEqual(git(['--git-dir', '.', 'symbolic-ref', 'HEAD'], vault), 'refs/heads/team');
     assert.ok(result.stdout.includes('Branch:  team'), result.stdout);
+    assert.ok(result.stdout.includes(`--remote ${vault} --branch team\n`), `the command for this machine names the branch:\n${result.stdout}`);
+    assert.ok(result.stdout.includes(`${sshAddressOf(vault)} --branch team --key`), `the command for the others names the branch:\n${result.stdout}`);
   });
 
-  test('a vault already there is kept, and its addresses are printed again', () => {
+  test('a vault already there is kept on its branch, its addresses printed again, and another --branch is refused', () => {
     const vault = path.join(HOME, 'vaults', 'team.git');
-    const result = teamCli(['host', '--no-init', '--dir', vault, '--branch', 'team']);
-    assert.strictEqual(result.status, 0, result.stderr);
-    assert.ok(result.stdout.includes('already there'), result.stdout);
-    assert.ok(result.stdout.includes(`--remote ${vault}`), result.stdout);
-    assert.strictEqual(git(['symbolic-ref', 'HEAD'], vault), 'refs/heads/team', 'the branch of the vault is untouched');
+    const again = teamCli(['host', '--no-init', '--dir', vault]);
+    assert.strictEqual(again.status, 0, again.stderr);
+    assert.ok(again.stdout.includes('already there'), again.stdout);
+    assert.ok(again.stdout.includes('Branch:  team'), `the branch of the vault is read from it:\n${again.stdout}`);
+    assert.ok(again.stdout.includes(`--remote ${vault} --branch team\n`), again.stdout);
+    const other = teamCli(['host', '--no-init', '--dir', vault, '--branch', 'other']);
+    assert.strictEqual(other.status, 1, 'another branch is refused');
+    assert.ok(other.stderr.includes('on branch team, not other'), other.stderr);
+    assert.strictEqual(git(['--git-dir', '.', 'symbolic-ref', 'HEAD'], vault), 'refs/heads/team', 'the vault stays on its branch');
   });
 
-  test('a place that is neither empty nor a bare repository is refused, and left as it is', () => {
+  test('a branch name git refuses is refused before anything is made', () => {
+    const vault = path.join(HOME, 'vaults', 'bad.git');
+    const result = teamCli(['host', '--no-init', '--dir', vault, '--branch', 'bad..name']);
+    assert.strictEqual(result.status, 1, 'refused');
+    assert.ok(result.stderr.includes('not a branch name git accepts'), result.stderr);
+    assert.ok(!fs.existsSync(vault), 'nothing was made');
+  });
+
+  test('a place that is neither empty nor a bare repository is refused and left as it is: a directory with files, a folder inside a repository, a link to nowhere', () => {
     const notes = path.join(HOME, 'notes');
     fs.mkdirSync(notes, { recursive: true });
     fs.writeFileSync(path.join(notes, 'todo.md'), 'keep me\n');
-    const result = teamCli(['host', '--no-init', '--dir', notes]);
-    assert.strictEqual(result.status, 1, 'refused');
-    assert.ok(result.stderr.includes('--dir'), `the refusal names the way out:\n${result.stderr}`);
+    const withFiles = teamCli(['host', '--no-init', '--dir', notes]);
+    assert.strictEqual(withFiles.status, 1, 'a directory with files is refused');
+    assert.ok(withFiles.stderr.includes('--dir'), `the refusal names the way out:\n${withFiles.stderr}`);
     assert.strictEqual(fs.readFileSync(path.join(notes, 'todo.md'), 'utf8'), 'keep me\n', 'nothing was touched');
     assert.ok(!fs.existsSync(path.join(notes, 'HEAD')), 'no repository was made there');
+    // The hooks folder of the vault holds the sample hooks git writes: a
+    // folder inside a repository, not a repository.
+    const inside = path.join(HOME, 'vaults', 'team.git', 'hooks');
+    const insideRepository = teamCli(['host', '--no-init', '--dir', inside]);
+    assert.strictEqual(insideRepository.status, 1, `a folder inside a repository is refused:\n${insideRepository.stdout}`);
+    if (process.platform !== 'win32') {
+      const dangling = path.join(HOME, 'dangling.git');
+      fs.symlinkSync(path.join(HOME, 'nowhere'), dangling);
+      const toNowhere = teamCli(['host', '--no-init', '--dir', dangling]);
+      assert.strictEqual(toNowhere.status, 1, 'a link to nowhere is refused');
+      assert.ok(toNowhere.stderr.includes('neither empty nor a bare git repository'), `refused with the reason, not a stack trace:\n${toNowhere.stderr}`);
+    }
+  });
+
+  test('a path with a space is quoted in the commands printed and encoded in the SSH address', () => {
+    const vault = path.join(HOME, 'my vault.git');
+    const result = teamCli(['host', '--no-init', '--dir', vault]);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(`--remote "${vault}"`), `the path is quoted:\n${result.stdout}`);
+    assert.ok(result.stdout.includes(`${sshAddressOf(vault)} --key`), `the SSH address is encoded (my%20vault.git):\n${result.stdout}`);
+    assert.ok(result.stdout.includes('my%20vault.git'), result.stdout);
   });
 
   if (fs.existsSync(MEMORY_SERVER)) {
-    test('host initializes the team of this machine against the vault in the same step, key included, and the sync completes', () => {
-      const result = teamCli(['host']);
-      assert.strictEqual(result.status, 0, result.stderr);
-      assert.ok(result.stdout.includes('Team initialized'), result.stdout);
-      assert.ok(/Team key \(share it out of band/.test(result.stdout), 'the key is printed once, for the other machines');
-      const config = JSON.parse(fs.readFileSync(TEAM_CONFIG, 'utf8'));
-      assert.strictEqual(config.remote, DEFAULT_VAULT, 'the team of this machine points at the vault');
-      assert.strictEqual(config.backend, 'git');
-      assert.strictEqual(config.autosync, true, 'the sync around the session is on, as init leaves it');
-      const sync = teamCli(['sync']);
-      assert.strictEqual(sync.status, 0, sync.stderr);
-      assert.ok(sync.stdout.includes('Sync complete'), sync.stdout);
-      const again = teamCli(['host']);
-      assert.strictEqual(again.status, 0, again.stderr);
-      assert.ok(again.stdout.includes('already in a team'), `a second run leaves the team as it is:\n${again.stdout}`);
+    test('host makes the vault and initializes the team of this machine against it in one step, key included, the sync completes, and a second run leaves the team as it is', () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-team-host-init-'));
+      try {
+        const vault = path.join(home, '.egc', 'team-vault.git');
+        const config = path.join(home, '.egc', 'team.json');
+        const result = teamCli(['host'], home);
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.ok(!result.stdout.includes('already there'), 'the vault was made in this run');
+        assert.ok(result.stdout.includes('Team initialized'), result.stdout);
+        assert.ok(/Team key \(share it out of band/.test(result.stdout), 'the key is printed once, for the other machines');
+        const written = JSON.parse(fs.readFileSync(config, 'utf8'));
+        assert.strictEqual(written.remote, vault, 'the team of this machine points at the vault');
+        assert.strictEqual(written.backend, 'git');
+        assert.strictEqual(written.branch, 'main');
+        assert.strictEqual(written.autosync, true, 'the sync around the session is on, as init leaves it');
+        const sync = teamCli(['sync'], home);
+        assert.strictEqual(sync.status, 0, sync.stderr);
+        assert.ok(sync.stdout.includes('Sync complete'), sync.stdout);
+        const before = fs.readFileSync(config, 'utf8');
+        const again = teamCli(['host'], home);
+        assert.strictEqual(again.status, 0, again.stderr);
+        assert.ok(again.stdout.includes('already in a team'), `a second run leaves the team as it is:\n${again.stdout}`);
+        assert.strictEqual(fs.readFileSync(config, 'utf8'), before, 'the configuration and the key are as they were');
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      }
     });
   } else {
     console.log('    [SKIP] memory server build not found: the step that initializes the team is not run');
