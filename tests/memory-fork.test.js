@@ -148,7 +148,20 @@ async function runTests() {
         await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'dash two', why: 'written on feat-login again' }] });
         const joined = await callTool(server, 'get_state', { project_path: fork });
         assert.ok(joined.includes('legacy dash decision') && joined.includes('dash two'), `the file of the older layout of this branch joined:\n${joined}`);
-        assert.ok(!fs.readFileSync(legacyFile, 'utf8').includes('legacy dash decision'), 'and was written again as the merged document');
+        // Read through the server, with the upstream unnamed and the document
+        // under the address of the fork set aside, the file of the older
+        // layout is the one read: it holds the merged document.
+        const forkKeyed = path.join(home, '.egc', 'state', built.projectIdentity(fork).fork.key, `${built.branchStateKey('feat-login')}.md`);
+        const aside = fs.existsSync(forkKeyed);
+        unnameUpstream(fork);
+        if (aside) fs.renameSync(forkKeyed, `${forkKeyed}.aside`);
+        try {
+          const throughLegacy = await callTool(server, 'get_state', { project_path: fork });
+          assert.ok(throughLegacy.includes('legacy dash decision') && throughLegacy.includes('dash decision') && throughLegacy.includes('dash two'), `the file of the older layout was written again as the merged document:\n${throughLegacy}`);
+        } finally {
+          if (aside) fs.renameSync(`${forkKeyed}.aside`, forkKeyed);
+          nameUpstream(fork);
+        }
 
         const otherBranchText = legacyDoc('feat/login', 'slash decision');
         fs.chmodSync(legacyFile, 0o600);

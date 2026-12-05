@@ -8,7 +8,6 @@ import { createSearchIndex, rebuildSearchIndex, createLessonsSearchIndex, rebuil
 import { createSessionBusTables } from './session-bus';
 import { createWorkingMemoryTable, createWorkingMemoryExpiryIndex } from './working-memory';
 import { forkKeyOf, projectKeyOf } from './sync/records';
-import { projectIdentity } from './branch-state';
 import { SQLiteArbitrationQueue } from './write-queue';
 
 let searchIndexReady = false;
@@ -146,33 +145,24 @@ export async function rekeyProjectRecords(db: Database): Promise<void> {
   const perTable = await Promise.all(RECORD_TABLES.map(table =>
     db.all<{ project_path: string }[]>(`SELECT DISTINCT project_path FROM ${table} WHERE project_path IS NOT NULL`) // NOSONAR: the table is one of three fixed names
   ));
-  const updates: Promise<unknown>[] = [];
-  RECORD_TABLES.forEach((table, index) => {
-    const paths = perTable[index].map(row => row.project_path);
-    for (const projectPath of paths) {
-      const key = projectKeyOf(projectPath);
-      if (!key) continue;
-      updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_path = ? AND project_key IS NULL`, [key, projectPath])); // NOSONAR: the table is one of three fixed names
-      const former = forkKeyOf(projectPath);
-      if (!former) continue;
-      const children = paths.filter(other => forkNamedBy(other) === former);
-      const keep = children.length > 0 ? ` AND project_path NOT IN (${children.map(() => '?').join(', ')})` : '';
-      updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_key = ?${keep}`, [key, former, ...children])); // NOSONAR: the table is one of three fixed names and the rest are placeholders
-    }
-  });
-  await Promise.all(updates);
-}
-
-// The key a fork is named by, when the path is a fork of a repository that is
-// itself a fork of another: the key of the fork it names as upstream; null
-// for any other path.
-function forkNamedBy(projectPath: string): string | null {
-  try {
-    const identity = projectIdentity(projectPath);
-    return identity.kind === 'remote' && identity.fork ? identity.key : null;
-  } catch {
-    return null;
-  }
+  const keyed = perTable.map(rows => rows.map(row => row.project_path).map(projectPath => ({ projectPath, key: projectKeyOf(projectPath) })).filter((entry): entry is { projectPath: string; key: string } => entry.key !== null));
+  // First every row without a key takes the key of its path, then the rows
+  // of a fork move: a clone of the fork without the upstream, backfilled in
+  // this same pass, moves with them whatever the order of the paths.
+  await Promise.all(RECORD_TABLES.flatMap((table, index) => keyed[index].map(({ projectPath, key }) =>
+    db.run(`UPDATE ${table} SET project_key = ? WHERE project_path = ? AND project_key IS NULL`, [key, projectPath]) // NOSONAR: the table is one of three fixed names
+  )));
+  await Promise.all(RECORD_TABLES.flatMap((table, index) => keyed[index].flatMap(({ projectPath, key }) => {
+    const former = forkKeyOf(projectPath);
+    if (!former) return [];
+    // The rows of a checkout of this machine that is not a checkout of this
+    // fork (a fork of the fork, a clone of that one) keep their key: forks of
+    // forks are followed one level, from a checkout to its own upstream. The
+    // rows from other machines, whose path is not here, move with the fork.
+    const kept = keyed[index].map(entry => entry.projectPath).filter(other => fs.existsSync(other) && forkKeyOf(other) !== former);
+    const keep = kept.length > 0 ? ` AND (project_path IS NULL OR project_path NOT IN (${kept.map(() => '?').join(', ')}))` : '';
+    return [db.run(`UPDATE ${table} SET project_key = ? WHERE project_key = ?${keep}`, [key, former, ...kept])]; // NOSONAR: the table is one of three fixed names and the rest are placeholders
+  })));
 }
 
 interface ColumnSpec { table: string; column: string; definition: string }

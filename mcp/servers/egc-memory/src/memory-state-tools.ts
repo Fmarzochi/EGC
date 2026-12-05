@@ -482,16 +482,23 @@ function writeTombstone(filePath: string, projectPath: string, branch: string | 
 // Each mark retires the entries of the document of the branch and of the
 // documents replaced, so a write that starts from any of them keeps those
 // entries out of a copy that arrives late. Returns whether any was written.
-function forgetProjectDocuments(projPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3], resolvedFile: string, filePath: string): Promise<boolean> {
+async function forgetProjectDocuments(projPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3], resolvedFile: string, filePath: string, attempt = 1): Promise<boolean> {
   const flat = detachedCommit ? null : flatStateFile(getStateDir(), projPath);
-  const own = ownDocuments(forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit).filter(file => fs.existsSync(file)), branch).map(doc => doc.file);
-  const replaced = existingOthers([resolvedFile, flat, ...own], filePath);
-  const others = existingOthers([flat, ...own], filePath);
-  return withStateMergeLocks([filePath, ...others], () => {
-    const marked = [markDocument(filePath, projPath, branch, replaced)];
-    for (const file of others) marked.push(markDocument(file, projPath, branch, existingOthers([filePath, ...replaced], file)));
-    return marked.some(Boolean);
+  // The documents of the fork are told apart under the locks, by the header
+  // they hold then; one that appears while the locks are waited for is taken
+  // too, by looking again.
+  const candidates = () => existingOthers([flat, ...forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit)], filePath);
+  const others = candidates();
+  const marked = await withStateMergeLocks([filePath, ...others], () => {
+    if (attempt < OWN_FILES_ATTEMPTS && candidates().some(file => !others.includes(file))) return null;
+    const own = ownDocuments(others.filter(file => file !== flat), branch).map(doc => doc.file);
+    const targets = existingOthers([flat, ...own], filePath);
+    const replaced = existingOthers([resolvedFile, ...targets], filePath);
+    const written = [markDocument(filePath, projPath, branch, replaced)];
+    for (const file of targets) written.push(markDocument(file, projPath, branch, existingOthers([filePath, ...replaced], file)));
+    return written.some(Boolean);
   });
+  return marked ?? forgetProjectDocuments(projPath, branch, detachedCommit, resolvedFile, filePath, attempt + 1);
 }
 
 // The mirrors in the context files of the tools, emptied under the lock of
