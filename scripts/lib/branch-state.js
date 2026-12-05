@@ -329,7 +329,8 @@ function configSection(line) {
   const quote = inner.indexOf('"');
   if (quote >= 0) {
     const lastQuote = inner.lastIndexOf('"');
-    if (lastQuote === quote) return null;
+    // The closing quote ends the header, as git requires: [remote "origin" junk] opens no section.
+    if (lastQuote === quote || lastQuote !== inner.length - 1) return null;
     return { name: inner.slice(0, quote).trim().toLowerCase(), subsection: unescapeSubsection(inner.slice(quote + 1, lastQuote)), rest };
   }
   const dot = inner.indexOf('.');

@@ -141,6 +141,7 @@ function runIdentityTests(tally) {
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\turl = C:\\\\Users\\\\me\\\\repo.git\n'), 'C:\\Users\\me\\repo.git', 'an escaped backslash is one backslash');
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\r\n\turl = https://github.com/Owner/Repo.git\r\n'), 'https://github.com/Owner/Repo.git', 'CRLF');
     assert.strictEqual(originUrlFromConfig('[remote "ori\\"gin"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'an escaped quote in the subsection is part of its name');
+    assert.strictEqual(originUrlFromConfig('[remote "origin" junk]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a header with text after the closing quote opens no section, as in git');
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\t# local mirror in C:\\repos\\origin\\\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'a backslash at the end of a comment continues nothing');
     assert.strictEqual(originUrlFromConfig('[core] [remote "origin"]\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'the last of several headers on one line is the section that opens');
     assert.strictEqual(originUrlFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), 'https://github.com/other/fork.git', 'the last of several headers on one line is the section that opens, here the upstream');

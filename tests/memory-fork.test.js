@@ -170,12 +170,21 @@ async function runTests() {
         const apart = await callTool(server, 'get_state', { project_path: fork });
         assert.ok(apart.includes('dash three') && !apart.includes('slash decision'), `the document of the other branch did not join:\n${apart}`);
         assert.strictEqual(fs.readFileSync(legacyFile, 'utf8'), otherBranchText, 'and was left as it was');
+        // A forget on this branch leaves the document of the other branch alone too.
+        assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'));
+        assert.strictEqual(fs.readFileSync(legacyFile, 'utf8'), otherBranchText, 'the forget left the document of the other branch as it was');
+        assert.ok((await callTool(server, 'get_state', { project_path: fork })).includes('was forgotten on'), 'and this branch reads the mark');
       } finally {
         git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
       }
     });
 
     await test('a fork forgets under the address it had on its own too, so a clone that has not named the upstream forgets with it', async () => {
+      const built = require(path.join(path.dirname(MEMORY_SERVER), 'branch-state.js'));
+      const stateDir = path.join(home, '.egc', 'state');
+      const file = `${built.branchStateKey('main')}.md`;
+      const ofOriginal = path.join(stateDir, built.projectKey(original), file);
+      const ofFork = path.join(stateDir, built.projectIdentity(fork).fork.key, file);
       assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'));
       assert.ok((await callTool(server, 'get_state', { project_path: original })).includes('was forgotten on'), 'the original reads the mark');
       unnameUpstream(fork);
@@ -185,9 +194,40 @@ async function runTests() {
       } finally {
         nameUpstream(fork);
       }
+      // A second forget writes nothing: both marks stay byte for byte.
+      const marks = [ofOriginal, ofFork].map(mark => fs.readFileSync(mark));
+      assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Nothing to forget'), 'forgetting twice is nothing');
+      assert.ok([ofOriginal, ofFork].every((mark, index) => fs.readFileSync(mark).equals(marks[index])), 'and the marks were not written again');
+      // A clone that has not named the upstream writes a memory under the
+      // address of the fork; the fork forgets it: the mark under the address
+      // of the original is written again, to retire those entries too.
+      unnameUpstream(fork);
+      try {
+        await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'clone decision', why: 'written by the clone after the forget' }] });
+      } finally {
+        nameUpstream(fork);
+      }
+      assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'), 'the memory of the clone is forgotten');
+      assert.ok(!fs.readFileSync(ofOriginal).equals(marks[0]), 'the mark of the original carries the entries of the clone as retired');
+      unnameUpstream(fork);
+      try {
+        assert.ok((await callTool(server, 'get_state', { project_path: fork })).includes('was forgotten on'), 'the address of the fork holds the mark again');
+      } finally {
+        nameUpstream(fork);
+      }
       await callTool(server, 'update_state', { project_path: fork, context: 'Started anew after the forget.', decisions: [{ what: 'anew', why: 'after the forget' }] });
       const anew = await callTool(server, 'get_state', { project_path: original });
-      assert.ok(anew.includes('anew') && !anew.includes('fork decision'), `the memory starts anew for both:\n${anew}`);
+      assert.ok(anew.includes('anew') && !anew.includes('fork decision') && !anew.includes('clone decision'), `the memory starts anew for both:\n${anew}`);
+      // A branch without a document of its own starts from the document of
+      // the default branch, in a fork as anywhere.
+      git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/feat/inherits']);
+      try {
+        await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'on the new branch', why: 'first write there' }] });
+        const inherited = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(inherited.includes('anew') && inherited.includes('on the new branch'), `the first write on a branch keeps the memory of the default branch:\n${inherited}`);
+      } finally {
+        git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      }
     });
 
     await test('a document of the older layout of the fork joins too, and a lesson the fork saved on its own is found from the original after the next start', async () => {
