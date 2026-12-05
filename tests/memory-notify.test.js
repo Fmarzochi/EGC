@@ -72,12 +72,19 @@ function explain(home, ...servers) {
   return `--- server log:\n${logTail}\n${stderr}`;
 }
 
+// The state documents on the remote, by path, with the hash of their sealed
+// bytes: a document that changed has another hash, without opening it.
 function remoteStateDocuments(remote) {
+  const documents = new Map();
   try {
-    return git(remote, ['ls-tree', '-r', '--name-only', 'main']).split('\n').filter(name => name.startsWith('state/'));
+    for (const line of git(remote, ['ls-tree', '-r', 'main']).split('\n')) {
+      const match = /^\S+ blob (\S+)\t(state\/.+)$/.exec(line);
+      if (match) documents.set(match[2], match[1]);
+    }
   } catch {
-    return [];
+    // no branch yet
   }
+  return documents;
 }
 
 function git(cwd, args) {
@@ -218,10 +225,22 @@ async function runTests() {
           callTool(first, 'update_state', { project_path: project, context: 'Written by the first server.' }),
           callTool(second, 'update_state', { project_path: projectB, context: 'Written by the second server.' }),
         ]);
-        await until(() => remoteStateDocuments(remote).some(name => !documentsBefore.includes(name)), 'the document of the second project to reach the remote', STEP_TIMEOUT_MS, () => explain(homeA, first, second));
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        const said = explain(homeA, first, second);
-        assert.ok(!/Push failed|sync after a write failed|reported errors|index\.lock/.test(said), `the two syncs took turns, neither failed on the other:\n${said}`);
+        // Each server logs its own sync on its stderr: both have to have run.
+        const ran = /memory sync after a write ran/;
+        await until(() => ran.test(first.stderr()) && ran.test(second.stderr()), 'both syncs to run, one after the other', STEP_TIMEOUT_MS, () => explain(homeA, first, second));
+        let pushes = 0;
+        for (const [name, server] of [['first', first], ['second', second]]) {
+          const said = server.stderr();
+          assert.ok(!/Push failed|sync after a write failed|reported errors|index\.lock|"errors":[1-9]/.test(said), `the ${name} sync did not fail on the other:\n${said}`);
+          pushes += Number((/"pushed":(\d+)/.exec(said) || [])[1] || 0);
+        }
+        // The sync that went first may have staged the document the other
+        // had just written, so one push or two carry the two documents.
+        assert.ok(pushes >= 1 && pushes <= 2, `one or two pushes carried the two documents, got ${pushes}:\n${explain(homeA, first, second)}`);
+        const documentsAfter = remoteStateDocuments(remote);
+        const [projectDocument] = [...documentsBefore.keys()];
+        assert.ok(projectDocument && documentsAfter.get(projectDocument) !== documentsBefore.get(projectDocument), `the document of the first project on the remote changed with the write of the first server: ${[...documentsAfter.keys()].join(', ')}`);
+        assert.ok([...documentsAfter.keys()].some(name => !documentsBefore.has(name)), `the document of the second project is on the remote: ${[...documentsAfter.keys()].join(', ')}`);
       } finally {
         await first.stop();
         await second.stop();

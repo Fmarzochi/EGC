@@ -68,6 +68,9 @@ export class GitBackend extends SyncBackend {
     this.pulled = null;
     const isRepo = fs.existsSync(path.join(this.repoDir, '.git'));
     if (!isRepo) {
+      // A checkout made anew has no identity yet, whatever this process
+      // saw at the same path before.
+      GitBackend.identityReady.delete(this.repoDir);
       await this.git.init();
       // Rename default branch (master) to match config branch (e.g. main).
       await this.git.raw(['branch', '-M', config.branch]);
@@ -177,14 +180,33 @@ export class GitBackend extends SyncBackend {
     }
   }
 
-  // The branch pulled into the checkout; answers the files the pull changed.
+  // The branch pulled into the checkout; answers the files the pull changed,
+  // read from the commits themselves: the summary git prints is cut to the
+  // width of a terminal and says nothing for a pull into an empty checkout.
   private async pullBranch(config: SyncConfig): Promise<string[]> {
-    const pulled = await this.git.pull('origin', config.branch, ['--allow-unrelated-histories', '--no-rebase']);
-    return pulled.files;
+    const before = await this.headCommit();
+    await this.git.pull('origin', config.branch, ['--allow-unrelated-histories', '--no-rebase']);
+    const after = await this.headCommit();
+    if (after === null || after === before) return [];
+    const listing = before === null
+      ? await this.git.raw(['ls-tree', '-r', '--name-only', after])
+      : await this.git.diff(['--name-only', before, after]);
+    return listing.split('\n').filter(Boolean);
+  }
+
+  // The commit the checkout is at, or null before the first one.
+  private async headCommit(): Promise<string | null> {
+    try {
+      return (await this.git.raw(['rev-parse', '--verify', 'HEAD'])).trim() || null;
+    } catch {
+      return null;
+    }
   }
 
   async push(): Promise<boolean> {
     if (!this.config) throw new Error('GitBackend not initialized. Call init() first.');
+    // A pull asked for after this push reads the remote again.
+    this.pulled = null;
 
     // State files are staged by TeamSync as sealed team envelopes before
     // push() runs; the raw (personally encrypted) files never enter the repo.

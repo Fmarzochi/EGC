@@ -1,8 +1,10 @@
 /**
- * The lock the team sync takes: one sync at a time on the machine. The syncs
- * of one process queue behind each other; a lock left by a process that is
- * gone is taken over; one held by a live process is waited for, and given up
- * after the wait. Runs against the built memory server module.
+ * The lock the team sync takes: one sync at a time on the machine, through
+ * the lock of the state store. The syncs of one process take turns; a lock
+ * still empty (a holder between creating it and writing its name) is held; a
+ * lock left by a process that is gone is reclaimed; one held by a live
+ * process is waited for, and given up after the wait. Runs against the
+ * built memory server module.
  */
 'use strict';
 
@@ -36,6 +38,12 @@ function liveProcess(ms) {
   return spawn(process.execPath, ['-e', `setTimeout(() => {}, ${ms})`], { stdio: 'ignore' });
 }
 
+// The lock file as the state store writes it for a holder.
+function heldBy(lockFile, pid) {
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  fs.writeFileSync(lockFile, JSON.stringify({ token: `token-of-${pid}`, pid, acquiredAt: Date.now() - 60000, hostname: os.hostname() }));
+}
+
 async function runTests() {
   console.log('\n=== Testing the lock of the team sync ===\n');
   const buildFile = path.join(BUILD, 'sync', 'sync-lock.js');
@@ -49,13 +57,13 @@ async function runTests() {
 
   try {
     await test('the lock is taken for the sync and released after it, whether the sync ends well or throws', async () => {
-      let seen = false;
+      let holder = null;
       const answer = await withTeamSyncLock(async () => {
-        seen = fs.existsSync(lockFile) && fs.readFileSync(lockFile, 'utf8') === String(process.pid);
+        holder = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
         return 'synced';
       }, { lockFile });
       assert.strictEqual(answer, 'synced');
-      assert.ok(seen, 'the lock names this process while the sync runs');
+      assert.strictEqual(holder && holder.pid, process.pid, 'the lock names this process while the sync runs');
       assert.ok(!fs.existsSync(lockFile), 'the lock is gone after the sync');
       await assert.rejects(() => withTeamSyncLock(async () => { throw new Error('the remote is down'); }, { lockFile }), /the remote is down/);
       assert.ok(!fs.existsSync(lockFile), 'the lock is gone after a sync that threw');
@@ -75,27 +83,35 @@ async function runTests() {
       assert.deepStrictEqual(order, ['first starts', 'first ends', 'second starts']);
     });
 
-    await test('a lock left by a process that is gone is taken over at once', async () => {
+    await test('a lock left by a process that is gone is reclaimed at once', async () => {
       const gone = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
-      fs.mkdirSync(path.dirname(lockFile), { recursive: true });
-      fs.writeFileSync(lockFile, String(gone.pid));
+      heldBy(lockFile, gone.pid);
       const startedAt = Date.now();
       await withTeamSyncLock(async () => {}, { lockFile, waitMs: 5000 });
       assert.ok(Date.now() - startedAt < 2000, 'no waiting on a process that is gone');
       assert.ok(!fs.existsSync(lockFile));
     });
 
-    await test('a lock that names this process is a leftover, not a holder', async () => {
-      fs.writeFileSync(lockFile, String(process.pid));
-      const startedAt = Date.now();
-      await withTeamSyncLock(async () => {}, { lockFile, waitMs: 5000 });
-      assert.ok(Date.now() - startedAt < 2000, 'no waiting on a leftover of this process');
+    await test('a lock file still empty, a holder between creating it and writing its name, is held, not taken', async () => {
+      fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+      fs.writeFileSync(lockFile, '');
+      try {
+        let ran = false;
+        await assert.rejects(
+          () => withTeamSyncLock(async () => { ran = true; }, { lockFile, waitMs: 600 }),
+          error => error.message.includes(lockFile) && /nothing was synced/.test(error.message)
+        );
+        assert.ok(!ran, 'the sync did not run over the lock of another');
+        assert.ok(fs.existsSync(lockFile), 'the lock is left where it is');
+      } finally {
+        fs.rmSync(lockFile, { force: true });
+      }
     });
 
     await test('a lock held by a live process is waited for, and the sync runs once the process is gone', async () => {
       const holder = liveProcess(1500);
       try {
-        fs.writeFileSync(lockFile, String(holder.pid));
+        heldBy(lockFile, holder.pid);
         const startedAt = Date.now();
         let ran = false;
         await withTeamSyncLock(async () => { ran = true; }, { lockFile, waitMs: 10000 });
@@ -110,7 +126,7 @@ async function runTests() {
     await test('a holder that does not go away is given up after the wait, with the lock file named', async () => {
       const holder = liveProcess(8000);
       try {
-        fs.writeFileSync(lockFile, String(holder.pid));
+        heldBy(lockFile, holder.pid);
         let ran = false;
         await assert.rejects(
           () => withTeamSyncLock(async () => { ran = true; }, { lockFile, waitMs: 600 }),
@@ -120,6 +136,7 @@ async function runTests() {
         assert.ok(fs.existsSync(lockFile), 'the lock of the live holder is left where it is');
       } finally {
         holder.kill();
+        fs.rmSync(lockFile, { force: true });
       }
     });
   } finally {

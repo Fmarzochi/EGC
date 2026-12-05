@@ -266,13 +266,9 @@ async function runTeamSync(): Promise<SyncResult> {
       await pushSealedState(instance, teamKey, personalKey, merges, result, expiredRecords);
     }
 
-    // Step 4: Check for conflicts.
-    try {
-      const status = await instance.status();
-      result.conflictCount = status.conflictCount;
-    } catch {
-      // Status check is best-effort.
-    }
+    // A pull that met a conflict failed above and returned, and a push
+    // leaves the checkout clean, so the count of conflicts is the zero of
+    // the pull: no status is read for it (#2214, the cost of a sync).
   } finally {
     await instance.destroy();
   }

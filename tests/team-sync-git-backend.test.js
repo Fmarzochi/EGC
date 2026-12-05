@@ -428,12 +428,12 @@ async function runTests() {
         const previousPath = process.env.PATH;
         process.env.PATH = `${shimDir}${path.delimiter}${previousPath}`;
         try {
+          // The round of a sync: init, pull, push.
           const again = new GitBackend(repoDir);
           await again.init({ backend: 'git', remote, branch: 'main' });
           await again.pull();
           fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"turn":2}\n');
           assert.strictEqual(await again.push(), true, 'the round pushes the change');
-          await again.status();
           await again.destroy();
         } finally {
           process.env.PATH = previousPath;
@@ -445,11 +445,42 @@ async function runTests() {
         assert.ok(commands.length <= 12, `at most twelve git commands for the round, got ${commands.length}:\n${listing}`);
         assert.strictEqual(count('ls-remote'), 1, `the remote is asked once whether it has the branch:\n${listing}`);
         assert.strictEqual(count('pull'), 1, `one pull per round:\n${listing}`);
-        assert.strictEqual(count('status'), 1, `one status per round:\n${listing}`);
         assert.strictEqual(count('remote'), 1, `the remotes are read once:\n${listing}`);
-        assert.ok(!commands.some(line => /^config (--local )?user\.(name|email) /.test(line)), `the identity of the checkout is not rewritten every round:\n${listing}`);
+        assert.strictEqual(count('status'), 0, `no status is read by the round:\n${listing}`);
+        const identityWrites = commands.filter(line => verb(line) === 'config' && /user\.(name|email)/.test(line) && !line.includes('--get'));
+        assert.deepStrictEqual(identityWrites, [], `the identity of the checkout is not rewritten every round:\n${listing}`);
       });
     }
+
+    await run('the pull answers the files it brought, into an empty checkout and into one that is behind, and a pull after a push reads the remote again', async () => {
+      const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'brought');
+      stageOneEnvelope(repoDir);
+      assert.strictEqual(await backend.push(), true);
+      const fresh = new GitBackend(path.join(tempBase, 'brought-fresh'));
+      await fresh.init({ backend: 'git', remote, branch: 'main' });
+      assert.deepStrictEqual(await fresh.pull(), ['state/proj/main.md'], 'the first pull into an empty checkout names the file it brought');
+      fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'other.md'), '{"egcTeamEnvelope":2}\n');
+      assert.strictEqual(await backend.push(), true);
+      assert.strictEqual(await fresh.push(), false, 'nothing of its own to push');
+      assert.deepStrictEqual(await fresh.pull(), ['state/proj/other.md'], 'the pull after the push reads the remote and names what arrived');
+      assert.deepStrictEqual(await fresh.pull(), [], 'nothing new, nothing named');
+      await fresh.destroy();
+      await backend.destroy();
+    });
+
+    await run('a checkout made anew at the same path gets its commit identity again', async () => {
+      const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'anew');
+      stageOneEnvelope(repoDir);
+      assert.strictEqual(await backend.push(), true, 'the first checkout commits with the identity it was given');
+      await backend.destroy();
+      fs.rmSync(repoDir, { recursive: true, force: true });
+      const again = new GitBackend(repoDir);
+      await again.init({ backend: 'git', remote, branch: 'main' });
+      fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"turn":2}\n');
+      assert.strictEqual(await again.push(), true, 'the checkout made anew commits too: its identity was written again');
+      assert.ok(git(['config', '--local', '--get', 'user.email'], repoDir).endsWith('@egc.local'), 'the identity is in the new checkout');
+      await again.destroy();
+    });
 
     await run('GitBackend constructor initializes repository directory', () => {
       const customRepo = path.join(tempBase, 'custom-repo-dir');
