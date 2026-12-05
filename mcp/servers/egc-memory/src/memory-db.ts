@@ -155,11 +155,16 @@ export async function rekeyProjectRecords(db: Database): Promise<void> {
   await Promise.all(RECORD_TABLES.flatMap((table, index) => keyed[index].flatMap(({ projectPath, key }) => {
     const former = forkKeyOf(projectPath);
     if (!former) return [];
-    // The rows of a checkout of this machine that is not a checkout of this
-    // fork (a fork of the fork, a clone of that one) keep their key: forks of
-    // forks are followed one level, from a checkout to its own upstream. The
-    // rows from other machines, whose path is not here, move with the fork.
-    const kept = keyed[index].map(entry => entry.projectPath).filter(other => fs.existsSync(other) && forkKeyOf(other) !== former);
+    // The rows of a fork of this fork on this machine (a checkout that names
+    // this fork as its upstream) and of a clone of that one keep their key:
+    // forks of forks are followed one level, from a checkout to its own
+    // upstream. Every other row moves with the fork: a clone of this fork
+    // without the upstream, and the rows from other machines, whose path is
+    // not here.
+    const local = keyed[index].filter(entry => fs.existsSync(entry.projectPath));
+    const childForks = local.filter(entry => entry.key === former && forkKeyOf(entry.projectPath) !== null);
+    const childAddresses = new Set(childForks.map(entry => forkKeyOf(entry.projectPath)));
+    const kept = local.filter(entry => childForks.includes(entry) || childAddresses.has(entry.key)).map(entry => entry.projectPath);
     const keep = kept.length > 0 ? ` AND (project_path IS NULL OR project_path NOT IN (${kept.map(() => '?').join(', ')}))` : '';
     return [db.run(`UPDATE ${table} SET project_key = ? WHERE project_key = ?${keep}`, [key, former, ...kept])]; // NOSONAR: the table is one of three fixed names and the rest are placeholders
   })));
