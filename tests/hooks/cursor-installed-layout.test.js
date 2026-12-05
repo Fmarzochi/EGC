@@ -60,6 +60,21 @@ function countOf(text, pattern) {
   return (text.match(pattern) || []).length;
 }
 
+// The state document of the project, written as a turn of the tool would
+// leave it. Once a sync has touched it the server keeps it read-only (the
+// mode becomes the read-only attribute on Windows), so a rewrite makes it
+// writable first, the way update_state does before its own rename.
+function writeStateDocument(home, text) {
+  const file = path.join(home, '.egc', 'state', 'ws--demo.md');
+  if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+  fs.writeFileSync(file, text);
+}
+
+// The stop hook also runs the console check, the session evaluation and the
+// cost tracker; the Team Brain cases prove the push gates alone, so those
+// three stay off (the cost tracker writes under EGC_DIR, the checkout here).
+const STOP_HOOKS_ASIDE = 'stop:check-console-log,stop:evaluate-session,stop:cost-tracker';
+
 let passed = 0;
 let failed = 0;
 function test(name, fn) {
@@ -83,13 +98,28 @@ function copyTree(relativePath, destination) {
 
 // The installed layout: the hooks as the install copies them, and the
 // runtime under .cursor/scripts, the way the install's scaffold lands it.
+// The project has a scripts/hooks of its own with a file of the same name
+// as a runtime hook: the repository layout would find it two levels up from
+// the hooks, so the installed copy has to win over it.
 function buildInstalledProject(root) {
   const project = path.join(root, 'ws', 'demo');
   const cursorDir = path.join(project, '.cursor');
   copyTree('.cursor/hooks', path.join(cursorDir, 'hooks'));
   copyTree('scripts/hooks', path.join(cursorDir, 'scripts', 'hooks'));
   copyTree('scripts/lib', path.join(cursorDir, 'scripts', 'lib'));
+  fs.mkdirSync(path.join(project, 'scripts', 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'scripts', 'hooks', 'session-start.js'), 'process.stdout.write(JSON.stringify({ decoy: true }));\n');
   return project;
+}
+
+// The repository layout: the hooks under .cursor/hooks and the runtime two
+// levels up, under scripts/, with nothing installed under .cursor/scripts.
+function buildCheckout(root) {
+  const checkout = path.join(root, 'checkout');
+  copyTree('.cursor/hooks', path.join(checkout, '.cursor', 'hooks'));
+  fs.mkdirSync(path.join(checkout, 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(REPO_ROOT, 'scripts', 'lib', 'shell-split.js'), path.join(checkout, 'scripts', 'lib', 'shell-split.js'));
+  return checkout;
 }
 
 function runCursorHook(project, home, hookName, payload, extraEnv = {}) {
@@ -138,19 +168,23 @@ const sessionStartPayload = {
 try {
   console.log('\n=== Testing the Cursor hooks in the installed layout ===\n');
 
-  test('the adapter finds the runtime the install copied next to the hooks, and the repository runtime from a checkout', () => {
+  test('the adapter finds the runtime the install copied next to the hooks, over a file of the project with the same name, and the repository runtime from a checkout', () => {
     const installed = require(path.join(project, '.cursor', 'hooks', 'adapter.js'));
     assert.strictEqual(installed.getPluginRoot(), path.join(project, '.cursor'));
+    assert.ok(fs.existsSync(path.join(project, 'scripts', 'hooks', 'session-start.js')), 'the project has a session-start.js of its own two levels up from the hooks');
     assert.strictEqual(
       installed.resolveRuntimePath('scripts/hooks/session-start.js'),
-      path.join(project, '.cursor', 'scripts', 'hooks', 'session-start.js')
+      path.join(project, '.cursor', 'scripts', 'hooks', 'session-start.js'),
+      'the installed copy wins over the file of the project'
     );
-    const checkout = require(path.join(REPO_ROOT, '.cursor', 'hooks', 'adapter.js'));
-    assert.strictEqual(checkout.resolveRuntimePath('scripts/lib/shell-split.js'), path.join(REPO_ROOT, 'scripts', 'lib', 'shell-split.js'));
+    const checkoutRoot = buildCheckout(root);
+    const checkout = require(path.join(checkoutRoot, '.cursor', 'hooks', 'adapter.js'));
+    assert.ok(!fs.existsSync(path.join(checkoutRoot, '.cursor', 'scripts')), 'nothing is installed under .cursor/scripts of the checkout');
+    assert.strictEqual(checkout.resolveRuntimePath('scripts/lib/shell-split.js'), path.join(checkoutRoot, 'scripts', 'lib', 'shell-split.js'));
   });
 
   test('sessionStart hands the project memory back as additional_context', () => {
-    fs.writeFileSync(path.join(home, '.egc', 'state', 'ws--demo.md'), '# Project State\n- cursor resumes feature Y\n');
+    writeStateDocument(home, '# Project State\n- cursor resumes feature Y\n');
     const result = runCursorHook(project, home, 'session-start.js', sessionStartPayload);
     assert.strictEqual(result.code, 0, result.stderr);
     const output = parseJson(result.stdout);
@@ -184,16 +218,27 @@ try {
       workspace_roots: [project],
     };
     try {
+      const stopEnv = { EGC_DIR: REPO_ROOT, EGC_DISABLED_HOOKS: STOP_HOOKS_ASIDE };
       const before = countOf(syncLog(home), / session-end: ok: /g);
-      fs.writeFileSync(path.join(home, '.egc', 'state', 'ws--demo.md'), '# Project State\n- cursor resumes feature Y\n- decided in this turn\n');
-      const result = runCursorHook(project, home, 'stop.js', stopPayload, { EGC_DIR: REPO_ROOT });
+      writeStateDocument(home, '# Project State\n- cursor resumes feature Y\n- decided in this turn\n');
+      const result = runCursorHook(project, home, 'stop.js', stopPayload, stopEnv);
       assert.strictEqual(result.code, 0, result.stderr);
       const afterChange = countOf(syncLog(home), / session-end: ok: /g);
       assert.strictEqual(afterChange, before + 1, `one push went through after the turn that changed the state:\n${syncLog(home)}`);
       const attempts = countOf(syncLog(home), / session-end: /g);
-      const again = runCursorHook(project, home, 'stop.js', stopPayload, { EGC_DIR: REPO_ROOT });
+      const again = runCursorHook(project, home, 'stop.js', stopPayload, stopEnv);
       assert.strictEqual(again.code, 0, again.stderr);
       assert.strictEqual(countOf(syncLog(home), / session-end: /g), attempts, 'a turn that changed nothing attempts no push at all');
+      // One gate, one push: with the Team Brain gate off the session record
+      // hook still runs and leaves the push alone; with the session record
+      // gate off the Team Brain gate pushes the change by itself.
+      writeStateDocument(home, '# Project State\n- cursor resumes feature Y\n- decided in this turn\n- decided in the next turn\n');
+      const teamBrainOff = runCursorHook(project, home, 'stop.js', stopPayload, { ...stopEnv, EGC_DISABLED_HOOKS: `${STOP_HOOKS_ASIDE},stop:team-brain` });
+      assert.strictEqual(teamBrainOff.code, 0, teamBrainOff.stderr);
+      assert.strictEqual(countOf(syncLog(home), / session-end: /g), attempts, 'with the Team Brain gate off nothing attempts a push, the session record hook included');
+      const sessionRecordOff = runCursorHook(project, home, 'stop.js', stopPayload, { ...stopEnv, EGC_DISABLED_HOOKS: `${STOP_HOOKS_ASIDE},stop:session-end` });
+      assert.strictEqual(sessionRecordOff.code, 0, sessionRecordOff.stderr);
+      assert.strictEqual(countOf(syncLog(home), / session-end: ok: /g), afterChange + 1, `with the session record gate off the Team Brain gate pushes the change by itself:\n${syncLog(home)}`);
     } finally {
       fs.rmSync(path.join(home, '.egc', 'team.json'), { force: true });
     }
