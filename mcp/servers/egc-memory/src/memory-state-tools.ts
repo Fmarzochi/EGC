@@ -303,18 +303,7 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   // document of its own.
   // A detached checkout keeps a document of its own and never reads the one
   // of the older layout, so it never forgets it either.
-  const flat = detachedCommit ? null : flatStateFile(getStateDir(), projPath);
-  // A fork forgets under the addresses it had as a project of its own too,
-  // so a clone of the fork that has not named the upstream forgets with it.
-  const own = ownDocuments(forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit).filter(file => fs.existsSync(file)), branch).map(doc => doc.file);
-  const replaced = existingOthers([resolved.filePath, flat, ...own], filePath);
-  const ownWritten = await writeTombstone(filePath, projPath, branch, replaced);
-  await Promise.all(existingOthers(own, filePath, flat).map(file => writeTombstone(file, projPath, branch, existingOthers([filePath, ...replaced], file))));
-  // The mark of the older layout carries the retired marks of the document of
-  // the branch too, so a write that starts from it keeps the entries of both
-  // documents out of a copy that arrives late.
-  const flatWritten = flat !== null && flat !== filePath && fs.existsSync(flat) ? await writeTombstone(flat, projPath, branch, [filePath, ...replaced].filter(file => file !== flat)) : false;
-  const written = ownWritten || flatWritten;
+  const written = await forgetProjectDocuments(projPath, branch, detachedCommit, resolved.filePath, filePath);
   if (written) await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
   const mirrors = await clearMirrorsOfForgotten(projPath, branch, detachedCommit);
   if (!written) return { content: [{ type: "text", text: `${nothing}${mirrors}` }] };
@@ -413,29 +402,50 @@ function readIfAny(filePath: string): StateDocument {
   }
 }
 
-// The mark written in place of the document, under the same lock as a write,
-// at a moment after whatever the path holds by then and after the documents
-// replaced with it (the first of them the one read in its place, which may
-// be a document of an older layout at another path), whose entries it
-// retires. Returns false, and writes nothing, when the path holds the mark
+// The mark written in place of the document, at a moment after whatever the
+// path holds by then and after the documents replaced with it (the first of
+// them the one read in its place, which may be a document of an older layout
+// at another path), whose entries it retires; the caller holds the lock of
+// the path. Returns false, and writes nothing, when the path holds the mark
 // already, or holds nothing and the document read in its place is the mark:
 // a second forget, from this session, another or another branch, changes
 // nothing.
-async function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced: string[] = []): Promise<boolean> {
-  let written = false;
-  await withStateMergeLock(filePath, () => {
-    const current = readIfAny(filePath);
-    const others = replaced.map(file => readIfAny(file));
-    const found = others[0] ?? current;
-    if (isTombstone(current) || (!fs.existsSync(filePath) && isTombstone(found))) return;
-    const author = process.env.USER || process.env.USERNAME || 'unknown';
-    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(current, ...others) }, current, ...others);
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
-    writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
-    written = true;
+function markDocument(filePath: string, projectPath: string, branch: string | null, replaced: readonly string[] = []): boolean {
+  const current = readIfAny(filePath);
+  const others = replaced.map(file => readIfAny(file));
+  const found = others[0] ?? current;
+  if (isTombstone(current) || (!fs.existsSync(filePath) && isTombstone(found))) return false;
+  const author = process.env.USER || process.env.USERNAME || 'unknown';
+  const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(current, ...others) }, current, ...others);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
+  writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
+  return true;
+}
+
+// The mark written under the lock of the path, as a write takes it.
+function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced: readonly string[] = []): Promise<boolean> {
+  return withStateMergeLock(filePath, () => markDocument(filePath, projectPath, branch, replaced));
+}
+
+// The marks of a project forgotten: the document of the branch, the document
+// of the older layout keyed by the path, and the addresses a fork had as a
+// project of its own (so a clone of the fork that has not named the upstream
+// forgets with it), written under the locks of all of them taken together,
+// so a write that runs meanwhile finds either none or all of them marked.
+// Each mark retires the entries of the document of the branch and of the
+// documents replaced, so a write that starts from any of them keeps those
+// entries out of a copy that arrives late. Returns whether any was written.
+function forgetProjectDocuments(projPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3], resolvedFile: string, filePath: string): Promise<boolean> {
+  const flat = detachedCommit ? null : flatStateFile(getStateDir(), projPath);
+  const own = ownDocuments(forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit).filter(file => fs.existsSync(file)), branch).map(doc => doc.file);
+  const replaced = existingOthers([resolvedFile, flat, ...own], filePath);
+  const others = existingOthers([flat, ...own], filePath);
+  return withStateMergeLocks([filePath, ...others], () => {
+    const marked = [markDocument(filePath, projPath, branch, replaced)];
+    for (const file of others) marked.push(markDocument(file, projPath, branch, existingOthers([filePath, ...replaced], file)));
+    return marked.some(Boolean);
   });
-  return written;
 }
 
 // The mirrors in the context files of the tools, emptied under the lock of

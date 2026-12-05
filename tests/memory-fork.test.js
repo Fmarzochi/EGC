@@ -200,7 +200,7 @@ async function runTests() {
         assert.ok(detached.includes('detached fork decision') && detached.includes('detached joined'), `the detached documents are one:\n${detached}`);
         unnameUpstream(fork);
         const ownDetached = await callTool(server, 'get_state', { project_path: fork });
-        assert.ok(ownDetached.includes('detached joined'), `and the address the fork had on its own holds it:\n${ownDetached}`);
+        assert.ok(ownDetached.includes('detached fork decision') && ownDetached.includes('detached joined'), `and the address the fork had on its own holds both:\n${ownDetached}`);
       } finally {
         nameUpstream(fork);
         git(fork, ['checkout', '-q', 'main']);

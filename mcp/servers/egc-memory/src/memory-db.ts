@@ -8,6 +8,7 @@ import { createSearchIndex, rebuildSearchIndex, createLessonsSearchIndex, rebuil
 import { createSessionBusTables } from './session-bus';
 import { createWorkingMemoryTable, createWorkingMemoryExpiryIndex } from './working-memory';
 import { forkKeyOf, projectKeyOf } from './sync/records';
+import { projectIdentity } from './branch-state';
 import { SQLiteArbitrationQueue } from './write-queue';
 
 let searchIndexReady = false;
@@ -134,24 +135,44 @@ async function backfillProjectKeys(db: Database): Promise<void> {
   await Promise.all(updates);
 }
 
-// The records a fork wrote under its own address, before the repository it
-// was forked from named it, take the key of the original: at every start,
-// since an upstream can be named at any time, and the records that arrive
+// At every start, since a remote or an upstream can be named at any time:
+// the records of a project without a key take the key of their path, and the
+// records a fork wrote under its own address, before the repository it was
+// forked from named it, take the key of the original (the ones that arrive
 // under the former key from a machine that has not named it yet follow at
-// the next start.
-export async function rekeyForkRecords(db: Database): Promise<void> {
+// the next start). The records of a fork of that fork, which keeps naming it
+// as its upstream, keep its address.
+export async function rekeyProjectRecords(db: Database): Promise<void> {
   const perTable = await Promise.all(RECORD_TABLES.map(table =>
     db.all<{ project_path: string }[]>(`SELECT DISTINCT project_path FROM ${table} WHERE project_path IS NOT NULL`) // NOSONAR: the table is one of three fixed names
   ));
   const updates: Promise<unknown>[] = [];
   RECORD_TABLES.forEach((table, index) => {
-    for (const { project_path: projectPath } of perTable[index]) {
+    const paths = perTable[index].map(row => row.project_path);
+    for (const projectPath of paths) {
       const key = projectKeyOf(projectPath);
+      if (!key) continue;
+      updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_path = ? AND project_key IS NULL`, [key, projectPath])); // NOSONAR: the table is one of three fixed names
       const former = forkKeyOf(projectPath);
-      if (key && former) updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_key = ?`, [key, former])); // NOSONAR: the table is one of three fixed names
+      if (!former) continue;
+      const children = paths.filter(other => forkNamedBy(other) === former);
+      const keep = children.length > 0 ? ` AND project_path NOT IN (${children.map(() => '?').join(', ')})` : '';
+      updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_key = ?${keep}`, [key, former, ...children])); // NOSONAR: the table is one of three fixed names and the rest are placeholders
     }
   });
   await Promise.all(updates);
+}
+
+// The key a fork is named by, when the path is a fork of a repository that is
+// itself a fork of another: the key of the fork it names as upstream; null
+// for any other path.
+function forkNamedBy(projectPath: string): string | null {
+  try {
+    const identity = projectIdentity(projectPath);
+    return identity.kind === 'remote' && identity.fork ? identity.key : null;
+  } catch {
+    return null;
+  }
 }
 
 interface ColumnSpec { table: string; column: string; definition: string }
@@ -394,7 +415,7 @@ export async function getDb(): Promise<Database> {
       await dbInstance.exec('PRAGMA foreign_keys = ON;');
 
       await runMigrations(dbInstance, dbDir);
-      await rekeyForkRecords(dbInstance);
+      await rekeyProjectRecords(dbInstance);
       return dbInstance;
     } catch (error) {
       dbInitPromise = null;
