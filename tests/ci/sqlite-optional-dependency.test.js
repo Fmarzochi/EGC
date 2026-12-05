@@ -45,12 +45,36 @@ for (const dir of PACKAGES) {
     assert.strictEqual(lock.packages[''].optionalDependencies.sqlite3, manifest.optionalDependencies.sqlite3, 'the lockfile root agrees with the manifest');
     assert.strictEqual(lock.packages[''].dependencies && lock.packages[''].dependencies.sqlite3, undefined, 'the lockfile root does not require it');
   }));
+
+  // tar 8 (the override that fixed the tar advisories) declares Node 22 or
+  // later. npm 10 on Node 20 drops an optional subtree whose engines are not
+  // met, and sqlite3 pulls tar in, so without tar as a dependency of its own
+  // the optional sqlite3 silently vanished on Node 20. Declared directly, tar
+  // is a required node (an engine warning, as before) and sqlite3 stays.
+  tally(test(`${dir}: tar is a dependency of its own, so Node 20 keeps the native driver`, () => {
+    const manifest = readJson(path.join(dir, 'package.json'));
+    const lock = readJson(path.join(dir, 'package-lock.json'));
+    assert.ok(manifest.dependencies.tar, 'tar under dependencies');
+    assert.strictEqual(manifest.dependencies.tar, manifest.overrides && manifest.overrides.tar, 'the same range as the override');
+    assert.strictEqual(lock.packages['node_modules/tar'].optional, undefined, 'the lockfile does not mark tar optional');
+  }));
 }
 
-tally(test('the portable engine ships with the package as a regular dependency', () => {
+// Both engines are loaded from the root of the package (scripts/lib/state-store
+// resolves them from there, never from a server's own node_modules), so the
+// root is where the portable engine has to be a regular dependency, in the
+// manifest and in the lockfile.
+tally(test('the portable engine ships with the package as a regular dependency, in the manifest and in the lockfile', () => {
   const root = readJson('package.json');
+  const lock = readJson('package-lock.json');
   assert.ok(root.dependencies['sql.js'], 'sql.js under dependencies of the root');
   assert.strictEqual(root.optionalDependencies['sql.js'], undefined, 'and not as an optional one');
+  assert.strictEqual(lock.packages[''].dependencies['sql.js'], root.dependencies['sql.js'], 'the lockfile root requires it');
+  const entry = lock.packages['node_modules/sql.js'];
+  assert.ok(entry, 'the lockfile resolves it');
+  for (const flag of ['optional', 'dev', 'devOptional']) {
+    assert.strictEqual(entry[flag], undefined, `the lockfile does not mark sql.js ${flag}`);
+  }
 }));
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
