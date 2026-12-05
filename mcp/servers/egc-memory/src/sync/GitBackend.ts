@@ -40,10 +40,12 @@ export class GitBackend extends SyncBackend {
   // the remote is not asked twice for the same thing.
   private pulled: string[] | null = null;
   // The checkouts whose commit identity this process has already seen to,
-  // by the file their configuration was in at the time: a configuration
-  // written since (a checkout made anew, by this process or another) is
-  // another file, and is looked at again.
-  private static readonly identityReady = new Map<string, number>();
+  // with the text of their configuration at the time: a configuration
+  // written since (a checkout made anew, by this process or another, a key
+  // the person changed) reads differently, and is looked at again. The text
+  // and not the file: git writes a new file on every change, and its number
+  // can be the one just freed.
+  private static readonly identityReady = new Map<string, string>();
 
   constructor(repoDir?: string) {
     super();
@@ -295,14 +297,13 @@ export class GitBackend extends SyncBackend {
     return Promise.resolve();
   }
 
-  // The file the configuration of the checkout is in, or 0 when it cannot be
-  // told apart: git writes a new file on every change, so the number tells a
-  // configuration written since from the one that was seen.
-  private configFileIdentity(): number {
+  // The configuration of the checkout as it reads now, or nothing when it
+  // cannot be read: a small file, read without running git.
+  private configText(): string {
     try {
-      return fs.statSync(path.join(this.repoDir, '.git', 'config')).ino;
+      return fs.readFileSync(path.join(this.repoDir, '.git', 'config'), 'utf8');
     } catch {
-      return 0;
+      return '';
     }
   }
 
@@ -312,8 +313,8 @@ export class GitBackend extends SyncBackend {
   // not changed since, is not asked again.
   private async ensureGitIdentity(): Promise<void> {
     const seen = GitBackend.identityReady.get(this.repoDir);
-    const current = this.configFileIdentity();
-    if (seen !== undefined && current !== 0 && seen === current) return;
+    const current = this.configText();
+    if (seen !== undefined && current !== '' && seen === current) return;
     let configured = '';
     try {
       configured = await this.git.raw(['config', '--local', '--get-regexp', String.raw`^user\.(name|email)$`]);
@@ -323,7 +324,7 @@ export class GitBackend extends SyncBackend {
     const name = process.env.USER || process.env.USERNAME || 'egc';
     if (!/^user\.email \S/m.test(configured)) await this.git.addConfig('user.email', `${name}@egc.local`, false, 'local');
     if (!/^user\.name \S/m.test(configured)) await this.git.addConfig('user.name', name, false, 'local');
-    GitBackend.identityReady.set(this.repoDir, this.configFileIdentity());
+    GitBackend.identityReady.set(this.repoDir, this.configText());
   }
 
   private async ensureOriginRemote(remoteUrl: string, remotes: RemoteWithRefs[]): Promise<void> {
