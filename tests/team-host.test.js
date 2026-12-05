@@ -79,6 +79,14 @@ function sshAddressOf(dir) {
   return `ssh://${encodeURIComponent(account())}@${os.hostname()}${encoded}`;
 }
 
+// The value as the command prints it: bare when every character is one the
+// shell takes as it is, quoted otherwise (a Windows path always is, for its
+// backslashes).
+function quoted(value) {
+  if (/^[A-Za-z0-9_.,:@%+=/-]+$/.test(value)) return value;
+  return process.platform === 'win32' ? `"${value}"` : JSON.stringify(value).replace(/[$`]/g, String.raw`\$&`);
+}
+
 console.log('\n=== Testing egc team host ===\n');
 
 try {
@@ -88,8 +96,8 @@ try {
     assert.strictEqual(git(['--git-dir', '.', 'rev-parse', '--is-bare-repository'], DEFAULT_VAULT), 'true', 'the vault is a bare repository');
     assert.strictEqual(git(['--git-dir', '.', 'symbolic-ref', 'HEAD'], DEFAULT_VAULT), 'refs/heads/main', 'on main');
     if (permissionBitsEnforced()) assert.strictEqual(fs.statSync(DEFAULT_VAULT).mode & 0o777, 0o700, 'the vault is kept to the account');
-    assert.ok(result.stdout.includes(`egc team init --backend git --remote ${DEFAULT_VAULT}\n`), `the command for this machine is printed, on main without --branch:\n${result.stdout}`);
-    assert.ok(result.stdout.includes(`egc team init --backend git --remote ${sshAddressOf(DEFAULT_VAULT)} --key`), `the SSH address for the others is printed:\n${result.stdout}`);
+    assert.ok(result.stdout.includes(`egc team init --backend git --remote ${quoted(DEFAULT_VAULT)}\n`), `the command for this machine is printed, on main without --branch:\n${result.stdout}`);
+    assert.ok(result.stdout.includes(`egc team init --backend git --remote ${quoted(sshAddressOf(DEFAULT_VAULT))} --key`), `the SSH address for the others is printed:\n${result.stdout}`);
     assert.ok(!result.stdout.includes('egc team join'), 'with no team on this machine, no invitation is offered');
     assert.ok(!fs.existsSync(path.join(HOME, '.egc', 'team.json')), 'no team on this machine');
   });
@@ -130,8 +138,8 @@ try {
     assert.strictEqual(git(['--git-dir', '.', 'rev-parse', '--is-bare-repository'], vault), 'true');
     assert.strictEqual(git(['--git-dir', '.', 'symbolic-ref', 'HEAD'], vault), 'refs/heads/team');
     assert.ok(result.stdout.includes('Branch:  team'), result.stdout);
-    assert.ok(result.stdout.includes(`--remote ${vault} --branch team\n`), `the command for this machine names the branch:\n${result.stdout}`);
-    assert.ok(result.stdout.includes(`${sshAddressOf(vault)} --branch team --key`), `the command for the others names the branch:\n${result.stdout}`);
+    assert.ok(result.stdout.includes(`--remote ${quoted(vault)} --branch team\n`), `the command for this machine names the branch:\n${result.stdout}`);
+    assert.ok(result.stdout.includes(`${quoted(sshAddressOf(vault))} --branch team --key`), `the command for the others names the branch:\n${result.stdout}`);
     if (permissionBitsEnforced()) {
       assert.strictEqual(fs.statSync(vault).mode & 0o777, 0o700, 'the vault is kept to the account');
       assert.strictEqual(fs.statSync(path.join(HOME, 'vaults')).mode & 0o777, 0o777 & ~process.umask(), 'the parent is made as the system makes a directory');
@@ -153,7 +161,7 @@ try {
     assert.strictEqual(again.status, 0, again.stderr);
     assert.ok(again.stdout.includes('already there'), again.stdout);
     assert.ok(again.stdout.includes('Branch:  team'), `the branch of the vault is read from it:\n${again.stdout}`);
-    assert.ok(again.stdout.includes(`--remote ${vault} --branch team\n`), again.stdout);
+    assert.ok(again.stdout.includes(`--remote ${quoted(vault)} --branch team\n`), again.stdout);
     const other = teamCli(['host', '--no-init', '--dir', vault, '--branch', 'other']);
     assert.strictEqual(other.status, 1, 'another branch is refused');
     assert.ok(other.stderr.includes('on branch team, not other'), other.stderr);
@@ -196,7 +204,7 @@ try {
     const result = teamCli(['host', '--no-init', '--dir', vault]);
     assert.strictEqual(result.status, 0, result.stderr);
     assert.ok(result.stdout.includes(`--remote "${vault}"`), `the path is quoted:\n${result.stdout}`);
-    assert.ok(result.stdout.includes(`${sshAddressOf(vault)} --key`), `the SSH address is encoded (my%20vault.git):\n${result.stdout}`);
+    assert.ok(result.stdout.includes(`${quoted(sshAddressOf(vault))} --key`), `the SSH address is encoded (my%20vault.git):\n${result.stdout}`);
     assert.ok(result.stdout.includes('my%20vault.git'), result.stdout);
   });
 
