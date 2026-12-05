@@ -1,30 +1,18 @@
 #!/usr/bin/env node
 'use strict';
 
-// Cursor's stop hook (https://cursor.com/docs/hooks), at the end of each
-// agent loop: the Team Brain sync after the turn, when the team asks for it
-// and a state file changed since the last run, the way Claude's Stop hook
-// pushes. The outcome goes to the EGC log; the answer is always empty, so
-// Cursor never receives a follow-up message from here.
-
+// Cursor's stop hook (.cursor/hooks/stop.js) runs this after
+// scripts/hooks/session-end.js. That hook already pushes the Team Brain when
+// the team asks for it and a state document changed since the last run (the
+// first run pushes whatever is new), the way Claude's Stop hook pushes, so a
+// second push from here would only run the same sync twice against the same
+// remote. This file keeps the name the installed stop hook calls and answers
+// nothing: Cursor never receives a follow-up message from here.
 const fs = require('node:fs');
 
-async function main() {
-  try {
-    fs.readFileSync(0, 'utf8');
-  } catch (_) { // NOSONAR: the payload carries nothing the push needs
-    // keep going
-  }
-  try {
-    const { autosync } = require('../lib/team-autosync');
-    await autosync({ reason: 'session-end', onlyIfStateChanged: true });
-  } catch (_) { // NOSONAR: a push that could not run is a log line, never a broken turn
-    // keep the empty answer
-  }
-  process.stdout.write('{}');
+try {
+  fs.readFileSync(0, 'utf8');
+} catch (_) { // NOSONAR: the payload carries nothing this answer needs
+  // keep going
 }
-
-main().catch(() => {
-  process.stdout.write('{}');
-  process.exit(0);
-});
+process.stdout.write('{}');

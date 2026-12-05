@@ -15,8 +15,50 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+const { suiteEnv } = require('../fixtures/suite-env');
+
 const REPO_ROOT = path.join(__dirname, '..', '..');
 const HOOK_TIMEOUT_MS = 45000;
+// The sync of the Team Brain runs the memory server of this checkout, found
+// through EGC_DIR; without the build the two sync cases are skipped.
+const MEMORY_SERVER = path.join(REPO_ROOT, 'mcp', 'servers', 'egc-memory', 'build', 'index.js');
+const TEAM_CLI = path.join(REPO_ROOT, 'scripts', 'team.js');
+const BASE_ENV = suiteEnv(process.env);
+// Fixed git locations before a PATH lookup.
+const GIT_BIN = [
+  '/usr/bin/git',
+  '/usr/local/bin/git',
+  '/opt/homebrew/bin/git',
+  String.raw`C:\Program Files\Git\cmd\git.exe`,
+].find(candidate => fs.existsSync(candidate)) || 'git';
+
+function git(cwd, args) {
+  const result = spawnSync(GIT_BIN, args, { cwd, env: BASE_ENV, encoding: 'utf8' });
+  assert.strictEqual(result.status, 0, `git ${args.join(' ')} failed:\n${result.stderr}`);
+}
+
+// A team of one machine on a bare remote of its own, the sync around the
+// session on (the default of `egc team init`).
+function joinTeam(home, remote) {
+  fs.mkdirSync(remote, { recursive: true });
+  git(remote, ['init', '--bare', '-q']);
+  git(remote, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+  const init = spawnSync(process.execPath, [TEAM_CLI, 'init', '--backend', 'git', '--remote', remote], {
+    encoding: 'utf8',
+    env: { ...BASE_ENV, HOME: home, USERPROFILE: home },
+    timeout: HOOK_TIMEOUT_MS,
+  });
+  assert.strictEqual(init.status, 0, `egc team init failed:\n${init.stdout}\n${init.stderr}`);
+}
+
+function syncLog(home) {
+  const logFile = path.join(home, '.egc', 'logs', 'team-autosync.log');
+  return fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+}
+
+function countOf(text, pattern) {
+  return (text.match(pattern) || []).length;
+}
 
 let passed = 0;
 let failed = 0;
@@ -56,7 +98,7 @@ function runCursorHook(project, home, hookName, payload, extraEnv = {}) {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     env: {
-      ...process.env,
+      ...BASE_ENV,
       HOME: home,
       USERPROFILE: home,
       XDG_CONFIG_HOME: path.join(home, '.config'),
@@ -117,29 +159,41 @@ try {
     assert.ok(!('conversation_id' in output), 'the input is not echoed back as the answer');
   });
 
-  test('sessionStart runs the Team Brain pull before it reads the state when the team asks for it', () => {
-    const remote = path.join(root, 'missing-remote.git');
-    fs.writeFileSync(path.join(home, '.egc', 'team.json'), JSON.stringify({ backend: 'git', remote, branch: 'main', teamKey: 'ab'.repeat(32), autosync: true }));
-    const result = runCursorHook(project, home, 'session-start.js', { ...sessionStartPayload, session_id: 'cursor-session-2' });
+  const teamIsPossible = fs.existsSync(MEMORY_SERVER);
+  if (!teamIsPossible) console.log('    [SKIP] memory server build not found: the two Team Brain cases need it');
+
+  if (teamIsPossible) test('sessionStart runs the Team Brain pull when the team asks for it, the pull goes through, and the memory is still answered', () => {
+    joinTeam(home, path.join(root, 'team-remote.git'));
+    const result = runCursorHook(project, home, 'session-start.js', { ...sessionStartPayload, session_id: 'cursor-session-2' }, { EGC_DIR: REPO_ROOT });
     assert.strictEqual(result.code, 0, result.stderr);
-    const logFile = path.join(home, '.egc', 'logs', 'team-autosync.log');
-    assert.ok(fs.existsSync(logFile), 'the autosync log was written');
-    assert.match(fs.readFileSync(logFile, 'utf8'), / session-start: /, 'the pull ran for the session start');
+    const log = syncLog(home);
+    assert.match(log, / session-start: ok: /, `the pull ran for the session start and went through:\n${log}`);
+    const output = parseJson(result.stdout);
+    assert.ok(output && typeof output.additional_context === 'string', `sessionStart answers JSON with the team on, got: ${result.stdout.slice(0, 200)}`);
+    assert.ok(output.additional_context.includes('cursor resumes feature Y'), 'the state file is still there after the pull');
   });
 
-  test('stop runs the Team Brain push after a turn that changed the state', () => {
-    const logFile = path.join(home, '.egc', 'logs', 'team-autosync.log');
-    fs.writeFileSync(path.join(home, '.egc', 'state', 'ws--demo.md'), '# Project State\n- cursor resumes feature Y\n- decided in this turn\n');
-    const result = runCursorHook(project, home, 'stop.js', {
+  if (teamIsPossible) test('stop runs the Team Brain push after a turn that changed the state, and pushes nothing after a turn that changed nothing', () => {
+    const stopPayload = {
       hook_event_name: 'stop',
       conversation_id: 'cursor-conversation-1',
       status: 'completed',
       loop_count: 0,
       workspace_roots: [project],
-    });
-    assert.strictEqual(result.code, 0, result.stderr);
-    assert.match(fs.readFileSync(logFile, 'utf8'), / session-end: /, 'the push ran after the turn');
-    fs.rmSync(path.join(home, '.egc', 'team.json'), { force: true });
+    };
+    try {
+      const before = countOf(syncLog(home), / session-end: ok: /g);
+      fs.writeFileSync(path.join(home, '.egc', 'state', 'ws--demo.md'), '# Project State\n- cursor resumes feature Y\n- decided in this turn\n');
+      const result = runCursorHook(project, home, 'stop.js', stopPayload, { EGC_DIR: REPO_ROOT });
+      assert.strictEqual(result.code, 0, result.stderr);
+      const afterChange = countOf(syncLog(home), / session-end: ok: /g);
+      assert.strictEqual(afterChange, before + 1, `one push went through after the turn that changed the state:\n${syncLog(home)}`);
+      const again = runCursorHook(project, home, 'stop.js', stopPayload, { EGC_DIR: REPO_ROOT });
+      assert.strictEqual(again.code, 0, again.stderr);
+      assert.strictEqual(countOf(syncLog(home), / session-end: ok: /g), afterChange, 'a turn that changed nothing pushes nothing');
+    } finally {
+      fs.rmSync(path.join(home, '.egc', 'team.json'), { force: true });
+    }
   });
 
   test('sessionStart answers an empty object when there is no memory for the project', () => {
