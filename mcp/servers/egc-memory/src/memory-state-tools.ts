@@ -305,7 +305,10 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   const flat = detachedCommit ? null : flatStateFile(getStateDir(), projPath);
   const replaced = [...new Set([resolved.filePath, flat])].filter((file): file is string => file !== null && file !== filePath && fs.existsSync(file));
   const ownWritten = await writeTombstone(filePath, projPath, branch, replaced);
-  const flatWritten = flat !== null && flat !== filePath && fs.existsSync(flat) ? await writeTombstone(flat, projPath, branch) : false;
+  // The mark of the older layout carries the retired marks of the document of
+  // the branch too, so a write that starts from it keeps the entries of both
+  // documents out of a copy that arrives late.
+  const flatWritten = flat !== null && flat !== filePath && fs.existsSync(flat) ? await writeTombstone(flat, projPath, branch, [filePath, ...replaced].filter(file => file !== flat)) : false;
   const written = ownWritten || flatWritten;
   if (written) await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
   const mirrors = await clearMirrorsOfForgotten(projPath, branch, detachedCommit);
