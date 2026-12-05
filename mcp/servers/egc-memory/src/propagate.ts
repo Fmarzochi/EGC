@@ -452,7 +452,19 @@ function writeLlmsTxt(projectPath: string, args: PropagateArgs): string | null {
 
 export function propagateStateToTools(args: PropagateArgs): PropagateResult {
   if (!ensureCommitPrivacy(args.projectPath)) return noMirrorsWritten();
-  const block = buildSummaryBlock(args);
+  return writeMirrors(args, buildSummaryBlock(args));
+}
+
+// The mirrors after a forget: the block with nothing in it, written whether
+// or not the commit filter could be armed, since a block with nothing in it
+// has nothing to keep out of a commit, and a mirror left as it was would
+// keep showing the memory the person forgot.
+export function clearStateMirrors(projectPath: string): PropagateResult {
+  const args: PropagateArgs = { projectPath };
+  return writeMirrors(args, buildSummaryBlock(args));
+}
+
+function writeMirrors(args: PropagateArgs, block: string): PropagateResult {
   // The files written before a writer that throws are refreshed too.
   const written = noMirrorsWritten();
   try {

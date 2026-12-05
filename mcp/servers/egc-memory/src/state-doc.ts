@@ -125,13 +125,6 @@ export function isTombstone(doc: StateDocument): boolean {
   return deletedTime(doc) > 0;
 }
 
-// Whether the mark has done its work: a deletion older than the window has
-// reached every copy that was going to carry it.
-export function tombstoneExpired(doc: StateDocument, now: Date = new Date()): boolean {
-  const deleted = deletedTime(doc);
-  return deleted > 0 && now.getTime() - deleted > RETIRED_TTL_MS;
-}
-
 // The document after a forget: the header of a write (project, branch,
 // author, machine) with the moment of the deletion as its time and as its
 // mark, and every section empty.

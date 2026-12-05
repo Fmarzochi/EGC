@@ -100,6 +100,11 @@ async function runTests() {
     });
 
     await test('a document forgotten on one machine reads as no state there and, after a sync each way, on the other; a write after it starts anew and comes back', async () => {
+      // A context file of the project with a memory block written earlier:
+      // the forget empties the block whether or not a write could refresh
+      // it, and keeps the rest of the file.
+      const claudeFile = path.join(project, 'CLAUDE.md');
+      fs.writeFileSync(claudeFile, '# Project\n\nNotes of the person.\n\n<!-- egc:start -->\n## EGC Project Memory\n\n**Active decisions:**\n- decision one\n<!-- egc:end -->\n');
       await callTool(a, 'update_state', { project_path: project, context: 'The app, remembered.', decisions: [{ what: 'decision one', why: 'because' }] });
       teamCli(homeA, ['sync']);
       teamCli(homeB, ['sync']);
@@ -111,6 +116,8 @@ async function runTests() {
       assert.ok(forgotten.includes('Project memory forgotten'), forgotten);
       const onA = await callTool(a, 'get_state', { project_path: project });
       assert.ok(onA.includes('was forgotten on') && !onA.includes('The app, remembered.'), `the machine that forgot reads no state:\n${onA}`);
+      const mirror = fs.readFileSync(claudeFile, 'utf8');
+      assert.ok(!mirror.includes('decision one') && mirror.includes('Notes of the person.') && mirror.includes('<!-- egc:start -->'), `the memory block of the context file was emptied and the rest of the file kept:\n${mirror}`);
       assert.ok((await callTool(a, 'forget_state', { project_path: project, confirm: true })).includes('Nothing to forget'), 'forgetting twice is nothing');
 
       teamCli(homeA, ['sync']);
@@ -135,6 +142,7 @@ async function runTests() {
       const forgotten = await callTool(a, 'forget_state', { scope: 'global', confirm: true });
       assert.ok(forgotten.includes('User-wide memory forgotten'), forgotten);
       assert.ok(!(await callTool(a, 'get_state', { project_path: project })).includes('short answers'), 'the appendix carries nothing of a memory forgotten');
+      assert.ok((await callTool(a, 'forget_state', { scope: 'global', confirm: true })).includes('Nothing to forget'), 'forgetting the user-wide memory twice is nothing');
     });
 
     await a.stop();

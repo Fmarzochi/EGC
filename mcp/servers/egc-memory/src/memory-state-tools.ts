@@ -14,11 +14,11 @@ import { BUS_SESSION_ID, announcePresenceBestEffort } from './memory-session-bus
 import { notifyMemoryChanged } from './memory-notify';
 import { loadOrCreateKey, writeHmac, verifyHmac } from './integrity';
 import { loadOrCreateEncKey, readStateFile, writeStateFile, quarantineUndecryptableStateFile } from './encryption';
-import { propagateStateToTools } from './propagate';
+import { clearStateMirrors, propagateStateToTools } from './propagate';
 import { sweepExpired } from './working-memory';
 import { sanitizeStateFields, scrubPresentedLines, scrubStateFields } from './sanitize.js';
 import { runLessonDecaySweep } from './memory-lessons';
-import { buildStateDocument, buildTombstone, deletedTime, isTombstone, parseStateDocument, serializeStateDocument, withoutRetiredLine } from './state-doc';
+import { buildStateDocument, buildTombstone, deletedTime, isTombstone, parseStateDocument, serializeStateDocument, updatedTime, withoutRetiredLine } from './state-doc';
 import type { StateDocument } from './state-doc';
 import { machineLabel } from './sync/records';
 
@@ -75,7 +75,7 @@ function writeStateDoc(filePath: string, projectPath: string, data: {
     branch,
     author,
     machine: machineLabel(),
-    updated: new Date().toISOString(),
+    updated: laterThan(existing),
     context: data.context,
     decisions: data.decisions,
     avoid: data.avoid,
@@ -83,6 +83,14 @@ function writeStateDoc(filePath: string, projectPath: string, data: {
     next: data.next,
   }, existing);
   writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
+}
+
+// The moment of a write or a forget: now, and always after the moment of the
+// document it replaces, so a write in the same millisecond as the forget
+// before it, or a document that came from a machine whose clock runs ahead,
+// never ties with or outranks what replaces it when the copies are merged.
+function laterThan(existing: StateDocument): string {
+  return new Date(Math.max(Date.now(), updatedTime(existing) + 1)).toISOString();
 }
 
 export const GetStateSchema = z.object({
@@ -268,7 +276,7 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   if (args.confirm !== true) return { content: [{ type: "text", text: FORGET_NEEDS_CONFIRM }] };
   if (args.scope === 'global') {
     const globalFile = getGlobalStateFile();
-    if (!fs.existsSync(globalFile)) return { content: [{ type: "text", text: 'Nothing to forget: there is no user-wide memory.' }] };
+    if (!fs.existsSync(globalFile) || alreadyForgotten(globalFile)) return { content: [{ type: "text", text: 'Nothing to forget: there is no user-wide memory.' }] };
     await writeTombstone(globalFile, 'global', null);
     await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: null, scope: 'global' });
     log('INFO', 'Global state forgotten');
@@ -279,29 +287,40 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   const resolved = resolveStateRead(getStateDir(), projPath, branch, detachedCommit);
   const where = branch ? ` on branch ${branch}` : '';
   const nothing = { content: [{ type: "text", text: `Nothing to forget: no state for this project${where}.` }] };
-  if (resolved.source === 'none') return nothing;
-  let alreadyGone = false;
-  try {
-    alreadyGone = isTombstone(readStateDoc(resolved.filePath));
-  } catch {
-    // a document that cannot be read is forgotten all the same
-  }
-  if (alreadyGone) return nothing;
+  if (resolved.source === 'none' || alreadyForgotten(resolved.filePath)) return nothing;
   const filePath = resolveStateWrite(getStateDir(), projPath, branch, detachedCommit);
-  await writeTombstone(filePath, projPath, branch);
+  await writeTombstone(filePath, projPath, branch, resolved.filePath);
   await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
   // The mirrors in the context files of the tools carry nothing now.
-  propagateStateToTools({ projectPath: projPath });
+  clearStateMirrors(projPath);
   log('INFO', 'Project state forgotten', { project: projPath, branch: branch || 'none' });
   const branchLine = branch ? `Branch: ${branch}\n` : '';
   return { content: [{ type: "text", text: `Project memory forgotten.\n${branchLine}File: ${filePath}\nThe team sync carries the deletion to your other machines; a write after it starts the memory anew; the mark is kept for thirty days.` }] };
 }
 
-// The mark written in place of the document, under the same lock as a write.
-async function writeTombstone(filePath: string, projectPath: string, branch: string | null): Promise<void> {
+// Whether the document at the path is the mark of a deletion already; a
+// document that cannot be read is not, and is forgotten all the same.
+function alreadyForgotten(filePath: string): boolean {
+  try {
+    return isTombstone(readStateDoc(filePath));
+  } catch {
+    return false;
+  }
+}
+
+// The mark written in place of the document, under the same lock as a write,
+// at a moment after the document it replaces: the one found, which may be a
+// document of an older layout at another path.
+async function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced = filePath): Promise<void> {
   await withStateMergeLock(filePath, () => {
+    let existing = parseStateDocument('');
+    try {
+      existing = readStateDoc(replaced);
+    } catch {
+      // a document that cannot be read has no moment to come after
+    }
     const author = process.env.USER || process.env.USERNAME || 'unknown';
-    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: new Date().toISOString() });
+    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(existing) });
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
     writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
