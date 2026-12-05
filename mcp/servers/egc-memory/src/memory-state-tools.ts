@@ -20,6 +20,7 @@ import { sanitizeStateFields, scrubPresentedLines, scrubStateFields } from './sa
 import { runLessonDecaySweep } from './memory-lessons';
 import { buildStateDocument, parseStateDocument, serializeStateDocument, withoutRetiredLine } from './state-doc';
 import type { StateDocument } from './state-doc';
+import { machineLabel } from './sync/records';
 
 function getIntegrityKey(): Buffer {
   return loadOrCreateKey();
@@ -73,6 +74,7 @@ function writeStateDoc(filePath: string, projectPath: string, data: {
     projectPath,
     branch,
     author,
+    machine: machineLabel(),
     updated: new Date().toISOString(),
     context: data.context,
     decisions: data.decisions,
