@@ -280,7 +280,7 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
     await writeTombstone(globalFile, 'global', null);
     await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: null, scope: 'global' });
     log('INFO', 'Global state forgotten');
-    return { content: [{ type: "text", text: `User-wide memory forgotten.\nFile: ${globalFile}\nThe team sync carries the deletion to your other machines; a write with scope global starts it anew; the mark is kept for thirty days.` }] };
+    return { content: [{ type: "text", text: `User-wide memory forgotten.\nFile: ${globalFile}\nThe team sync carries the deletion to your other machines; a write with scope global starts it anew; the mark stays.` }] };
   }
   const projPath = resolveProjectPath(args.project_path);
   const { branch, detachedCommit } = resolveHeadState(projPath);
@@ -295,7 +295,7 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   clearStateMirrors(projPath);
   log('INFO', 'Project state forgotten', { project: projPath, branch: branch || 'none' });
   const branchLine = branch ? `Branch: ${branch}\n` : '';
-  return { content: [{ type: "text", text: `Project memory forgotten.\n${branchLine}File: ${filePath}\nThe team sync carries the deletion to your other machines; a write after it starts the memory anew; the mark is kept for thirty days.` }] };
+  return { content: [{ type: "text", text: `Project memory forgotten.\n${branchLine}File: ${filePath}\nThe team sync carries the deletion to your other machines; a write after it starts the memory anew; the mark stays.` }] };
 }
 
 // Whether the document at the path is the mark of a deletion already; a

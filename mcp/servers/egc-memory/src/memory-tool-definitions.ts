@@ -34,7 +34,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: "forget_state",
-    description: "Forgets the project memory (or the user-wide memory with scope 'global'): the state document becomes the mark of its deletion, the sessions of this machine are told, and the team sync carries the deletion to your other machines, where it wins over their copies. A write with update_state after it starts the memory anew; the mark leaves after thirty days. Nothing is forgotten unless confirm is true.",
+    description: "Forgets the project memory (or the user-wide memory with scope 'global'): the state document becomes the mark of its deletion, the sessions of this machine are told, and the team sync carries the deletion to your other machines, where it wins over their copies. A write with update_state after it starts the memory anew; the mark stays. Nothing is forgotten unless confirm is true.",
     inputSchema: {
       type: "object",
       properties: {
