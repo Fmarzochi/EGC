@@ -281,14 +281,21 @@ function hostBranch(dir, state, asked) {
 // The bare repository, kept to the account as ~/.egc is: the names in the
 // vault say which repositories and branches the person works on.
 function makeVault(dir, branch) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  makePrivate(dir, 0o700, { directory: true });
+  // The parents are made as the system makes them; only the vault is kept
+  // to the account.
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.mkdirSync(dir, { mode: 0o700 });
+  }
+  if (!makePrivate(dir, 0o700, { directory: true })) {
+    console.error(`Note: the vault at ${dir} could not be kept to your account (the permissions were not taken); check them by hand.`);
+  }
   safeGit(['init', '--bare', '-q'], dir);
   safeGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], dir);
 }
 
 function printVault(dir, branch, { alreadyThere, teamHere }) {
-  const branchFlag = branch === 'main' ? '' : ` --branch ${branch}`;
+  const branchFlag = branch === 'main' ? '' : ` --branch ${quoteArgument(branch)}`;
   const others = remoteForOthers(dir);
   const invitation = teamHere ? ', or egc team join from an invitation of this machine (egc team invite)' : '';
   console.log(`Team vault on this machine${alreadyThere ? ' (already there)' : ''}:
@@ -396,14 +403,16 @@ function accountName() {
   }
 }
 
-// A value in a command line printed to be copied: quoted when it holds a
-// space or a quote, so it stays one argument. A Windows path cannot hold a
-// quote and its backslashes stay as they are inside double quotes; elsewhere
-// the JSON form escapes both a quote and a backslash the way the shell reads
-// them back.
+// A value in a command line printed to be copied: quoted unless every
+// character is one the shell takes as it is, so a space, a quote or a
+// character the shell would act on (&, ;, |, $) stays part of the argument.
+// A Windows path cannot hold a quote and its backslashes stay as they are
+// inside double quotes; elsewhere the JSON form escapes a quote and a
+// backslash the way the shell reads them back, and the dollar and the
+// backtick, which the shell would still expand, are escaped too.
 function quoteArgument(value) {
-  if (!/[\s"']/.test(value)) return value;
-  return process.platform === 'win32' ? `"${value}"` : JSON.stringify(value);
+  if (/^[A-Za-z0-9_.,:@%+=/-]+$/.test(value)) return value;
+  return process.platform === 'win32' ? `"${value}"` : JSON.stringify(value).replace(/[$`]/g, String.raw`\$&`);
 }
 
 // Puts back the team configuration a refused init found: the file as it

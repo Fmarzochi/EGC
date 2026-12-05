@@ -123,7 +123,7 @@ try {
     }
   });
 
-  test('--dir and --branch put the vault elsewhere, on another branch, and the commands printed carry the branch', () => {
+  test('--dir and --branch put the vault elsewhere, on another branch, the commands printed carry the branch, and the parents of --dir are made as the system makes them', () => {
     const vault = path.join(HOME, 'vaults', 'team.git');
     const result = teamCli(['host', '--no-init', '--dir', vault, '--branch', 'team']);
     assert.strictEqual(result.status, 0, result.stderr);
@@ -132,6 +132,19 @@ try {
     assert.ok(result.stdout.includes('Branch:  team'), result.stdout);
     assert.ok(result.stdout.includes(`--remote ${vault} --branch team\n`), `the command for this machine names the branch:\n${result.stdout}`);
     assert.ok(result.stdout.includes(`${sshAddressOf(vault)} --branch team --key`), `the command for the others names the branch:\n${result.stdout}`);
+    if (permissionBitsEnforced()) {
+      assert.strictEqual(fs.statSync(vault).mode & 0o777, 0o700, 'the vault is kept to the account');
+      assert.strictEqual(fs.statSync(path.join(HOME, 'vaults')).mode & 0o777, 0o777 & ~process.umask(), 'the parent is made as the system makes a directory');
+    }
+  });
+
+  test('a branch name the shell would act on is quoted in the commands printed', () => {
+    const vault = path.join(HOME, 'vaults', 'shell.git');
+    const result = teamCli(['host', '--no-init', '--dir', vault, '--branch', 'team&echo']);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(git(['--git-dir', '.', 'symbolic-ref', 'HEAD'], vault), 'refs/heads/team&echo');
+    assert.ok(result.stdout.includes('--branch "team&echo"'), `the branch is quoted:\n${result.stdout}`);
+    assert.ok(!result.stdout.includes('--branch team&echo'), 'never bare');
   });
 
   test('a vault already there is kept on its branch, its addresses printed again, and another --branch is refused', () => {
