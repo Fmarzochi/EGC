@@ -196,16 +196,16 @@ async function runTests() {
       holdsOnce(a, fileA, [base, onA, onB], 'B wrote.', at(1050));
       holdsOnce(b, fileB, [base, onA, onB], 'B wrote.', at(1050));
       assert.strictEqual(read(a, fileA), read(b, fileB), 'both machines hold one and the same document, whichever merged first');
-      // A box delivered twice is taken and changes nothing: the document
-      // already contains it.
-      const taken = (m, envelope) => {
+      // A box delivered twice is taken and changes nothing, each one on its
+      // own: the document already contains it.
+      const takenUnchanged = (m, file, envelope) => {
+        const before = read(m, file);
         const outcome = envelopes.receiveStateEnvelope(m.home, m.keys, teamKey, envelope);
         assert.ok(outcome && outcome.opened === 1 && outcome.rejected.length === 0, `the box is taken on ${path.basename(m.home)}: ${JSON.stringify(outcome)}`);
+        assert.strictEqual(read(m, file), before, `and changes nothing on ${path.basename(m.home)}`);
       };
-      const settled = read(a, fileA);
-      taken(a, fromA);
-      taken(a, fromB);
-      assert.strictEqual(read(a, fileA), settled, 'a copy delivered twice changes nothing');
+      takenUnchanged(a, fileA, fromA);
+      takenUnchanged(a, fileA, fromB);
       // The next write on A starts from the merged document it holds, as
       // update_state would, and adds one decision; B takes it without losing
       // or doubling anything.
@@ -214,16 +214,20 @@ async function runTests() {
         header: mergedOnA.header.map(field => (field.key === 'updated' ? { key: 'updated', value: at(2000) } : field)),
         sections: { ...mergedOnA.sections, Context: ['A wrote again.'], 'Active Decisions': [...mergedOnA.sections['Active Decisions'], onAagain] },
       }));
+      holdsOnce(a, fileA, [base, onA, onB, onAagain], 'A wrote again.', at(2000));
       const again = envelopes.sealStateDocument(a.home, a.keys, teamKey, noticeFor(project, 'main'));
       assert.strictEqual(envelopes.receiveStateEnvelope(b.home, b.keys, teamKey, again).merged, 1, 'B takes the next document of A');
       holdsOnce(b, fileB, [base, onA, onB, onAagain], 'A wrote again.', at(2000));
+      // A third machine that saw none of the earlier boxes gets everything
+      // from that one document: the envelope itself carries all of it.
+      const c = machine('home-race-c');
+      assert.strictEqual(envelopes.receiveStateEnvelope(c.home, c.keys, teamKey, again).merged, 1, 'C takes the document of A');
+      holdsOnce(c, branchState.resolveStateWrite(c.stateDir, project, 'main', null), [base, onA, onB, onAagain], 'A wrote again.', at(2000));
       // A box kept at the central and delivered after the machine moved on
       // changes nothing either: the older copy neither takes the context
       // back nor drops what came after it.
-      const advanced = read(b, fileB);
-      taken(b, fromB);
-      taken(b, fromA);
-      assert.strictEqual(read(b, fileB), advanced, 'a copy that arrives late changes nothing');
+      takenUnchanged(b, fileB, fromB);
+      takenUnchanged(b, fileB, fromA);
     });
 
     await test('the keys of the machine take the personal key from EGC_ENCRYPTION_KEY_FILE when it is set', () => {
