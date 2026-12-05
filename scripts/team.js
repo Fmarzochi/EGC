@@ -385,7 +385,7 @@ function remoteForOthers(dir) {
   }
   const account = accountName();
   const host = os.hostname();
-  const posixPath = process.platform === 'win32' ? `/${dir.replace(/\\/g, '/')}` : dir;
+  const posixPath = process.platform === 'win32' ? `/${dir.replaceAll('\\', '/')}` : dir;
   const encodedPath = posixPath.split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
   return {
     remote: `ssh://${encodeURIComponent(account)}@${host}${encodedPath}`,
