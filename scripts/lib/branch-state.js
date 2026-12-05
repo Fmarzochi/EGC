@@ -315,8 +315,9 @@ function closingQuote(text, open) {
 }
 
 // The name of a section, of the characters git allows, followed by the
-// whitespace that separates it from a quoted subsection.
-const SECTION_HEAD = /^[A-Za-z0-9.-]+\s+$/;
+// whitespace git accepts between it and a quoted subsection: space, tab and
+// carriage return, nothing wider.
+const SECTION_HEAD = /^[A-Za-z0-9.-]+[ \t\r]+$/;
 
 // A subsection name between quotes: a backslash escapes the next character
 // and is dropped, as git reads it.
