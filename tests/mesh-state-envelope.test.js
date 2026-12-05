@@ -3,7 +3,8 @@
  * the two halves on their own: what the sender refuses to seal (a credential
  * shape, a document behind a link, a text above the cap), what the receiver
  * refuses (a path that leaves the inbox, a text above the cap, an inbox
- * behind a link), the document of a detached checkout, and the key of the
+ * behind a link), the document of a detached checkout, two machines writing
+ * at the same time (nothing lost, late copies harmless), and the key of the
  * machine taken from EGC_ENCRYPTION_KEY_FILE. Runs against the built memory
  * server.
  */
@@ -147,6 +148,56 @@ async function runTests() {
       const landed = path.join(receiver.stateDir, ...sealed.relativePath.split('/'));
       assert.ok(fs.existsSync(landed), `the document lands under the same path: ${landed}`);
       assert.ok(encryption.readStateFile(landed, receiver.keys.personal).includes('Written at a detached commit.'));
+    });
+
+    await test('two machines write at the same time and each receives the document of the other: nothing is lost on either side, a copy that arrives late changes nothing, and the next write carries both', () => {
+      const a = machine('home-race-a');
+      const b = machine('home-race-b');
+      const project = checkoutOf(path.join(root, 'proj-race'), 'ref: refs/heads/main');
+      const at = offsetMs => new Date(Date.parse('2026-12-05T18:00:00.000Z') + offsetMs).toISOString();
+      const document = (updated, decisions, context) => {
+        const listed = decisions.map(line => `- ${line}`).join('\n');
+        return `# Project State\nproject: ${project}\nbranch: main\nauthor: test\nupdated: ${updated}\n\n## Context\n${context}\n\n## Active Decisions\n${listed}\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`;
+      };
+      const write = (m, text) => {
+        const file = branchState.resolveStateWrite(m.stateDir, project, 'main', null);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        encryption.writeStateFile(file, text, m.keys.personal);
+        return file;
+      };
+      const read = (m, file) => encryption.readStateFile(file, m.keys.personal);
+      const count = (text, needle) => text.split(needle).length - 1;
+      const base = ['base decision: made before the race'];
+      const fileA = write(a, document(at(0), base, 'Shared start.'));
+      const fileB = write(b, document(at(0), base, 'Shared start.'));
+      // At the same moment, each machine writes a decision of its own and
+      // seals its document for the other, as the bridge does on a write.
+      write(a, document(at(1000), [...base, 'decided on A: while B wrote too'], 'A wrote.'));
+      write(b, document(at(1000), [...base, 'decided on B: while A wrote too'], 'B wrote.'));
+      const fromA = envelopes.sealStateDocument(a.home, a.keys, teamKey, noticeFor(project, 'main'));
+      const fromB = envelopes.sealStateDocument(b.home, b.keys, teamKey, noticeFor(project, 'main'));
+      assert.ok(fromA && fromB, 'both documents are sealed');
+      assert.strictEqual(envelopes.receiveStateEnvelope(a.home, a.keys, teamKey, fromB).merged, 1, 'A takes the document of B');
+      assert.strictEqual(envelopes.receiveStateEnvelope(b.home, b.keys, teamKey, fromA).merged, 1, 'B takes the document of A');
+      for (const [m, file] of [[a, fileA], [b, fileB]]) {
+        const text = read(m, file);
+        for (const entry of ['base decision', 'decided on A', 'decided on B']) assert.strictEqual(count(text, entry), 1, `${path.basename(m.home)} holds "${entry}" once:\n${text}`);
+      }
+      assert.strictEqual(read(a, fileA), read(b, fileB), 'both machines hold one and the same document, whichever merged first');
+      // A box kept at the central and delivered late, or delivered twice,
+      // changes nothing: the document already contains it.
+      const settled = read(a, fileA);
+      envelopes.receiveStateEnvelope(a.home, a.keys, teamKey, fromA);
+      envelopes.receiveStateEnvelope(a.home, a.keys, teamKey, fromB);
+      assert.strictEqual(read(a, fileA), settled, 'a copy that arrives late changes nothing');
+      // The next write on A carries both decisions and one more; B takes it
+      // without losing or doubling anything.
+      write(a, document(at(2000), [...base, 'decided on A: while B wrote too', 'decided on B: while A wrote too', 'decided on A again: after the race'], 'A wrote again.'));
+      const again = envelopes.sealStateDocument(a.home, a.keys, teamKey, noticeFor(project, 'main'));
+      assert.strictEqual(envelopes.receiveStateEnvelope(b.home, b.keys, teamKey, again).merged, 1, 'B takes the next document of A');
+      const final = read(b, fileB);
+      for (const entry of ['base decision', 'decided on A:', 'decided on B', 'decided on A again']) assert.strictEqual(count(final, entry), 1, `B holds "${entry}" once after the next write:\n${final}`);
+      assert.ok(final.includes('A wrote again.'), 'and the newer context leads');
     });
 
     await test('the keys of the machine take the personal key from EGC_ENCRYPTION_KEY_FILE when it is set', () => {
