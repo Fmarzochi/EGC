@@ -114,6 +114,47 @@ async function runTests() {
       assert.strictEqual(twice.split('fork decision').length, 2, `the entry of the fork appears once:\n${twice}`);
     });
 
+    await test('what a clone of the fork without the upstream forgot stays forgotten at the next write of the fork, and a legacy file of a branch with the same sanitized name is left alone', async () => {
+      // The clone without the upstream forgets: its mark lands under the
+      // address of the fork. The next write of the fork named by the upstream
+      // starts anew instead of bringing the forgotten entries back.
+      unnameUpstream(fork);
+      assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'));
+      nameUpstream(fork);
+      await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'after the forget of the clone', why: 'the mark of the clone leads' }] });
+      for (const checkout of [fork, original]) {
+        const state = await callTool(server, 'get_state', { project_path: checkout });
+        assert.ok(state.includes('after the forget of the clone') && !state.includes('joined decision') && !state.includes('fork decision'), `the memory started anew for ${path.basename(checkout)}:\n${state}`);
+      }
+      unnameUpstream(fork);
+      try {
+        const own = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(own.includes('after the forget of the clone') && !own.includes('fork decision'), `and the address the fork had on its own holds the new memory only:\n${own}`);
+      } finally {
+        nameUpstream(fork);
+      }
+
+      // A file of the older layout named by the sanitized name of another
+      // branch (feat/login and feat-login sanitize alike) belongs to that
+      // branch, as its header says: once the branch has a document of its
+      // own, that file neither joins nor is written.
+      const built = require(path.join(path.dirname(MEMORY_SERVER), 'branch-state.js'));
+      const otherBranchFile = path.join(home, '.egc', 'state', built.projectSlug(fork), `${built.sanitizeBranchName('feat-login')}.md`);
+      const otherBranchText = `# Project State\nproject: ${fork}\nbranch: feat/login\nauthor: old\nupdated: ${new Date(Date.now() - 60000).toISOString()}\n\n## Context\n\nThe slash branch.\n\n## Active Decisions\n- slash decision\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`;
+      git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/feat-login']);
+      try {
+        await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'dash decision', why: 'written on feat-login' }] });
+        fs.mkdirSync(path.dirname(otherBranchFile), { recursive: true });
+        fs.writeFileSync(otherBranchFile, otherBranchText);
+        await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'dash two', why: 'written on feat-login again' }] });
+        const dash = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(dash.includes('dash decision') && dash.includes('dash two') && !dash.includes('slash decision'), `the document of the other branch did not join:\n${dash}`);
+        assert.strictEqual(fs.readFileSync(otherBranchFile, 'utf8'), otherBranchText, 'and was left as it was');
+      } finally {
+        git(fork, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      }
+    });
+
     await test('a fork forgets under the address it had on its own too, so a clone that has not named the upstream forgets with it', async () => {
       assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'));
       assert.ok((await callTool(server, 'get_state', { project_path: original })).includes('was forgotten on'), 'the original reads the mark');
