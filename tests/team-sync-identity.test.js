@@ -159,6 +159,34 @@ async function runTests() {
       assert.ok(opened.includes('after the identity'), 'once a keyed document exists, the legacy one is not staged over it');
     });
 
+    run('a document a fork wrote under its own address is shared under the key of the repository it was forked from, so the checkout of the original on the other machine reads it', () => {
+      const forkA = makeCheckout(dir, path.join('linux', 'forks', 'repo'), 'https://example.com/Someone/Forked.git');
+      fs.appendFileSync(path.join(forkA, '.git', 'config'), '[remote "upstream"]\n\turl = https://example.com/Owner/Forked.git\n');
+      const originalB = makeCheckout(dir, path.join('mac', 'work', 'forked'), 'git@example.com:Owner/Forked.git');
+      const identity = branchState.projectIdentity(forkA);
+      assert.strictEqual(identity.key, branchState.projectKey(originalB), 'the fork and the original share one key');
+      const ownName = path.join(identity.fork.key, `${branchState.branchStateKey('main')}.md`);
+      const ownFile = path.join(stateA, ownName);
+      writeSealed(encryption, ownFile, doc(forkA, '2026-12-05T09:00:00.000Z', 'written in the fork on its own'), keyA);
+      assert.strictEqual(branchState.resolveStateRead(stateA, forkA, 'main').filePath, ownFile, 'read where it is');
+      const keyedName = path.relative(stateA, branchState.resolveStateWrite(stateA, forkA, 'main'));
+      assert.ok(keyedName.startsWith(identity.key), 'the next write goes under the key of the original');
+
+      teamSync.stageTeamState(stateA, syncDir, teamKey, keyA);
+      assert.ok(fs.existsSync(path.join(syncDir, keyedName)), 'the document of the fork is shared under the key of the original');
+      assert.ok(!fs.existsSync(path.join(syncDir, ownName)), 'and not under the address the fork had on its own');
+      const toB = teamSync.mergeTeamStateFrom(syncDir, stateB, teamKey, keyB);
+      assert.ok(toB.merged >= 1, JSON.stringify(toB));
+      const readB = branchState.resolveStateRead(stateB, originalB, 'main');
+      assert.strictEqual(readB.source, 'branch', 'the other machine reads it for its checkout of the original');
+      assert.ok(encryption.readStateFile(readB.filePath, keyB).includes('written in the fork on its own'));
+
+      writeSealed(encryption, path.join(stateA, keyedName), doc(forkA, '2026-12-05T12:00:00.000Z', 'written under the key of the original'), keyA);
+      teamSync.stageTeamState(stateA, syncDir, teamKey, keyA);
+      const opened = envelope.openEnvelope(fs.readFileSync(path.join(syncDir, keyedName), 'utf8'), teamKey, keyedName);
+      assert.ok(opened.includes('written under the key of the original'), 'once the keyed document exists, the own document of the fork is not staged over it');
+    });
+
     run('a keyed document that arrives from the other machine first merges with the legacy one instead of shadowing it unread', () => {
       const remote = 'https://example.com/Second/Repo.git';
       const secondA = makeCheckout(dir, path.join('linux', 'second', 'app'), remote);

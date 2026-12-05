@@ -665,9 +665,11 @@ function remoteKey(identity: string): string {
   return `${readable}--${createHash('sha256').update(identity, 'utf8').digest('hex')}`;
 }
 
-// What names a project on every machine: its origin remote when the
-// checkout has one, so the same repository under different paths on two
-// machines is one project; the slug of the path otherwise, as before.
+// What names a project on every machine: the remote that names it when the
+// checkout has one (the upstream of a fork, else its origin), so the same
+// repository under different paths on two machines, and a fork with the
+// repository it was forked from, is one project; the slug of the path
+// otherwise, as before.
 // The root of the checkout, where git resolves a relative remote: the
 // directory that holds .git, in its canonical form, so a call from a
 // subdirectory of the checkout, or through a link to it, yields the same

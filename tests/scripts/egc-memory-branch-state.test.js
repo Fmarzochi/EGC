@@ -167,8 +167,8 @@ function runIdentityTests(api) {
     assert.strictEqual(projectKey(fork), projectKey(original), 'the fork and the original share one key');
     assert.strictEqual(projectIdentity(fork).fork.remote, 'github.com/Someone/Repo', 'the address of the fork is kept');
     assert.strictEqual(projectKey(fork), mirror.projectKey(fork), 'the hooks agree on the key');
-    assert.deepStrictEqual(built.projectReadNames(fork), mirror.projectReadNames(fork), 'and on the names read, the own address of the fork included');
-    assert.strictEqual(built.projectReadNames(fork).length, 3);
+    assert.deepStrictEqual(built.projectReadNames(fork), [projectKey(original), projectIdentity(fork).fork.key, projectSlug(fork)], 'the names read, in order: the key of the original, the key the fork had on its own, the slug of the path');
+    assert.deepStrictEqual(built.projectReadNames(fork), mirror.projectReadNames(fork), 'and the hooks read the same names');
     for (const config of ['[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n', '[remote "origin"]\n\turl = https://github.com/Someone/Repo.git\n[remote "upstream"]\n\turl = git@github.com:Owner/Repo.git\n', '[remote "origin"] [core]\n\turl = https://github.com/Owner/Repo.git\n']) {
       assert.deepStrictEqual(built.remoteUrlsFromConfig(config), mirror.remoteUrlsFromConfig(config), `the two parsers agree on the remotes of ${JSON.stringify(config)}`);
     }
