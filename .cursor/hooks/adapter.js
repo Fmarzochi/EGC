@@ -2,10 +2,10 @@
 /**
  * Cursor-to-Claude Code Hook Adapter
  * Transforms Cursor stdin JSON to Claude Code hook format,
- * then delegates to existing scripts/hooks/*.js
+ * then delegates to the EGC runtime scripts (scripts/hooks/*.js).
  */
-
 const { execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 const MAX_STDIN = 1024 * 1024;
@@ -21,8 +21,21 @@ function readStdin() {
   });
 }
 
+// The folder the hooks live in: .cursor, in a project that received
+// `egc install --target cursor` and in the EGC repository alike.
 function getPluginRoot() {
-  return path.resolve(__dirname, '..', '..');
+  return path.resolve(__dirname, '..');
+}
+
+// Where a runtime file lives. The install copies scripts/hooks and
+// scripts/lib under .cursor/scripts, next to the hooks; a checkout of the EGC
+// repository keeps them two levels up, under scripts/. The installed copy
+// wins when it exists, so a project never reaches for a repository it does
+// not have.
+function resolveRuntimePath(relativePath) {
+  const installed = path.join(getPluginRoot(), relativePath);
+  if (fs.existsSync(installed)) return installed;
+  return path.resolve(__dirname, '..', '..', relativePath);
 }
 
 function transformToClaude(cursorInput, overrides = {}) {
@@ -46,35 +59,38 @@ function transformToClaude(cursorInput, overrides = {}) {
   };
 }
 
-function runExistingHook(scriptName, stdinData) {
-  const scriptPath = path.join(getPluginRoot(), 'scripts', 'hooks', scriptName);
+// Runs one runtime hook with the payload on stdin. A blocking exit (2) is
+// forwarded. With capture, the stdout of the hook comes back instead of
+// being dropped, for the hooks whose answer Cursor reads.
+function runExistingHook(scriptName, stdinData, options = {}) {
+  const scriptPath = resolveRuntimePath(path.join('scripts', 'hooks', scriptName));
   try {
-    execFileSync('node', [scriptPath], {
+    const stdout = execFileSync(process.execPath, [scriptPath], {
       input: typeof stdinData === 'string' ? stdinData : JSON.stringify(stdinData),
       stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 15000,
+      timeout: options.timeoutMs || 15000,
       cwd: process.cwd(),
+      encoding: 'utf8',
     });
+    return options.capture ? stdout : '';
   } catch (e) {
     if (e.status === 2) process.exit(2); // Forward blocking exit code
+    return '';
   }
 }
 
 function hookEnabled(hookId, allowedProfiles = ['standard', 'strict']) {
   const rawProfile = String(process.env.EGC_HOOK_PROFILE || 'standard').toLowerCase();
   const profile = ['minimal', 'standard', 'strict'].includes(rawProfile) ? rawProfile : 'standard';
-
   const disabled = new Set(
     String(process.env.EGC_DISABLED_HOOKS || '')
       .split(',')
       .map(v => v.trim().toLowerCase())
       .filter(Boolean)
   );
-
   if (disabled.has(String(hookId || '').toLowerCase())) {
     return false;
   }
-
   return allowedProfiles.includes(profile);
 }
 
@@ -148,13 +164,13 @@ function translateGateGuardResult(result) {
       // Malformed JSON from the gate: fail open rather than block on our own bug.
     }
   }
-
   return { permission: 'allow' };
 }
 
 module.exports = {
   readStdin,
   getPluginRoot,
+  resolveRuntimePath,
   transformToClaude,
   runExistingHook,
   hookEnabled,

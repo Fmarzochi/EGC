@@ -10,12 +10,15 @@
  * and Gemini's run-with-flags.js already require() and call run() directly,
  * rather than re-implementing the gate logic here) and translating its
  * Claude-shaped deny response into Cursor's `permission` output contract.
- * See adapter.js for the translation helpers and why they're needed.
+ * See adapter.js for the translation helpers and why they're needed. The
+ * gate is loaded from the runtime the install copied next to the hooks, or
+ * from the repository in a checkout (resolveRuntimePath).
  */
 const path = require('path');
 const {
   readStdin,
   hookEnabled,
+  resolveRuntimePath,
   GATEGUARD_EDIT_WRITE_HOOK_ID,
   GATEGUARD_BASH_HOOK_ID,
   buildGateGuardInput,
@@ -53,7 +56,7 @@ readStdin()
 
     let result;
     try {
-      const gateGuard = require(path.join(__dirname, '..', '..', 'scripts', 'hooks', 'gateguard-fact-force.js'));
+      const gateGuard = require(resolveRuntimePath(path.join('scripts', 'hooks', 'gateguard-fact-force.js')));
       result = gateGuard.run(gateInput);
     } catch (_) {
       return allowAndExit();

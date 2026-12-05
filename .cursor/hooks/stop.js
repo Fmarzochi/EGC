@@ -10,6 +10,11 @@ readStdin().then(raw => {
   if (hookEnabled('stop:session-end', ['minimal', 'standard', 'strict'])) {
     runExistingHook('session-end.js', claudeInput);
   }
+  // The Team Brain push after the turn, when the team asks for it and a
+  // state file changed: the same push Claude's Stop hook makes.
+  if (hookEnabled('stop:team-brain', ['minimal', 'standard', 'strict'])) {
+    runExistingHook('cursor-stop.js', raw || '{}', { timeoutMs: 40000 });
+  }
   if (hookEnabled('stop:evaluate-session', ['minimal', 'standard', 'strict'])) {
     runExistingHook('evaluate-session.js', claudeInput);
   }
