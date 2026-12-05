@@ -741,10 +741,11 @@ export function mergeTeamStateFrom(syncStateDir: string, localStateDir: string, 
   for (const stray of entries.files.filter(file => isSidecar(file) || isHiddenEntry(file, syncStateDir))) removeSyncFile(stray);
   const context: MergeContext = { syncStateDir, localStateDir, teamKey, personalKey, integrityKey, outcome, legacy: indexLegacyDocuments(localStateDir, personalKey) };
   for (const syncFile of entries.files.filter(file => isStateDocument(file) && !isHiddenEntry(file, syncStateDir))) mergeOneSyncFile(syncFile, context);
-  // A team sync never removes local state files: a file absent from the sync
-  // repo may be one this machine created and has not pushed yet, and deleting
-  // it would be silent, unrecoverable memory loss. Remote deletions therefore
-  // do not propagate automatically.
+  // A team sync never removes a local state file: a file absent from the
+  // sync repo may be one this machine created and has not pushed yet, and
+  // deleting it would be silent, unrecoverable memory loss. A deletion
+  // propagates as a document of its own, the mark forget_state writes, which
+  // the merge above takes as the newer copy and the machine keeps.
   return outcome;
 }
 

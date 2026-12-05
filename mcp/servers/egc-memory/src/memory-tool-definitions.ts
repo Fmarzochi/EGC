@@ -33,6 +33,19 @@ export const TOOL_DEFINITIONS = [
     }
   },
   {
+    name: "forget_state",
+    description: "Forgets the project memory (or the user-wide memory with scope 'global'): the state document becomes the mark of its deletion, the sessions of this machine are told, and the team sync carries the deletion to your other machines, where it wins over their copies. A write with update_state after it starts the memory anew; the mark stays. Nothing is forgotten unless confirm is true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project_path: { type: "string", description: "Absolute path to the project root (or worktree) whose memory is forgotten. Defaults to the current working directory." },
+        scope: { type: "string", enum: ["project", "global"], description: "What to forget: 'project' (default) the state of the current branch of the project; 'global' the user-wide memory shared across projects." },
+        confirm: { type: "boolean", description: "Must be true: the memory is erased on this machine and, through the team sync, on your other machines." }
+      },
+      required: ["confirm"]
+    }
+  },
+  {
     name: "session_announce",
     description: "Announce this session on the session bus: registers presence with an optional territory (folder or theme this session will work on) and doubles as heartbeat. Call at session start and periodically during long work. Sessions without a heartbeat for 10 minutes are swept and their locks released. Returns the list of live peer sessions for the project so parallel sessions can split territory instead of colliding.",
     inputSchema: {

@@ -20,6 +20,11 @@ export const RETIRED_KEY = 'retired';
 // header line whatever the churn.
 export const RETIRED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const RETIRED_CAP = 40;
+// A document the person forgot keeps only its header, with the moment of the
+// deletion: that is how the deletion travels to the other machines and
+// outlives the copies that still carry the document. The mark lives as long
+// as a retired mark; a write after it starts the document anew.
+export const DELETED_KEY = 'deleted';
 const ENTRY_HASH_LENGTH = 12;
 const H2 = /^## (.+)/;
 const HEADER_LINE = /^([A-Za-z][A-Za-z0-9_-]*):\s?(.*)$/;
@@ -106,6 +111,39 @@ export function updatedTime(doc: StateDocument): number {
   const value = headerValue(doc, 'updated');
   const time = value ? Date.parse(value) : Number.NaN;
   return Number.isNaN(time) ? 0 : time;
+}
+
+// The time of the `deleted:` line, 0 when the document was not forgotten.
+export function deletedTime(doc: StateDocument): number {
+  const value = headerValue(doc, DELETED_KEY);
+  const time = value ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(time) ? 0 : time;
+}
+
+// Whether the document is the mark of a deletion.
+export function isTombstone(doc: StateDocument): boolean {
+  return deletedTime(doc) > 0;
+}
+
+// The document after a forget: the header of a write (project, branch,
+// author, machine) with the moment of the deletion as its time and as its
+// mark, and every section empty.
+export function buildTombstone(mark: { projectPath: string; branch: string | null; author: string; machine?: string | null; at: string }, ...replaced: StateDocument[]): StateDocument {
+  const header: HeaderField[] = [{ key: 'project', value: oneLine(mark.projectPath) }];
+  if (mark.branch) header.push({ key: 'branch', value: oneLine(mark.branch) });
+  header.push({ key: 'author', value: oneLine(mark.author) });
+  const machine = typeof mark.machine === 'string' ? oneLine(mark.machine) : '';
+  if (machine) header.push({ key: 'machine', value: machine });
+  header.push({ key: 'updated', value: mark.at }, { key: DELETED_KEY, value: mark.at });
+  // The entries of the document forgotten are retired at the moment of the
+  // deletion, as the entries a write drops are: a copy from before the
+  // deletion that meets the memory started anew after the mark keeps them
+  // out, within the window and the cap of the retired marks.
+  const entries = replaced.flatMap(doc => Object.entries(doc.sections).filter(([heading]) => heading !== CONTEXT_SECTION).flatMap(([, lines]) => lines));
+  const marks = replaced.flatMap(doc => parseRetired(headerValue(doc, RETIRED_KEY)));
+  const retired = settleRetired(marks, { retired: entries, restored: [], at: mark.at });
+  if (retired.length > 0) header.push({ key: RETIRED_KEY, value: formatRetired(retired) });
+  return { header, sections: emptySections() };
 }
 
 export function serializeStateDocument(doc: StateDocument): string {

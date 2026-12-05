@@ -452,25 +452,50 @@ function writeLlmsTxt(projectPath: string, args: PropagateArgs): string | null {
 
 export function propagateStateToTools(args: PropagateArgs): PropagateResult {
   if (!ensureCommitPrivacy(args.projectPath)) return noMirrorsWritten();
-  const block = buildSummaryBlock(args);
-  // The files written before a writer that throws are refreshed too.
+  return writeMirrors(args, buildSummaryBlock(args));
+}
+
+// The mirrors after a forget: the block with nothing in it, written whether
+// or not the commit filter could be armed, since a block with nothing in it
+// has nothing to keep out of a commit, and a mirror left as it was would
+// keep showing the memory the person forgot.
+export function clearStateMirrors(projectPath: string): PropagateResult {
+  const args: PropagateArgs = { projectPath };
+  return writeMirrors(args, buildSummaryBlock(args));
+}
+
+function writeMirrors(args: PropagateArgs, block: string): PropagateResult {
+  // Every mirror is attempted: a context file that cannot be written leaves
+  // the others refreshed, and the first failure is raised once all were tried.
   const written = noMirrorsWritten();
-  try {
-    written.cursor = writeCursorContext(args.projectPath, block);
-    written.copilot = writeCopilotContext(args.projectPath, block);
-    written.gemini = writeGeminiContext(args.projectPath, block);
-    written.windsurf = writeWindsurfContext(args.projectPath, block);
-    written.trae = writeTraeContext(args.projectPath, block);
-    written.zed = writeZedContext(args.projectPath, block);
-    written.cline = writeClineContext(args.projectPath, block);
-    written.aider = writeAiderContext(args.projectPath, block);
-    written.cursorrules = writeLegacyCursorRules(args.projectPath, block);
-    written.agents = writeAgentsContext(args.projectPath, block);
-    written.llms = writeLlmsTxt(args.projectPath, args);
-    written.claude = writeClaudeContext(args.projectPath, block);
-  } finally {
-    forgetIndexStat(args.projectPath, written);
+  const writers: Array<[keyof PropagateResult, () => string | null]> = [
+    ['cursor', () => writeCursorContext(args.projectPath, block)],
+    ['copilot', () => writeCopilotContext(args.projectPath, block)],
+    ['gemini', () => writeGeminiContext(args.projectPath, block)],
+    ['windsurf', () => writeWindsurfContext(args.projectPath, block)],
+    ['trae', () => writeTraeContext(args.projectPath, block)],
+    ['zed', () => writeZedContext(args.projectPath, block)],
+    ['cline', () => writeClineContext(args.projectPath, block)],
+    ['aider', () => writeAiderContext(args.projectPath, block)],
+    ['cursorrules', () => writeLegacyCursorRules(args.projectPath, block)],
+    ['agents', () => writeAgentsContext(args.projectPath, block)],
+    ['llms', () => writeLlmsTxt(args.projectPath, args)],
+    ['claude', () => writeClaudeContext(args.projectPath, block)],
+  ];
+  let failed = false;
+  let failure: unknown;
+  for (const [tool, write] of writers) {
+    try {
+      written[tool] = write();
+    } catch (error) {
+      if (!failed) {
+        failed = true;
+        failure = error;
+      }
+    }
   }
+  forgetIndexStat(args.projectPath, written);
+  if (failed) throw failure;
   return written;
 }
 
