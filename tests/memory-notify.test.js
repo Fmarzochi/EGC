@@ -2,9 +2,11 @@
  * Wrote, told (mcp/servers/egc-memory/src/memory-notify.ts): a write of
  * memory by one server reaches the other sessions of the machine as a
  * memory:changed event on the bus, and schedules a sync with the team
- * remote, several writes becoming one; a sync still pending when the server
- * stops runs before it closes. Runs against the built memory server, two
- * homes and a bare remote.
+ * remote, several writes becoming one; two servers writing at once take turns
+ * at the checkout; a sync still pending when the server stops runs before it
+ * closes. Runs against the built memory server, a home, two project checkouts
+ * and a bare remote. Each case stops the server it started, so a sync that
+ * runs late never reaches the case that follows.
  */
 'use strict';
 
@@ -51,13 +53,31 @@ async function test(name, fn) {
   }
 }
 
-async function until(check, what, budgetMs = STEP_TIMEOUT_MS) {
+async function until(check, what, budgetMs = STEP_TIMEOUT_MS, detail = () => '') {
   const deadline = Date.now() + budgetMs;
   while (Date.now() < deadline) {
     if (await check()) return;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  throw new Error(`timed out waiting for ${what}`);
+  throw new Error(`timed out waiting for ${what}\n${detail()}`);
+}
+
+// What the servers said when a sync did not land in time: the tail of the
+// log the server keeps under the home, and their stderr, so a failure on a
+// slow runner explains itself instead of reporting a timeout alone.
+function explain(home, ...servers) {
+  const logFile = path.join(home, '.egc', 'logs', 'egc-memory-orchestrator.log');
+  const logTail = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-12).join('\n') : '(no server log)';
+  const stderr = servers.map((server, index) => `--- server ${index + 1} stderr:\n${server.stderr().slice(-1500)}`).join('\n');
+  return `--- server log:\n${logTail}\n${stderr}`;
+}
+
+function remoteStateDocuments(remote) {
+  try {
+    return git(remote, ['ls-tree', '-r', '--name-only', 'main']).split('\n').filter(name => name.startsWith('state/'));
+  } catch {
+    return [];
+  }
 }
 
 function git(cwd, args) {
@@ -69,11 +89,12 @@ function teamCli(home, args) {
 }
 
 // A checkout with an origin, so the project has a repository identity and
-// the server resolves a branch for it.
-function makeCheckout(folder) {
+// the server resolves a branch for it; the shared document is named after
+// that identity, so two projects of the test get two origins.
+function makeCheckout(folder, origin = 'https://example.com/team/app.git') {
   fs.mkdirSync(folder, { recursive: true });
   git(folder, ['init', '-q', '-b', 'main']);
-  git(folder, ['remote', 'add', 'origin', 'https://example.com/team/app.git']);
+  git(folder, ['remote', 'add', 'origin', origin]);
   return folder;
 }
 
@@ -171,13 +192,40 @@ async function runTests() {
       // Two seconds between the first write and the sync: room for the
       // second write on a slow runner, so the two become one sync.
       const server = start(homeA, { EGC_MEMORY_PUSH_DELAY_MS: '2000' });
-      await initialize(server, 'pusher');
-      await callTool(server, 'update_state', { project_path: project, context: 'Pushed by the write.' });
-      await callTool(server, 'update_state', { project_path: project, decisions: [{ what: 'second write', why: 'joins the first' }] });
-      await until(() => remoteHead(remote) !== null && remoteHead(remote) !== before, 'the remote to receive the sync scheduled by the writes');
-      await new Promise(resolve => setTimeout(resolve, 2500));
-      assert.strictEqual(remoteCommits(remote) - commitsBefore, 1, 'two writes within the delay became one sync, one commit on the remote, and nothing syncs again without a write');
-      await server.stop();
+      try {
+        await initialize(server, 'pusher');
+        await callTool(server, 'update_state', { project_path: project, context: 'Pushed by the write.' });
+        await callTool(server, 'update_state', { project_path: project, decisions: [{ what: 'second write', why: 'joins the first' }] });
+        await until(() => remoteHead(remote) !== null && remoteHead(remote) !== before, 'the remote to receive the sync scheduled by the writes', STEP_TIMEOUT_MS, () => explain(homeA, server));
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        assert.strictEqual(remoteCommits(remote) - commitsBefore, 1, 'two writes within the delay became one sync, one commit on the remote, and nothing syncs again without a write');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    await test('two servers of the machine writing at once take turns at the checkout, and both documents reach the remote', async () => {
+      const remote = path.join(root, 'team-remote');
+      const projectB = makeCheckout(path.join(root, 'work', 'app-b'), 'https://example.com/team/app-b.git');
+      const documentsBefore = remoteStateDocuments(remote);
+      const first = start(homeA, { EGC_MEMORY_PUSH_DELAY_MS: '0' });
+      const second = startMemoryServer({ home: homeA, projectDir: projectB, env: { EGC_MEMORY_PUSH_DELAY_MS: '0' } });
+      servers.push(second);
+      try {
+        await initialize(first, 'first-writer');
+        await initialize(second, 'second-writer');
+        await Promise.all([
+          callTool(first, 'update_state', { project_path: project, context: 'Written by the first server.' }),
+          callTool(second, 'update_state', { project_path: projectB, context: 'Written by the second server.' }),
+        ]);
+        await until(() => remoteStateDocuments(remote).some(name => !documentsBefore.includes(name)), 'the document of the second project to reach the remote', STEP_TIMEOUT_MS, () => explain(homeA, first, second));
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        const said = explain(homeA, first, second);
+        assert.ok(!/Push failed|sync after a write failed|reported errors|index\.lock/.test(said), `the two syncs took turns, neither failed on the other:\n${said}`);
+      } finally {
+        await first.stop();
+        await second.stop();
+      }
     });
 
     await test('with the sync around the session off, a write is told and nothing syncs by itself', async () => {
@@ -190,13 +238,16 @@ async function runTests() {
         await callTool(listener, 'session_announce', { project_path: project, territory: 'listening' });
         await callTool(listener, 'session_events', { project_path: project });
         const server = start(homeA, { EGC_MEMORY_PUSH_DELAY_MS: '300' });
-        await initialize(server, 'quiet-writer');
-        assert.ok((await callTool(server, 'update_state', { project_path: project, context: 'Written with the autosync off.' })).includes('Project memory updated'), 'the write itself succeeds');
-        await until(async () => parseEvents(await callTool(listener, 'session_events', { project_path: project, peek: true })).some(event => event.kind === 'memory:changed'), 'the notice to reach the listener: the write is told even with the switch off');
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        assert.strictEqual(remoteHead(remote), before, 'the remote did not move: the switch is off');
-        await server.stop();
-        await listener.stop();
+        try {
+          await initialize(server, 'quiet-writer');
+          assert.ok((await callTool(server, 'update_state', { project_path: project, context: 'Written with the autosync off.' })).includes('Project memory updated'), 'the write itself succeeds');
+          await until(async () => parseEvents(await callTool(listener, 'session_events', { project_path: project, peek: true })).some(event => event.kind === 'memory:changed'), 'the notice to reach the listener: the write is told even with the switch off');
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          assert.strictEqual(remoteHead(remote), before, 'the remote did not move: the switch is off');
+        } finally {
+          await server.stop();
+          await listener.stop();
+        }
         assert.strictEqual(remoteHead(remote), before, 'nor did the stops sync it');
       } finally {
         teamCli(homeA, ['autosync', 'on']);

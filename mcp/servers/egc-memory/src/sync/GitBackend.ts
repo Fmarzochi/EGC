@@ -35,6 +35,12 @@ export class GitBackend extends SyncBackend {
   private git: SimpleGit;
   private config: SyncConfig | null = null;
   private readonly repoDir: string;
+  // The files the pull of init brought, handed to pull() once: a sync runs
+  // git a dozen times, each run slow on a loaded Windows runner (#2214), so
+  // the remote is not asked twice for the same thing.
+  private pulled: string[] | null = null;
+  // The checkouts whose commit identity this process has already seen to.
+  private static readonly identityReady = new Set<string>();
 
   constructor(repoDir?: string) {
     super();
@@ -59,25 +65,30 @@ export class GitBackend extends SyncBackend {
     this.config = config;
     await this.useNonInteractiveGit();
 
+    this.pulled = null;
     const isRepo = fs.existsSync(path.join(this.repoDir, '.git'));
-    if (isRepo) {
-      await this.assertCheckoutFollows(config);
-    } else {
+    if (!isRepo) {
       await this.git.init();
       // Rename default branch (master) to match config branch (e.g. main).
       await this.git.raw(['branch', '-M', config.branch]);
     }
-    await this.ensureOriginRemote(config.remote);
+    // One reading of the remotes serves the check of the checkout and the
+    // origin it has to have.
+    const remotes = await this.git.getRemotes(true);
+    if (isRepo) await this.assertCheckoutFollows(config, remotes);
+    await this.ensureOriginRemote(config.remote, remotes);
     // A status reads the local checkout only, so it answers while the
     // remote is down.
     if (options.readRemote === false) return;
 
+    await this.ensureGitIdentity();
     // The remote is read once here, so a URL that cannot be reached (a typo,
     // a host key not yet accepted, a missing credential) fails the init
-    // instead of becoming a sync that reports nothing moved.
-    if (await this.remoteHasBranch(config)) {
-      await this.git.pull('origin', config.branch, ['--allow-unrelated-histories', '--no-rebase']);
-    }
+    // instead of becoming a sync that reports nothing moved. The pull made
+    // here is the pull of the sync that follows: pull() hands it over once
+    // instead of asking the remote again.
+    await this.discardLeftovers();
+    this.pulled = (await this.remoteHasBranch(config)) ? await this.pullBranch(config) : [];
   }
 
   // An existing checkout was made for one remote and one branch. A config
@@ -85,8 +96,7 @@ export class GitBackend extends SyncBackend {
   // checkout behind the config: the next sync would pull and push the
   // configured branch against a checkout on another one, or push the old
   // history to the new repository.
-  private async assertCheckoutFollows(config: SyncConfig): Promise<void> {
-    const remotes = await this.git.getRemotes(true);
+  private async assertCheckoutFollows(config: SyncConfig, remotes: RemoteWithRefs[]): Promise<void> {
     const origin = remotes.find(r => r.name === 'origin');
     const followedBranch = await this.currentBranch();
     // A checkout with no remote at all adopts the configured one; a checkout
@@ -143,32 +153,34 @@ export class GitBackend extends SyncBackend {
   async pull(): Promise<string[]> {
     if (!this.config) throw new Error('GitBackend not initialized. Call init() first.');
 
-    // Discard uncommitted sync-repo changes before pulling.
+    // The init that read the remote pulled already: that pull is this one.
+    if (this.pulled !== null) {
+      const files = this.pulled;
+      this.pulled = null;
+      return files;
+    }
+
+    await this.discardLeftovers();
+    // A remote that cannot be read is an error the caller reports; a remote
+    // without the branch yet has nothing to pull.
+    if (!(await this.remoteHasBranch(this.config))) return [];
+    return this.pullBranch(this.config);
+  }
+
+  // Uncommitted leftovers of an interrupted sync are discarded before the
+  // remote is read.
+  private async discardLeftovers(): Promise<void> {
     try {
       await this.git.reset(['--hard']);
     } catch {
       // Empty repo on first sync.
     }
+  }
 
-    // A remote that cannot be read is an error the caller reports; a remote
-    // without the branch yet has nothing to pull.
-    if (!(await this.remoteHasBranch(this.config))) return [];
-    await this.git.pull('origin', this.config.branch, ['--allow-unrelated-histories', '--no-rebase']);
-
-    // Get list of changed files from the pull.
-    const log = await this.git.log({ maxCount: 1 });
-    if (!log.latest) {
-      return [];
-    }
-
-    const commitCount = await this.git.raw(['rev-list', '--count', 'HEAD']);
-    if (Number.parseInt(commitCount.trim(), 10) <= 1) {
-      const show = await this.git.show(['--name-only', '--pretty=format:', log.latest.hash]);
-      return show.split('\n').filter(Boolean);
-    }
-
-    const diff = await this.git.diff(['--name-only', `${log.latest.hash}~1`, log.latest.hash]);
-    return diff.split('\n').filter(Boolean);
+  // The branch pulled into the checkout; answers the files the pull changed.
+  private async pullBranch(config: SyncConfig): Promise<string[]> {
+    const pulled = await this.git.pull('origin', config.branch, ['--allow-unrelated-histories', '--no-rebase']);
+    return pulled.files;
   }
 
   async push(): Promise<boolean> {
@@ -191,8 +203,6 @@ export class GitBackend extends SyncBackend {
     if (!staged.trim()) {
       return false;
     }
-
-    await this.ensureGitIdentity();
 
     const author = process.env.USER || process.env.USERNAME || 'unknown';
     await this.git.commit(`sync: team memory update from ${author}`);
@@ -232,20 +242,15 @@ export class GitBackend extends SyncBackend {
       // No commits yet.
     }
 
-    let hasUncommittedChanges: boolean;
+    // One status answers both: what is not committed and what is in conflict.
+    let hasUncommittedChanges = false;
+    let conflictCount = 0;
     try {
       const gitStatus = await this.git.status();
       hasUncommittedChanges = gitStatus.files.length > 0;
-    } catch {
-      hasUncommittedChanges = false;
-    }
-
-    let conflictCount: number;
-    try {
-      const gitStatus = await this.git.status();
       conflictCount = gitStatus.conflicted.length;
     } catch {
-      conflictCount = 0;
+      // a checkout git cannot read answers as clean
     }
 
     return {
@@ -261,14 +266,26 @@ export class GitBackend extends SyncBackend {
     return Promise.resolve();
   }
 
+  // The identity the commits of the checkout carry (a merge of the pull, the
+  // commit of the push), written once: a checkout that has one is not asked
+  // again by this process.
   private async ensureGitIdentity(): Promise<void> {
-    const name = process.env.USER || process.env.USERNAME || 'egc';
-    await this.git.addConfig('user.email', `${name}@egc.local`, false, 'local');
-    await this.git.addConfig('user.name', name, false, 'local');
+    if (GitBackend.identityReady.has(this.repoDir)) return;
+    let email = '';
+    try {
+      email = (await this.git.raw(['config', '--local', '--get', 'user.email'])).trim();
+    } catch {
+      // not set yet
+    }
+    if (!email) {
+      const name = process.env.USER || process.env.USERNAME || 'egc';
+      await this.git.addConfig('user.email', `${name}@egc.local`, false, 'local');
+      await this.git.addConfig('user.name', name, false, 'local');
+    }
+    GitBackend.identityReady.add(this.repoDir);
   }
 
-  private async ensureOriginRemote(remoteUrl: string): Promise<void> {
-    const remotes = await this.git.getRemotes(true);
+  private async ensureOriginRemote(remoteUrl: string, remotes: RemoteWithRefs[]): Promise<void> {
     const origin = remotes.find(r => r.name === 'origin');
     if (!origin) {
       try {

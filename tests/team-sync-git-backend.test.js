@@ -341,11 +341,19 @@ async function runTests() {
       await backend.destroy();
     });
 
-    await run('pull throws when the remote stops being readable, instead of returning an empty list', async () => {
-      const { backend, remote } = await pushingBackend(GitBackend, tempBase, 'vanishing');
-      fs.rmSync(remote, { recursive: true, force: true });
-      await assert.rejects(() => backend.pull(), /cannot be read: \S/);
+    await run('a remote that stops being readable fails the init of the next sync, and a pull that has to read it, with the reason', async () => {
+      const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'vanishing');
       await backend.destroy();
+      fs.rmSync(remote, { recursive: true, force: true });
+      const again = new GitBackend(repoDir);
+      await assert.rejects(() => again.init({ backend: 'git', remote, branch: 'main' }), /cannot be read: \S/);
+      await again.destroy();
+      // An init that did not read the remote leaves the reading to the pull,
+      // which throws instead of returning an empty list.
+      const local = new GitBackend(repoDir);
+      await local.init({ backend: 'git', remote, branch: 'main' }, { readRemote: false });
+      await assert.rejects(() => local.pull(), /cannot be read: \S/);
+      await local.destroy();
     });
 
     await run('status answers from the local checkout when the remote cannot be read, with a local-only init', async () => {
@@ -403,6 +411,45 @@ async function runTests() {
       assert.strictEqual(git(['symbolic-ref', '--short', 'HEAD'], repoDir), 'main');
       await again.destroy();
     });
+
+    // The shim that counts the git commands is a shell script on the PATH,
+    // which git on Windows is not started through: the count holds there
+    // too, proved here on the other platforms.
+    if (process.platform !== 'win32') {
+      await run('a sync round against a remote that has the branch runs git twelve times at most, the remote asked once', async () => {
+        const shimDir = path.join(tempBase, 'git-shim');
+        fs.mkdirSync(shimDir, { recursive: true });
+        const log = path.join(tempBase, 'git-shim.log');
+        fs.writeFileSync(path.join(shimDir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${GIT_BIN}" "$@"\n`, { mode: 0o755 });
+        const { backend, repoDir, remote } = await pushingBackend(GitBackend, tempBase, 'counted');
+        stageOneEnvelope(repoDir);
+        assert.strictEqual(await backend.push(), true, 'the remote has the branch before the round that is counted');
+        await backend.destroy();
+        const previousPath = process.env.PATH;
+        process.env.PATH = `${shimDir}${path.delimiter}${previousPath}`;
+        try {
+          const again = new GitBackend(repoDir);
+          await again.init({ backend: 'git', remote, branch: 'main' });
+          await again.pull();
+          fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"turn":2}\n');
+          assert.strictEqual(await again.push(), true, 'the round pushes the change');
+          await again.status();
+          await again.destroy();
+        } finally {
+          process.env.PATH = previousPath;
+        }
+        const commands = fs.readFileSync(log, 'utf8').trim().split('\n');
+        const listing = commands.join('\n');
+        const verb = line => line.split(' ').find(word => word !== '-c' && !word.includes('='));
+        const count = word => commands.filter(line => verb(line) === word).length;
+        assert.ok(commands.length <= 12, `at most twelve git commands for the round, got ${commands.length}:\n${listing}`);
+        assert.strictEqual(count('ls-remote'), 1, `the remote is asked once whether it has the branch:\n${listing}`);
+        assert.strictEqual(count('pull'), 1, `one pull per round:\n${listing}`);
+        assert.strictEqual(count('status'), 1, `one status per round:\n${listing}`);
+        assert.strictEqual(count('remote'), 1, `the remotes are read once:\n${listing}`);
+        assert.ok(!commands.some(line => /^config (--local )?user\.(name|email) /.test(line)), `the identity of the checkout is not rewritten every round:\n${listing}`);
+      });
+    }
 
     await run('GitBackend constructor initializes repository directory', () => {
       const customRepo = path.join(tempBase, 'custom-repo-dir');

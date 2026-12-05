@@ -14,6 +14,7 @@ import { branchStateKey, projectIdentity, projectSlug } from '../branch-state';
 import { TEAM_MARKER_FILE, generateTeamKey, markerMatches, openEnvelope, parseTeamKey, sealEnvelope, teamKeyMarker } from './envelope';
 import { canonicalForm, mergeStateDocuments } from './merge-sections';
 import { ACL_WARNING, makePrivate } from './private-path';
+import { withTeamSyncLock } from './sync-lock';
 import { globalStateFilePath } from '../global-state';
 import { resolveHome } from '../home';
 
@@ -132,7 +133,13 @@ export function writeTeamConfig(config: SyncConfig): boolean {
   return isPrivate;
 }
 
-export async function teamInit(backend: string, remote: string, branch: string = 'main', teamKey?: string): Promise<SyncConfig> {
+// The init and the sync take the one lock of the team sync on this machine:
+// the checkout is one, and git runs in it for one of them at a time.
+export function teamInit(backend: string, remote: string, branch: string = 'main', teamKey?: string): Promise<SyncConfig> {
+  return withTeamSyncLock(() => runTeamInit(backend, remote, branch, teamKey));
+}
+
+async function runTeamInit(backend: string, remote: string, branch: string, teamKey?: string): Promise<SyncConfig> {
   const BackendClass = BACKEND_REGISTRY[backend];
   if (!BackendClass) {
     throw new Error(`Unknown sync backend: "${backend}". Supported backends: ${Object.keys(BACKEND_REGISTRY).join(', ')}`);
@@ -172,7 +179,11 @@ async function mergeTeamRecords(teamKey: Buffer, result: SyncResult): Promise<st
   return records.expired;
 }
 
-export async function teamSync(): Promise<SyncResult> {
+export function teamSync(): Promise<SyncResult> {
+  return withTeamSyncLock(runTeamSync);
+}
+
+async function runTeamSync(): Promise<SyncResult> {
   const config = getTeamConfig();
   if (!config) {
     throw new Error('Team not initialized. Run `egc team init --backend git --remote <url>` first.');
