@@ -243,16 +243,29 @@ async function handleInit(args) {
 // the first machine is done in one step; --no-init leaves that out. A vault
 // already there is kept as it is and its addresses are printed again.
 async function handleHost(args) {
-  const dir = path.resolve(optionValue(args, '--dir', path.join(os.homedir(), '.egc', 'team-vault.git')));
+  const dirOption = optionWithValue(args, '--dir');
+  const branchOption = optionWithValue(args, '--branch');
+  const dir = path.resolve(dirOption.value ?? path.join(os.homedir(), '.egc', 'team-vault.git'));
   const state = vaultState(dir);
   if (state === 'other') {
     console.error(`Error: ${dir} exists and is neither empty nor a bare git repository. Choose another place with --dir.`);
     process.exit(1);
   }
-  // The branch: the one asked for, the one a vault already there is on, or
-  // main. A name git refuses is refused here, before anything is made, and a
-  // vault already there is not moved to another branch.
-  const asked = optionValue(args, '--branch', null);
+  const branch = hostBranch(dir, state, branchOption.value);
+  if (state === 'absent') makeVault(dir, branch);
+  // An invitation comes from a machine that is in the team: this one, once
+  // the init below ran or when it was in a team already, not with --no-init
+  // on a machine without one.
+  const noInit = args.includes('--no-init');
+  printVault(dir, branch, { alreadyThere: state === 'bare', teamHere: !noInit || fs.existsSync(TEAM_CONFIG_PATH) });
+  if (noInit) return;
+  await initTeamHere(dir, branch, args.includes('--no-autosync'));
+}
+
+// The branch of the vault: the one asked for, the one a vault already there
+// is on, or main. A name git refuses is refused here, before anything is
+// made, and a vault already there is not moved to another branch.
+function hostBranch(dir, state, asked) {
   if (asked !== null && !isBranchName(asked)) {
     console.error(`Error: "${asked}" is not a branch name git accepts.`);
     process.exit(1);
@@ -262,34 +275,62 @@ async function handleHost(args) {
     console.error(`Error: the vault at ${dir} is on branch ${current}, not ${asked}. Run without --branch to use it as it is, or choose another place with --dir.`);
     process.exit(1);
   }
-  const branch = asked ?? current ?? 'main';
-  if (state === 'absent') {
-    // Kept to the account, as ~/.egc is: the names in the vault say which
-    // repositories and branches the person works on.
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    makePrivate(dir, 0o700, { directory: true });
-    safeGit(['init', '--bare', '-q'], dir);
-    safeGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], dir);
-  }
-  const branchOption = branch === 'main' ? '' : ` --branch ${branch}`;
+  return asked ?? current ?? 'main';
+}
+
+// The bare repository, kept to the account as ~/.egc is: the names in the
+// vault say which repositories and branches the person works on.
+function makeVault(dir, branch) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makePrivate(dir, 0o700, { directory: true });
+  safeGit(['init', '--bare', '-q'], dir);
+  safeGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], dir);
+}
+
+function printVault(dir, branch, { alreadyThere, teamHere }) {
+  const branchFlag = branch === 'main' ? '' : ` --branch ${branch}`;
   const others = remoteForOthers(dir);
-  console.log(`Team vault on this machine${state === 'bare' ? ' (already there)' : ''}:
+  const invitation = teamHere ? ', or egc team join from an invitation of this machine (egc team invite)' : '';
+  console.log(`Team vault on this machine${alreadyThere ? ' (already there)' : ''}:
   Vault:   ${dir}
   Branch:  ${branch}
-  Here:    egc team init --backend git --remote ${quoteArgument(dir)}${branchOption}
-  Others:  egc team init --backend git --remote ${quoteArgument(others.remote)}${branchOption} --key
-           (the key typed, not shown), or egc team join from an invitation of this machine (egc team invite)
+  Here:    egc team init --backend git --remote ${quoteArgument(dir)}${branchFlag}
+  Others:  egc team init --backend git --remote ${quoteArgument(others.remote)}${branchFlag} --key
+           (the key typed, not shown)${invitation}
 ${others.note}`);
-  if (args.includes('--no-init')) return;
+}
+
+// The team of this machine, initialized against the vault unless the machine
+// is in a team already; a configuration that cannot be read is said as
+// such, and left for the person.
+async function initTeamHere(dir, branch, noAutosync) {
   if (fs.existsSync(TEAM_CONFIG_PATH)) {
     const config = readTeamConfig();
-    const remote = config && config.remote ? displayRemote(config.remote) : 'unreadable configuration';
-    console.log(`This machine is already in a team (remote: ${remote}): the vault is ready and the team was left as it is.`);
+    if (!config) {
+      console.error(`Error: ${TEAM_CONFIG_PATH} is not a readable team configuration. The vault is ready; inspect or repair that file by hand before this machine joins it.`);
+      process.exit(1);
+    }
+    console.log(`This machine is already in a team (remote: ${displayRemote(config.remote || 'none')}): the vault is ready and the team was left as it is.`);
     return;
   }
   const initArgs = ['--backend', 'git', '--remote', dir, '--branch', branch];
-  if (args.includes('--no-autosync')) initArgs.push('--no-autosync');
+  if (noAutosync) initArgs.push('--no-autosync');
   await handleInit(initArgs);
+}
+
+// An option that takes a value: the value, or null when the option is not
+// given. An option given without one (the last word, or followed by another
+// option) ends the command, so a typo never makes a vault under a directory
+// named after a flag.
+function optionWithValue(args, name) {
+  const index = args.indexOf(name);
+  if (index === -1) return { value: null };
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith('--')) {
+    console.error(`Error: ${name} needs a value.`);
+    process.exit(1);
+  }
+  return { value };
 }
 
 // What sits at the place of the vault: nothing or an empty directory, a bare

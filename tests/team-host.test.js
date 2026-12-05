@@ -90,8 +90,37 @@ try {
     if (permissionBitsEnforced()) assert.strictEqual(fs.statSync(DEFAULT_VAULT).mode & 0o777, 0o700, 'the vault is kept to the account');
     assert.ok(result.stdout.includes(`egc team init --backend git --remote ${DEFAULT_VAULT}\n`), `the command for this machine is printed, on main without --branch:\n${result.stdout}`);
     assert.ok(result.stdout.includes(`egc team init --backend git --remote ${sshAddressOf(DEFAULT_VAULT)} --key`), `the SSH address for the others is printed:\n${result.stdout}`);
-    assert.ok(result.stdout.includes('egc team join'), 'the invitation path is named too');
+    assert.ok(!result.stdout.includes('egc team join'), 'with no team on this machine, no invitation is offered');
     assert.ok(!fs.existsSync(path.join(HOME, '.egc', 'team.json')), 'no team on this machine');
+  });
+
+  test('--dir or --branch without a value ends the command before anything is made', () => {
+    const missing = teamCli(['host', '--no-init', '--dir']);
+    assert.strictEqual(missing.status, 1);
+    assert.ok(missing.stderr.includes('--dir needs a value'), missing.stderr);
+    const flagAsValue = teamCli(['host', '--no-init', '--dir', '--branch', 'team']);
+    assert.strictEqual(flagAsValue.status, 1);
+    assert.ok(flagAsValue.stderr.includes('--dir needs a value'), flagAsValue.stderr);
+    assert.ok(!fs.existsSync(path.join(process.cwd(), '--branch')), 'no vault under a directory named after a flag');
+    const branchMissing = teamCli(['host', '--no-init', '--branch']);
+    assert.strictEqual(branchMissing.status, 1);
+    assert.ok(branchMissing.stderr.includes('--branch needs a value'), branchMissing.stderr);
+  });
+
+  test('a team configuration that cannot be read is said as such, with the vault ready and nothing joined', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-team-host-broken-'));
+    try {
+      fs.mkdirSync(path.join(home, '.egc'), { recursive: true });
+      fs.writeFileSync(path.join(home, '.egc', 'team.json'), '{ not json');
+      const result = teamCli(['host'], home);
+      assert.strictEqual(result.status, 1);
+      assert.ok(result.stderr.includes('not a readable team configuration'), result.stderr);
+      assert.ok(result.stderr.includes(path.join(home, '.egc', 'team.json')), 'the file is named');
+      assert.strictEqual(git(['--git-dir', '.', 'rev-parse', '--is-bare-repository'], path.join(home, '.egc', 'team-vault.git')), 'true', 'the vault was made all the same');
+      assert.strictEqual(fs.readFileSync(path.join(home, '.egc', 'team.json'), 'utf8'), '{ not json', 'the file was left for the person');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
   });
 
   test('--dir and --branch put the vault elsewhere, on another branch, and the commands printed carry the branch', () => {
@@ -168,6 +197,7 @@ try {
         assert.strictEqual(result.status, 0, result.stderr);
         assert.ok(!result.stdout.includes('already there'), 'the vault was made in this run');
         assert.ok(result.stdout.includes('Team initialized'), result.stdout);
+        assert.ok(result.stdout.includes('egc team join'), 'with a team on this machine, the invitation is offered too');
         assert.ok(/Team key \(share it out of band/.test(result.stdout), 'the key is printed once, for the other machines');
         const written = JSON.parse(fs.readFileSync(config, 'utf8'));
         assert.strictEqual(written.remote, vault, 'the team of this machine points at the vault');

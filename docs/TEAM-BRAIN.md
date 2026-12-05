@@ -60,7 +60,7 @@ Team key (share it out of band; teammates join with --key):
 Sync backend configured successfully.
 ```
 
-`--dir <path>` puts the vault elsewhere (a disk that is backed up, a folder the machines share), `--no-init` makes the vault and prints the addresses without touching the team of this machine, and a vault already there is kept and its addresses printed again. The other machines then use the SSH address with a key of theirs authorized on this one, or join by invitation.
+`--dir <path>` puts the vault elsewhere (a disk that is backed up, a folder the machines share), `--no-init` makes the vault and prints the addresses without touching the team of this machine, and a vault already there is kept and its addresses printed again. The other machines then use the SSH address with a key of theirs authorized on this one; with a team on this machine, they can also join by invitation (`egc team invite` here, `egc team join` there).
 
 With a repository on a git host instead:
 
