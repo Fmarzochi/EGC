@@ -106,26 +106,18 @@ export function contextOf(doc: StateDocument): string {
   return (doc.sections[CONTEXT_SECTION] || []).join('\n');
 }
 
-// A document stamped further ahead than this was stamped by a clock that is
-// not telling the time: its moment reads as none, so it never outranks a
-// copy stamped by a clock that is, and the document replacing it is not
-// pushed to a moment no date can follow.
-export const MAX_CLOCK_AHEAD_MS = 365 * 24 * 60 * 60 * 1000;
-
-function headerTime(doc: StateDocument, key: string): number {
-  const value = headerValue(doc, key);
-  const time = value ? Date.parse(value) : Number.NaN;
-  return Number.isNaN(time) || time > Date.now() + MAX_CLOCK_AHEAD_MS ? 0 : time;
-}
-
 // The time of the `updated:` line, 0 when it is missing or unreadable.
 export function updatedTime(doc: StateDocument): number {
-  return headerTime(doc, 'updated');
+  const value = headerValue(doc, 'updated');
+  const time = value ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(time) ? 0 : time;
 }
 
 // The time of the `deleted:` line, 0 when the document was not forgotten.
 export function deletedTime(doc: StateDocument): number {
-  return headerTime(doc, DELETED_KEY);
+  const value = headerValue(doc, DELETED_KEY);
+  const time = value ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(time) ? 0 : time;
 }
 
 // Whether the document is the mark of a deletion.

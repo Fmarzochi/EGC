@@ -86,15 +86,18 @@ function writeStateDoc(filePath: string, projectPath: string, data: {
   writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
 }
 
+// The last moment a date can hold. A document stamped there (which no clock
+// does: it takes a damaged or forged header) has no moment after it, so what
+// replaces it is stamped there too, and the merge lets the mark lead the tie.
+const LAST_DATE_MS = 8_640_000_000_000_000;
+
 // The moment of a write or a forget: now, and always after the moment of the
 // document it replaces, so a write in the same millisecond as the forget
 // before it, or a document that came from a machine whose clock runs ahead,
 // never ties with or outranks what replaces it when the copies are merged.
-// A document stamped further ahead than a clock can run reads as having no
-// moment (updatedTime), so no replacement is pushed past what a date holds.
 function laterThan(...replaced: StateDocument[]): string {
   const floor = Math.max(...replaced.map(doc => updatedTime(doc))) + 1;
-  return new Date(Math.max(Date.now(), floor)).toISOString();
+  return new Date(Math.min(LAST_DATE_MS, Math.max(Date.now(), floor))).toISOString();
 }
 
 export const GetStateSchema = z.object({
@@ -353,10 +356,11 @@ async function writeTombstone(filePath: string, projectPath: string, branch: str
 // own. A context file that could not be written is named in the answer; the
 // memory is forgotten all the same.
 async function clearMirrorsOfForgotten(projectPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3]): Promise<string> {
+  const writePath = resolveStateWrite(getStateDir(), projectPath, branch, detachedCommit);
   const read = resolveStateRead(getStateDir(), projectPath, branch, detachedCommit);
   if (read.source === 'none') return '';
   let failure = '';
-  await withStateMergeLock(read.filePath, () => {
+  const clear = () => {
     const now = resolveStateRead(getStateDir(), projectPath, branch, detachedCommit);
     if (now.source === 'none' || now.filePath !== read.filePath || !isTombstone(readIfAny(now.filePath))) return;
     try {
@@ -364,7 +368,11 @@ async function clearMirrorsOfForgotten(projectPath: string, branch: string | nul
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
-  });
+  };
+  // Under the lock a write on this branch takes and, when the reader gets
+  // another file (the document of the older layout), under the lock of that
+  // file too: a write that ran since has mirrors of its own, and keeps them.
+  await withStateMergeLock(writePath, () => (read.filePath === writePath ? clear() : withStateMergeLock(read.filePath, clear)));
   return failure ? `\nA context file could not be emptied: ${failure}` : '';
 }
 

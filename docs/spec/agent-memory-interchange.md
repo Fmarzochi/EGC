@@ -58,7 +58,7 @@ updated: 2026-01-15T12:00:00.000Z
 - `project` (REQUIRED for project-scoped and branch-scoped documents, omitted for global-scope documents): absolute project path as seen by the producer.
 - `branch` (OPTIONAL): branch name; omitted for project-scoped and global documents.
 - `author` (REQUIRED): the OS user or agent identity that produced the update.
-- `updated` (REQUIRED): ISO 8601 timestamp of the last write. A consumer that merges copies SHOULD read a timestamp more than a year ahead of its own clock as none: it came from a clock that is not telling the time, and must not outrank a copy stamped by one that is.
+- `updated` (REQUIRED): ISO 8601 timestamp of the last write.
 
 Consumers MUST ignore header keys they do not recognize; producers MAY add keys, but the four above are the interoperable core.
 
