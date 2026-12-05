@@ -247,6 +247,23 @@ async function runTests() {
     assert.strictEqual(merge(right, result), result);
   });
 
+  run('the mark of a deletion leads over an older copy and stands whole, a write after the deletion leads over the mark and starts anew, and at the same time the mark leads', () => {
+    const live = (updated, decision) => `# Project State\nproject: /x\nauthor: a\nupdated: ${updated}\n\n## Context\n\nthe app\n\n## Active Decisions\n- ${decision}\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n- go on\n`;
+    const gone = at => stateDoc.serializeStateDocument(stateDoc.buildTombstone({ projectPath: '/x', branch: null, author: 'a', at }));
+    const forgotten = gone('2026-12-01T11:00:00.000Z');
+    assert.strictEqual(mergeSections.mergeStateDocuments(live('2026-12-01T10:00:00.000Z', 'keep'), forgotten), forgotten, 'the newer deletion stands whole');
+    assert.strictEqual(mergeSections.mergeStateDocuments(forgotten, live('2026-12-01T10:00:00.000Z', 'keep')), forgotten, 'whichever side merges');
+    const written = live('2026-12-01T12:00:00.000Z', 'again');
+    assert.strictEqual(mergeSections.mergeStateDocuments(written, forgotten), written, 'a write after the deletion stands whole');
+    assert.ok(!mergeSections.mergeStateDocuments(forgotten, written).includes('deleted:'), 'the mark is gone from a document started anew');
+    assert.strictEqual(mergeSections.mergeStateDocuments(live('2026-12-01T11:00:00.000Z', 'tie'), forgotten), forgotten, 'at the same time the deletion leads');
+    assert.ok(stateDoc.isTombstone(stateDoc.parseStateDocument(forgotten)) && !stateDoc.isTombstone(stateDoc.parseStateDocument(written)), 'the mark is told apart from a document');
+    const mark = stateDoc.parseStateDocument(forgotten);
+    assert.ok(stateDoc.tombstoneExpired(mark, new Date('2027-01-05T00:00:00.000Z')), 'a mark older than thirty days has expired');
+    assert.ok(!stateDoc.tombstoneExpired(mark, new Date('2026-12-20T00:00:00.000Z')), 'a mark within the window stands');
+    assert.ok(!stateDoc.tombstoneExpired(stateDoc.parseStateDocument(written), new Date('2030-01-01T00:00:00.000Z')), 'a document is never an expired mark');
+  });
+
   run('retired marks expire after thirty days and are capped, so the list cannot grow without end', () => {
     const old = `${stateDoc.entryHash('ancient')}@${T.longAgo}`;
     const many = numbered('x', 50).map((entry, i) => `${stateDoc.entryHash(entry)}@2026-11-0${1 + (i % 6)}T00:00:00.000Z`).join(' ');
@@ -372,6 +389,36 @@ async function runTests() {
       const outcome = teamSync.mergeTeamStateFrom(syncDir, stateDir, teamKey, key);
       assert.strictEqual(outcome.merged, 0, JSON.stringify(outcome));
       assert.strictEqual(encryption.readStateFile(path.join(stateDir, relative), key), oldLayout, 'the local text is exactly as it was');
+    });
+
+    run('the mark of a deletion past its window leaves the shared tree and the local copy of the mark with it, a fresh mark travels, and a copy written since stays', () => {
+      const syncDir = path.join(dir, 'expired', 'sync', 'state');
+      const stateDir = path.join(dir, 'expired', 'home', '.egc', 'state');
+      const teamKey = crypto.randomBytes(32);
+      const key = crypto.randomBytes(32);
+      const relative = path.join(`Repo--${'b'.repeat(64)}`, 'main.md');
+      const dayMs = 24 * 60 * 60 * 1000;
+      const stale = stateDoc.serializeStateDocument(stateDoc.buildTombstone({ projectPath: '/y', branch: null, author: 'a', at: new Date(Date.now() - 40 * dayMs).toISOString() }));
+      fs.mkdirSync(path.dirname(path.join(stateDir, relative)), { recursive: true });
+      encryption.writeStateFile(path.join(stateDir, relative), stale, key);
+      fs.mkdirSync(path.dirname(path.join(syncDir, relative)), { recursive: true });
+      fs.writeFileSync(path.join(syncDir, relative), envelope.sealEnvelope(stale, teamKey, relative));
+      const outcome = teamSync.mergeTeamStateFrom(syncDir, stateDir, teamKey, key);
+      assert.strictEqual(outcome.merged, 0, JSON.stringify(outcome));
+      assert.ok(!fs.existsSync(path.join(syncDir, relative)), 'the stale mark left the shared tree');
+      assert.ok(!fs.existsSync(path.join(stateDir, relative)), 'the local copy of the mark left with it');
+      const fresh = stateDoc.serializeStateDocument(stateDoc.buildTombstone({ projectPath: '/y', branch: null, author: 'a', at: new Date().toISOString() }));
+      encryption.writeStateFile(path.join(stateDir, relative), fresh, key);
+      teamSync.stageTeamState(stateDir, syncDir, teamKey, key);
+      assert.ok(fs.existsSync(path.join(syncDir, relative)), 'a fresh mark travels like any document');
+      const other = path.join(dir, 'expired', 'other', '.egc', 'state');
+      const written = `# Project State\nproject: /y\nauthor: b\nupdated: ${new Date().toISOString()}\n\n## Context\n\nanew\n\n## Active Decisions\n- again\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`;
+      fs.mkdirSync(path.dirname(path.join(other, relative)), { recursive: true });
+      encryption.writeStateFile(path.join(other, relative), written, key);
+      fs.writeFileSync(path.join(syncDir, relative), envelope.sealEnvelope(stale, teamKey, relative));
+      teamSync.mergeTeamStateFrom(syncDir, other, teamKey, key);
+      assert.strictEqual(encryption.readStateFile(path.join(other, relative), key), written, 'the copy written since the stale mark stays');
+      assert.ok(!fs.existsSync(path.join(syncDir, relative)), 'and the stale mark left the shared tree');
     });
 
     run('the walkthrough end to end: two homes, one bare remote, both members write a decision between syncs, both decisions survive on both machines', () => {

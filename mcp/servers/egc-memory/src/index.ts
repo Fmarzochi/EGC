@@ -10,7 +10,7 @@ import { log } from './memory-logging';
 import { createRateLimiter, rateLimitSettings } from './rate-limit';
 import { closeDb, getDb, writeArbitrator } from './memory-db';
 import { TOOL_DEFINITIONS } from './memory-tool-definitions';
-import { handleGetState, handleUpdateState } from './memory-state-tools';
+import { handleForgetState, handleGetState, handleUpdateState } from './memory-state-tools';
 import { handleLessonRecall, handleLessonReinforce, handleLessonSave } from './memory-lessons';
 import {
   closeMeshTransport,
@@ -49,6 +49,7 @@ const TOOL_HANDLERS = {
   get_project_state: handleGetProjectState,
   get_state: handleGetState,
   update_state: handleUpdateState,
+  forget_state: handleForgetState,
   session_announce: handleSessionAnnounce,
   claim_path: handleClaimPath,
   release_path: handleReleasePath,

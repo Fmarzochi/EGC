@@ -68,7 +68,7 @@ EGC ships as a single npm package, `@egchq/egc`, installed with `npm install -g 
 Both servers must be registered in your MCP config (`.mcp.json`):
 
 - `egc-guardian`: `validate_command`, `validate_write`, `reduce_context`, `orchestrate_task`
-- `egc-memory`: `get_state`, `update_state`, `store_decision`, `query_history`, `search_history`, `session_announce`, `session_peers`, `claim_path`, `release_path`
+- `egc-memory`: `get_state`, `update_state`, `forget_state`, `store_decision`, `query_history`, `search_history`, `session_announce`, `session_peers`, `claim_path`, `release_path`
 
 Run `bash scripts/install.sh` to build the servers. Run `egc doctor` to verify they are registered and running.
 

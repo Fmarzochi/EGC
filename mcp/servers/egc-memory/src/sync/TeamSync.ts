@@ -13,6 +13,7 @@ import { loadOrCreateKey as loadOrCreateIntegrityKey, writeHmac } from '../integ
 import { branchStateKey, projectIdentity, projectSlug } from '../branch-state';
 import { TEAM_MARKER_FILE, generateTeamKey, markerMatches, openEnvelope, parseTeamKey, sealEnvelope, teamKeyMarker } from './envelope';
 import { canonicalForm, mergeStateDocuments } from './merge-sections';
+import { parseStateDocument, tombstoneExpired } from '../state-doc';
 import { ACL_WARNING, makePrivate } from './private-path';
 import { withTeamSyncLock } from './sync-lock';
 import { globalStateFilePath } from '../global-state';
@@ -617,6 +618,19 @@ export function linkedDirectoryTowards(dir: string): string | null {
   return null;
 }
 
+// A local document removed with its integrity sidecar: only for the mark of
+// a deletion past its window, the one case in which a sync removes local
+// state.
+function removeLocalDocument(localFile: string): void {
+  for (const file of [localFile, `${localFile}${SIDECAR_SUFFIX}`]) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      // left for the next sync
+    }
+  }
+}
+
 function removeSyncFile(filePath: string): void {
   try {
     fs.rmSync(filePath, { force: true });
@@ -686,6 +700,14 @@ function mergeOneSyncFile(syncFile: string, context: MergeContext): void {
   const localFile = path.join(context.localStateDir, relativePath);
   const local = currentLocal(localFile, relativePath, context);
   if (local === null) return;
+  // The mark of a deletion older than its window has done its work: it
+  // leaves the shared tree, and a local copy that is the same mark leaves
+  // with it. A local copy written since is not the mark, and stays.
+  if (tombstoneExpired(parseStateDocument(remoteContent))) {
+    removeSyncFile(syncFile);
+    if (local.content && tombstoneExpired(parseStateDocument(local.content))) removeLocalDocument(localFile);
+    return;
+  }
   // A keyed document that arrives before this machine wrote one merges with
   // the document an earlier version keyed by the path, which would otherwise
   // be shadowed unread; the result lands under the key, the legacy file stays.
@@ -741,10 +763,12 @@ export function mergeTeamStateFrom(syncStateDir: string, localStateDir: string, 
   for (const stray of entries.files.filter(file => isSidecar(file) || isHiddenEntry(file, syncStateDir))) removeSyncFile(stray);
   const context: MergeContext = { syncStateDir, localStateDir, teamKey, personalKey, integrityKey, outcome, legacy: indexLegacyDocuments(localStateDir, personalKey) };
   for (const syncFile of entries.files.filter(file => isStateDocument(file) && !isHiddenEntry(file, syncStateDir))) mergeOneSyncFile(syncFile, context);
-  // A team sync never removes local state files: a file absent from the sync
-  // repo may be one this machine created and has not pushed yet, and deleting
-  // it would be silent, unrecoverable memory loss. Remote deletions therefore
-  // do not propagate automatically.
+  // A team sync never removes a local state file for being absent from the
+  // sync repo: that file may be one this machine created and has not pushed
+  // yet, and deleting it would be silent, unrecoverable memory loss. A
+  // deletion propagates as a document of its own, the mark forget_state
+  // writes, which the merge above takes as the newer copy; only that mark,
+  // once past its window, is removed here.
   return outcome;
 }
 
@@ -882,6 +906,11 @@ function collectDocuments(context: StageContext): Map<string, string> {
     try {
       plaintext = readStateFile(localFile, context.personalKey);
     } catch {
+      continue;
+    }
+    // The mark of a deletion past its window is not shared again, and leaves.
+    if (tombstoneExpired(parseStateDocument(plaintext))) {
+      removeLocalDocument(localFile);
       continue;
     }
     const sharedPath = sharedRelativePath(context.localStateDir, path.relative(context.localStateDir, localFile), plaintext);

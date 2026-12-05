@@ -11,6 +11,7 @@ import {
   formatRetired,
   headerValue,
   isRetired,
+  isTombstone,
   newestMarks,
   parseRetired,
   parseStateDocument,
@@ -70,6 +71,10 @@ function ordered(a: string, b: string): [Side, Side] {
   const first = side(a);
   const second = side(b);
   if (first.time !== second.time) return first.time > second.time ? [first, second] : [second, first];
+  // Of two copies of the same time, the mark of a deletion leads: forgetting
+  // is the deliberate act.
+  const firstGone = isTombstone(first.doc);
+  if (firstGone !== isTombstone(second.doc)) return firstGone ? [first, second] : [second, first];
   const firstCount = entryCount(first.doc);
   const secondCount = entryCount(second.doc);
   if (firstCount !== secondCount) return firstCount > secondCount ? [first, second] : [second, first];
@@ -117,6 +122,10 @@ function mergeList(newer: Side, older: Side, heading: string, newest: ReadonlyMa
 export function mergeStateDocuments(a: string, b: string, now: Date = new Date()): string {
   if (a === b) return a;
   const [newer, older] = ordered(a, b);
+  // The mark of a deletion leads over the copies it is newer than and stands
+  // whole: the document is gone. A copy written after the deletion leads
+  // over the mark and stands whole too, without it: the document starts anew.
+  if (isTombstone(newer.doc) || isTombstone(older.doc)) return newer.text;
   // A copy without the five sections has nothing to merge by, and nothing in
   // it may be lost to the layout: the newer copy stands, whole, as before.
   if (!hasCoreSections(newer.text) || !hasCoreSections(older.text)) return newer.text;

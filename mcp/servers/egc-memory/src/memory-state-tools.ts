@@ -18,7 +18,7 @@ import { propagateStateToTools } from './propagate';
 import { sweepExpired } from './working-memory';
 import { sanitizeStateFields, scrubPresentedLines, scrubStateFields } from './sanitize.js';
 import { runLessonDecaySweep } from './memory-lessons';
-import { buildStateDocument, parseStateDocument, serializeStateDocument, withoutRetiredLine } from './state-doc';
+import { buildStateDocument, buildTombstone, deletedTime, isTombstone, parseStateDocument, serializeStateDocument, withoutRetiredLine } from './state-doc';
 import type { StateDocument } from './state-doc';
 import { machineLabel } from './sync/records';
 
@@ -180,6 +180,14 @@ export async function handleGetState(db: Database, toolArgs: unknown) {
   } else {
     log('INFO', 'Project state retrieved', { project: projPath, branch: branch || 'none', source: resolved.source, integrity: 'ok' });
   }
+  // A document the person forgot reads as no state, until a write starts it anew.
+  const document = parseStateDocument(content);
+  if (isTombstone(document)) {
+    const branchLine = branch ? `Branch: ${branch}\n` : '';
+    const forgottenText = `No state for this project: its memory was forgotten on ${new Date(deletedTime(document)).toISOString()} (forget_state), on this machine or on another of the team.\n${branchLine}Path: ${resolved.filePath}\n\nCall update_state at the end of this session to start building it again.`;
+    const appendix = readGlobalAppendix('');
+    return { content: [{ type: "text", text: appendix ? `${forgottenText}\n${appendix}` : forgottenText }] };
+  }
   // The retired marks of the merge stay in the file and out of what is read.
   const presented = withoutRetiredLine(content);
   const appendix = readGlobalAppendix(presented);
@@ -190,7 +198,10 @@ function readGlobalAppendix(projectContent: string): string | null {
   try {
     const globalFile = getGlobalStateFile();
     if (!fs.existsSync(globalFile)) return null;
-    const globalDoc = readStateDoc(globalFile).sections;
+    const globalDocument = readStateDoc(globalFile);
+    // A user-wide memory the person forgot adds nothing.
+    if (isTombstone(globalDocument)) return null;
+    const globalDoc = globalDocument.sections;
     const presented: Record<string, string[]> = {};
     for (const { heading } of GLOBAL_APPENDIX_SECTIONS) {
       const lines = globalDoc[heading];
@@ -235,6 +246,66 @@ async function updateGlobalState(db: Database, args: z.infer<typeof UpdateStateS
   });
   await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: null, scope: 'global' });
   return written;
+}
+
+export const ForgetStateSchema = z.object({
+  project_path: z.string().optional(),
+  scope: z.enum(['project', 'global']).optional().default('project'),
+  confirm: z.boolean().optional(),
+});
+
+const FORGET_NEEDS_CONFIRM = 'Nothing forgotten: forget_state needs confirm: true. It erases the memory of the project (or the user-wide memory, with scope global) on this machine and, through the team sync, on your other machines; a write after it starts the memory anew.';
+
+// The memory of a project (or the user-wide memory) forgotten: the document
+// becomes the mark of its deletion, a header with the moment and no
+// sections, which the sessions of the machine are told about like any write
+// and the team sync carries to the other machines like any document, where
+// the merge takes it as the newer copy. A write after it starts the memory
+// anew; the mark leaves after thirty days, as a retired mark does. Nothing
+// is forgotten without confirm: true.
+export async function handleForgetState(db: Database, toolArgs: unknown) {
+  const args = ForgetStateSchema.parse(toolArgs || {});
+  if (args.confirm !== true) return { content: [{ type: "text", text: FORGET_NEEDS_CONFIRM }] };
+  if (args.scope === 'global') {
+    const globalFile = getGlobalStateFile();
+    if (!fs.existsSync(globalFile)) return { content: [{ type: "text", text: 'Nothing to forget: there is no user-wide memory.' }] };
+    await writeTombstone(globalFile, 'global', null);
+    await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: null, scope: 'global' });
+    log('INFO', 'Global state forgotten');
+    return { content: [{ type: "text", text: `User-wide memory forgotten.\nFile: ${globalFile}\nThe team sync carries the deletion to your other machines; a write with scope global starts it anew; the mark is kept for thirty days.` }] };
+  }
+  const projPath = resolveProjectPath(args.project_path);
+  const { branch, detachedCommit } = resolveHeadState(projPath);
+  const resolved = resolveStateRead(getStateDir(), projPath, branch, detachedCommit);
+  const where = branch ? ` on branch ${branch}` : '';
+  const nothing = { content: [{ type: "text", text: `Nothing to forget: no state for this project${where}.` }] };
+  if (resolved.source === 'none') return nothing;
+  let alreadyGone = false;
+  try {
+    alreadyGone = isTombstone(readStateDoc(resolved.filePath));
+  } catch {
+    // a document that cannot be read is forgotten all the same
+  }
+  if (alreadyGone) return nothing;
+  const filePath = resolveStateWrite(getStateDir(), projPath, branch, detachedCommit);
+  await writeTombstone(filePath, projPath, branch);
+  await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
+  // The mirrors in the context files of the tools carry nothing now.
+  propagateStateToTools({ projectPath: projPath });
+  log('INFO', 'Project state forgotten', { project: projPath, branch: branch || 'none' });
+  const branchLine = branch ? `Branch: ${branch}\n` : '';
+  return { content: [{ type: "text", text: `Project memory forgotten.\n${branchLine}File: ${filePath}\nThe team sync carries the deletion to your other machines; a write after it starts the memory anew; the mark is kept for thirty days.` }] };
+}
+
+// The mark written in place of the document, under the same lock as a write.
+async function writeTombstone(filePath: string, projectPath: string, branch: string | null): Promise<void> {
+  await withStateMergeLock(filePath, () => {
+    const author = process.env.USER || process.env.USERNAME || 'unknown';
+    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: new Date().toISOString() });
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
+    writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
+  });
 }
 
 export async function handleUpdateState(db: Database, toolArgs: unknown) {
