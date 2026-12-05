@@ -293,13 +293,14 @@ export class GitBackend extends SyncBackend {
   // again by this process.
   private async ensureGitIdentity(): Promise<void> {
     if (GitBackend.identityReady.has(this.repoDir)) return;
-    let email = '';
+    let configured = '';
     try {
-      email = (await this.git.raw(['config', '--local', '--get', 'user.email'])).trim();
+      configured = await this.git.raw(['config', '--local', '--get-regexp', String.raw`^user\.(name|email)$`]);
     } catch {
-      // not set yet
+      // neither is set yet
     }
-    if (!email) {
+    const hasBoth = /^user\.name /m.test(configured) && /^user\.email /m.test(configured);
+    if (!hasBoth) {
       const name = process.env.USER || process.env.USERNAME || 'egc';
       await this.git.addConfig('user.email', `${name}@egc.local`, false, 'local');
       await this.git.addConfig('user.name', name, false, 'local');
@@ -312,11 +313,11 @@ export class GitBackend extends SyncBackend {
     if (!origin) {
       try {
         await this.git.addRemote('origin', remoteUrl);
-      } catch {
-        // remote may already exist from a concurrent init
-        if (!remotes.some(r => r.name === 'origin')) {
-          await this.git.addRemote('origin', remoteUrl);
-        }
+      } catch (error) {
+        // An init running at the same moment may have added it first: the
+        // remotes are read again, and only an origin still missing is an error.
+        const now = await this.git.getRemotes(true);
+        if (!now.some(r => r.name === 'origin')) throw error;
       }
     } else if (origin.refs.fetch !== remoteUrl) {
       await this.git.remote(['set-url', 'origin', remoteUrl]);

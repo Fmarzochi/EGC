@@ -232,7 +232,7 @@ async function runTests() {
         for (const [name, server] of [['first', first], ['second', second]]) {
           const said = server.stderr();
           assert.ok(!/Push failed|sync after a write failed|reported errors|index\.lock|"errors":[1-9]/.test(said), `the ${name} sync did not fail on the other:\n${said}`);
-          pushes += Number((/"pushed":(\d+)/.exec(said) || [])[1] || 0);
+          pushes += /"pushed":true/.test(said) ? 1 : 0;
         }
         // The sync that went first may have staged the document the other
         // had just written, so one push or two carry the two documents.

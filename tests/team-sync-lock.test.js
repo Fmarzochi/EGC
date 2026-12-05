@@ -33,9 +33,35 @@ async function test(name, fn) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+async function until(check, what, budgetMs = 10000) {
+  const deadline = Date.now() + budgetMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await sleep(50);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
 // A process that is there for `ms` milliseconds, then gone.
 function liveProcess(ms) {
   return spawn(process.execPath, ['-e', `setTimeout(() => {}, ${ms})`], { stdio: 'ignore' });
+}
+
+// Another process that takes the same lock through the built module, marks
+// when its sync started and ended, and holds the lock for `holdMs`.
+function syncingProcess(buildFile, lockFile, marks, holdMs) {
+  const script = path.join(path.dirname(marks), 'holder.js');
+  fs.writeFileSync(script, [
+    "const fs = require('fs');",
+    `const marks = ${JSON.stringify(marks)};`,
+    `import(${JSON.stringify(pathToFileURL(buildFile).href)}).then(({ withTeamSyncLock }) => withTeamSyncLock(async () => {`,
+    '  const started = Date.now();',
+    '  fs.writeFileSync(marks, JSON.stringify({ started }));',
+    `  await new Promise(resolve => setTimeout(resolve, ${holdMs}));`,
+    '  fs.writeFileSync(marks, JSON.stringify({ started, ended: Date.now() }));',
+    `}, { lockFile: ${JSON.stringify(lockFile)} }));`,
+  ].join('\n'));
+  return spawn(process.execPath, [script], { stdio: 'ignore' });
 }
 
 // The lock file as the state store writes it for a holder.
@@ -81,6 +107,21 @@ async function runTests() {
       }, { lockFile });
       await Promise.all([first, second]);
       assert.deepStrictEqual(order, ['first starts', 'first ends', 'second starts']);
+    });
+
+    await test('a sync of another process holds the lock: the sync of this process starts only after that one ended', async () => {
+      const marks = path.join(root, 'holder-marks.json');
+      const holder = syncingProcess(buildFile, lockFile, marks, 1200);
+      try {
+        await until(() => fs.existsSync(marks), 'the other process to take the lock');
+        let startedHere = 0;
+        await withTeamSyncLock(async () => { startedHere = Date.now(); }, { lockFile, waitMs: 10000 });
+        const other = JSON.parse(fs.readFileSync(marks, 'utf8'));
+        assert.ok(other.ended, 'the other process ended its sync before this one started');
+        assert.ok(startedHere >= other.ended, `this sync started ${startedHere - other.ended} ms after the other ended`);
+      } finally {
+        holder.kill();
+      }
     });
 
     await test('a lock left by a process that is gone is reclaimed at once', async () => {
