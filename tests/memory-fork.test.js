@@ -14,6 +14,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const { MEMORY_SERVER, startMemoryServer, initialize, callTool } = require('./fixtures/memory-server-client');
+const { readStateFileDecrypted } = require('../scripts/lib/state-crypto');
 const { suiteEnv } = require('./fixtures/suite-env');
 
 if (!fs.existsSync(MEMORY_SERVER)) {
@@ -219,9 +220,14 @@ async function runTests() {
       // next forget in the fork writes that mark again, carrying the entries
       // of the original as retired.
       await callTool(server, 'update_state', { project_path: original, decisions: [{ what: 'original anew', why: 'written by the original after the forget' }] });
-      const staleMark = fs.readFileSync(ofFork);
+      const stateDoc = require(path.join(path.dirname(MEMORY_SERVER), 'state-doc.js'));
+      const keyFile = path.join(home, '.egc', 'encryption.key');
+      const document = file => stateDoc.parseStateDocument(readStateFileDecrypted(file, keyFile));
+      const entryOfOriginal = Object.values(document(ofOriginal).sections).flat().find(line => line.includes('original anew'));
+      assert.ok(entryOfOriginal, 'the document of the original holds the new entry');
       assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'), 'the memory of the original is forgotten from the fork');
-      assert.ok(!fs.readFileSync(ofFork).equals(staleMark), 'the mark under the address of the fork was written again with the entries of the original retired');
+      const retiredByFork = stateDoc.parseRetired(stateDoc.headerValue(document(ofFork), 'retired')).map(mark => mark.hash);
+      assert.ok(retiredByFork.includes(stateDoc.entryHash(entryOfOriginal)), 'the mark under the address of the fork retires the entry of the original');
       await callTool(server, 'update_state', { project_path: fork, context: 'Started anew after the forget.', decisions: [{ what: 'anew', why: 'after the forget' }] });
       const anew = await callTool(server, 'get_state', { project_path: original });
       assert.ok(anew.includes('anew') && !anew.includes('fork decision') && !anew.includes('clone decision') && !anew.includes('original anew'), `the memory starts anew for both:\n${anew}`);

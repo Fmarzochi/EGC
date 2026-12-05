@@ -419,6 +419,12 @@ function remoteUrlsFromConfig(config) {
       remote = section.name === 'remote' && (section.subsection === 'origin' || section.subsection === 'upstream') ? section.subsection : null;
       line = section.rest;
     }
+    // A header git rejects closes the section open before it: the
+    // assignments after it name no remote (git reads none of such a file).
+    if (line.startsWith('[')) {
+      remote = null;
+      continue;
+    }
     if (isConfigComment(line) || !remote || urls[remote]) continue;
     const url = configEntry(line, 'url');
     if (url) urls[remote] = url;

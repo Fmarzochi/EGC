@@ -146,6 +146,8 @@ function runIdentityTests(tally) {
     assert.strictEqual(originUrlFromConfig('[remote "origin" "extra"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a second quoted word in the header opens no section');
     assert.strictEqual(originUrlFromConfig('[remote x "origin"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a word between the name and the quote opens no section');
     assert.strictEqual(originUrlFromConfig('[remote"origin"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a quote right after the name opens no section, as in git');
+    assert.strictEqual(originUrlFromConfig('[remote "origin"]\n[remote "origin" junk]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'an assignment after a header git rejects names no remote');
+    assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\turl = https://github.com/Owner/Repo.git\n[remote "upstream" junk]\n\turl = https://github.com/other/fork.git\n'), 'https://github.com/Owner/Repo.git', 'and the remote read before it stands');
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\t# local mirror in C:\\repos\\origin\\\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'a backslash at the end of a comment continues nothing');
     assert.strictEqual(originUrlFromConfig('[core] [remote "origin"]\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'the last of several headers on one line is the section that opens');
     assert.strictEqual(originUrlFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), 'https://github.com/other/fork.git', 'the last of several headers on one line is the section that opens, here the upstream');
