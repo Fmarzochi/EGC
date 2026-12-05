@@ -728,13 +728,27 @@ export function branchStateFile(stateDir: string, projectPath: string, branch: s
   return path.join(stateDir, projectKey(projectPath), `${branchStateKey(branch)}.md`);
 }
 
-// The file a fork wrote for the branch as a project of its own, before the
-// repository it was forked from named it; null for a project that is not a
-// fork. Read until the fork is written again, which folds it into the
-// document of the original.
-export function forkBranchStateFile(stateDir: string, projectPath: string, branch: string): string | null {
+// The files a fork may have written for the branch (or the detached commit)
+// as a project of its own, before the repository it was forked from named
+// it: under the key it had then and under the slug of its path, by the hashed
+// name of the branch and by the sanitized one, in the order resolveStateRead
+// reads them; none for a project that is not a fork. A write of the fork
+// folds them into the document of the original and writes the result to them
+// too, so a clone of the fork that has not named the upstream reads the same.
+export function forkOwnStateFiles(stateDir: string, projectPath: string, branch: string | null, detachedCommit: string | null = null): string[] {
   const identity = projectIdentity(projectPath);
-  return identity.fork ? path.join(stateDir, identity.fork.key, `${branchStateKey(branch)}.md`) : null;
+  if (!identity.fork) return [];
+  const names = [identity.fork.key, projectSlug(projectPath)];
+  let files: string[] = [];
+  if (branch) {
+    files = names.flatMap(name => [
+      path.join(stateDir, name, `${branchStateKey(branch)}.md`),
+      path.join(stateDir, name, `${sanitizeBranchName(branch)}.md`),
+    ]);
+  } else if (detachedCommit) {
+    files = names.map(name => path.join(stateDir, name, `detached--${detachedCommit}.md`));
+  }
+  return [...new Set(files)];
 }
 
 // A detached HEAD gets its own file keyed by the exact commit, never the

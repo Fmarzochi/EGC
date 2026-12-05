@@ -780,18 +780,20 @@ function keyedDocumentName(fileName: string, branch: string | null): string {
 }
 
 // The keyed path a document of the versions before the remote identity
-// (under the slug of the project path, or the flat file of the project), or
-// a document a fork wrote under its own address before the repository it was
-// forked from named it, is shared under, when this machine still has the
-// repository; null for any other document. A flat document, which predates
-// branches, becomes the document of the branch its header records or of the
-// default branch. The header is trusted only as far as projectIdentity
-// trusts a path: a repository under the home or the temp directory, read
-// through the same checks as HEAD, and the key it yields is a sanitized name
-// and a hash, so a header can name no path outside the state directories. A
-// holder of the team key can still learn, by naming a path, the key of a
-// repository this machine has there; the signature per member of #2056 is
-// what closes that.
+// (under the slug of the project path, or the flat file of the project) is
+// shared under, when this machine still has the repository; null for any
+// other document, the document a fork wrote under its own address included:
+// that one is shared as it is, since a clone of the fork that has not named
+// the upstream reads it there, and the fork keeps it one with the document
+// of the original at every write. A flat document, which predates branches,
+// becomes the document of the branch its header records or of the default
+// branch. The header is trusted only as far as projectIdentity trusts a
+// path: a repository under the home or the temp directory, read through the
+// same checks as HEAD, and the key it yields is a sanitized name and a hash,
+// so a header can name no path outside the state directories. A holder of
+// the team key can still learn, by naming a path, the key of a repository
+// this machine has there; the signature per member of #2056 is what closes
+// that.
 function legacySharedPath(relativePath: string, plaintext: string): string | null {
   const { project, branch } = documentHeader(plaintext);
   if (!project) return null;
@@ -799,12 +801,10 @@ function legacySharedPath(relativePath: string, plaintext: string): string | nul
   const slug = projectSlug(project);
   const isLegacyDir = segments.length === 2 && segments[0] === slug;
   const isLegacyFlat = segments.length === 1 && segments[0] === `${slug}.md`;
-  if (!isLegacyDir && !isLegacyFlat && segments.length !== 2) return null;
+  if (!isLegacyDir && !isLegacyFlat) return null;
   const identity = projectIdentity(project);
   if (identity.kind !== 'remote') return null;
-  const isForkDir = !isLegacyDir && segments.length === 2 && identity.fork !== undefined && segments[0] === identity.fork.key;
-  if (!isLegacyDir && !isLegacyFlat && !isForkDir) return null;
-  const name = isLegacyFlat ? `${branchStateKey(branch || 'main')}.md` : keyedDocumentName(segments[1], branch);
+  const name = isLegacyDir ? keyedDocumentName(segments[1], branch) : `${branchStateKey(branch || 'main')}.md`;
   return path.join(identity.key, name);
 }
 

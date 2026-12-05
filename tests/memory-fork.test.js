@@ -96,16 +96,92 @@ async function runTests() {
       const onOriginal = await callTool(server, 'get_state', { project_path: original });
       assert.ok(onOriginal.includes('fork decision') && onOriginal.includes('joined decision'), `the original reads what the fork wrote:\n${onOriginal}`);
 
-      // The document the fork wrote on its own became a mark: without the
-      // upstream it reads as no state, so it is not folded a second time.
+      // The document the fork wrote on its own was written again as the
+      // merged one: a clone of the fork that has not named the upstream
+      // reads the same memory.
       unnameUpstream(fork);
       try {
         const own = await callTool(server, 'get_state', { project_path: fork });
-        assert.ok(own.includes('was forgotten on') && !own.includes('fork decision'), `the own document of the fork became a mark:\n${own}`);
+        for (const entry of ['original decision', 'fork decision', 'joined decision']) {
+          assert.ok(own.includes(entry), `the address the fork had on its own holds ${entry}:\n${own}`);
+        }
       } finally {
         nameUpstream(fork);
       }
-      assert.ok((await callTool(server, 'get_state', { project_path: fork })).includes('joined decision'), 'and the shared memory stands');
+      // A second write folds nothing twice: the two documents are one.
+      await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'second write', why: 'the fold is idempotent' }] });
+      const twice = await callTool(server, 'get_state', { project_path: fork });
+      assert.strictEqual(twice.split('fork decision').length, 2, `the entry of the fork appears once:\n${twice}`);
+    });
+
+    await test('a fork forgets under the address it had on its own too, so a clone that has not named the upstream forgets with it', async () => {
+      assert.ok((await callTool(server, 'forget_state', { project_path: fork, confirm: true })).includes('Project memory forgotten'));
+      assert.ok((await callTool(server, 'get_state', { project_path: original })).includes('was forgotten on'), 'the original reads the mark');
+      unnameUpstream(fork);
+      try {
+        const own = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(own.includes('was forgotten on') && !own.includes('fork decision'), `the address the fork had on its own holds the mark too:\n${own}`);
+      } finally {
+        nameUpstream(fork);
+      }
+      await callTool(server, 'update_state', { project_path: fork, context: 'Started anew after the forget.', decisions: [{ what: 'anew', why: 'after the forget' }] });
+      const anew = await callTool(server, 'get_state', { project_path: original });
+      assert.ok(anew.includes('anew') && !anew.includes('fork decision'), `the memory starts anew for both:\n${anew}`);
+    });
+
+    await test('a document of the older layout of the fork joins too, and a lesson the fork saved on its own is found from the original after the next start', async () => {
+      const built = require(path.join(path.dirname(MEMORY_SERVER), 'branch-state.js'));
+      const slugFile = path.join(home, '.egc', 'state', built.projectSlug(fork), `${built.sanitizeBranchName('main')}.md`);
+      fs.mkdirSync(path.dirname(slugFile), { recursive: true });
+      fs.writeFileSync(slugFile, `# Project State\nproject: ${fork}\nbranch: main\nauthor: old\nupdated: ${new Date(Date.now() - 120000).toISOString()}\n\n## Context\n\nThe old layout of the fork.\n\n## Active Decisions\n- slug decision\n\n## Do Not Repeat\n\n## Preferences\n\n## Next Session\n`);
+      await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'after slug', why: 'folds the older layout too' }] });
+      const state = await callTool(server, 'get_state', { project_path: fork });
+      assert.ok(state.includes('slug decision') && state.includes('after slug'), `the document of the older layout joined:\n${state}`);
+      unnameUpstream(fork);
+      try {
+        const own = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(own.includes('slug decision') && own.includes('after slug'), `and the addresses the fork had on its own hold the merged document:\n${own}`);
+      } finally {
+        nameUpstream(fork);
+      }
+
+      // A detached checkout of the fork: its document for the commit joins
+      // the one of the original for that commit, and stays current too.
+      git(fork, ['-c', 'user.email=test@test', '-c', 'user.name=test', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'detached']);
+      const commit = git(fork, ['rev-parse', 'HEAD']);
+      git(fork, ['checkout', '-q', '--detach', commit]);
+      try {
+        unnameUpstream(fork);
+        await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'detached fork decision', why: 'written detached, on its own' }] });
+        nameUpstream(fork);
+        await callTool(server, 'update_state', { project_path: fork, decisions: [{ what: 'detached joined', why: 'written detached, named by the upstream' }] });
+        const detached = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(detached.includes('detached fork decision') && detached.includes('detached joined'), `the detached documents are one:\n${detached}`);
+        unnameUpstream(fork);
+        const ownDetached = await callTool(server, 'get_state', { project_path: fork });
+        assert.ok(ownDetached.includes('detached joined'), `and the address the fork had on its own holds it:\n${ownDetached}`);
+      } finally {
+        nameUpstream(fork);
+        git(fork, ['checkout', '-q', 'main']);
+      }
+
+      unnameUpstream(fork);
+      const forkOnItsOwn = startMemoryServer({ home, projectDir: fork });
+      try {
+        await initialize(forkOnItsOwn, 'machine-a-fork');
+        await callTool(forkOnItsOwn, 'lesson_save', { content: 'the fork learned to run the tests twice', context: 'a lesson of the fork on its own' });
+      } finally {
+        await forkOnItsOwn.stop();
+      }
+      nameUpstream(fork);
+      const originalServer = startMemoryServer({ home, projectDir: original });
+      try {
+        await initialize(originalServer, 'machine-a-original');
+        const recalled = await callTool(originalServer, 'lesson_recall', { query: 'run the tests twice' });
+        assert.ok(recalled.includes('run the tests twice'), `the lesson of the fork is found from the original once the server started again:\n${recalled}`);
+      } finally {
+        await originalServer.stop();
+      }
     });
 
     await server.stop();

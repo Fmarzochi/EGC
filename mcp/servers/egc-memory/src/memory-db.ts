@@ -119,10 +119,27 @@ export async function acquireMigrationLock(lockFile: string): Promise<void> {
 const RECORD_TABLES = ['lessons', 'decisions', 'working_memory'] as const;
 
 // The projects already in the three tables get their key from their path,
-// so the records written before the sync carried them name their repository,
-// and the records a fork wrote under its own address, before the repository
-// it was forked from named it, take the key of the original.
+// so the records written before the sync carried them name their repository.
 async function backfillProjectKeys(db: Database): Promise<void> {
+  const perTable = await Promise.all(RECORD_TABLES.map(table =>
+    db.all<{ project_path: string }[]>(`SELECT DISTINCT project_path FROM ${table} WHERE project_path IS NOT NULL AND project_key IS NULL`) // NOSONAR: the table is one of three fixed names
+  ));
+  const updates: Promise<unknown>[] = [];
+  RECORD_TABLES.forEach((table, index) => {
+    for (const { project_path: projectPath } of perTable[index]) {
+      const key = projectKeyOf(projectPath);
+      if (key) updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_path = ? AND project_key IS NULL`, [key, projectPath])); // NOSONAR: the table is one of three fixed names
+    }
+  });
+  await Promise.all(updates);
+}
+
+// The records a fork wrote under its own address, before the repository it
+// was forked from named it, take the key of the original: at every start,
+// since an upstream can be named at any time, and the records that arrive
+// under the former key from a machine that has not named it yet follow at
+// the next start.
+export async function rekeyForkRecords(db: Database): Promise<void> {
   const perTable = await Promise.all(RECORD_TABLES.map(table =>
     db.all<{ project_path: string }[]>(`SELECT DISTINCT project_path FROM ${table} WHERE project_path IS NOT NULL`) // NOSONAR: the table is one of three fixed names
   ));
@@ -130,10 +147,8 @@ async function backfillProjectKeys(db: Database): Promise<void> {
   RECORD_TABLES.forEach((table, index) => {
     for (const { project_path: projectPath } of perTable[index]) {
       const key = projectKeyOf(projectPath);
-      if (!key) continue;
-      updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_path = ? AND project_key IS NULL`, [key, projectPath])); // NOSONAR: the table is one of three fixed names
       const former = forkKeyOf(projectPath);
-      if (former) updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_key = ?`, [key, former])); // NOSONAR: the table is one of three fixed names
+      if (key && former) updates.push(db.run(`UPDATE ${table} SET project_key = ? WHERE project_key = ?`, [key, former])); // NOSONAR: the table is one of three fixed names
     }
   });
   await Promise.all(updates);
@@ -379,6 +394,7 @@ export async function getDb(): Promise<Database> {
       await dbInstance.exec('PRAGMA foreign_keys = ON;');
 
       await runMigrations(dbInstance, dbDir);
+      await rekeyForkRecords(dbInstance);
       return dbInstance;
     } catch (error) {
       dbInitPromise = null;
