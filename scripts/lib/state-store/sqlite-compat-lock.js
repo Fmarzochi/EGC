@@ -237,12 +237,38 @@ function releaseFileLock(lockPath, token) {
   }
 }
 
+// The lock of a holder that is gone, taken over in one step: the file is
+// renamed aside (one waiter gets it, the others find the path gone and try
+// the exclusive create again) and read where it landed. The lock that was
+// seen is removed. A file that is not that lock (a lock another process took
+// at the same path in the meantime, or one still being written) is linked
+// back where it was, a link that fails because a newer lock already sits
+// there leaving that newer lock untouched.
+function reclaimDeadLock(lockPath, holder) {
+  const aside = `${lockPath}.reclaim-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    retryWhileWindowsBusy(() => fs.renameSync(lockPath, aside));
+  } catch (_) {
+    // Gone (another waiter got it first) or busy: the next poll looks again.
+    return;
+  }
+  const taken = readLockHolder(aside);
+  if (taken && taken.token === holder.token && taken.pid === holder.pid) {
+    try { fs.unlinkSync(aside); } catch (_) { /* already gone */ }
+    return;
+  }
+  try {
+    fs.linkSync(aside, lockPath);
+  } catch (_) {
+    // A newer lock holds the path: it stays, and what was set aside is not a lock anyone waits on.
+  }
+  try { fs.unlinkSync(aside); } catch (_) { /* ignore */ }
+}
+
 // A holder that is gone (a dead PID of this host) is, by default, a lock to
 // recover by hand: the database behind it may be half written. A caller
 // whose work is safe to run again (the team sync: git refuses its own locks
-// and a push that did not happen is reported) asks to reclaim it instead,
-// and the file is removed only while it still carries that holder's token,
-// so a lock another process took in the meantime is never the one removed.
+// and a push that did not happen is reported) asks to reclaim it instead.
 function checkDeadProcessHolder(holder, lockPath, reclaimDead = false) {
   if (!holder) return;
   const sameHost = holder.hostname === os.hostname();
@@ -250,7 +276,7 @@ function checkDeadProcessHolder(holder, lockPath, reclaimDead = false) {
   const isDeadLocalPid = sameHost && isValidPid && !isProcessAlive(holder.pid);
   if (!isDeadLocalPid) return;
   if (reclaimDead) {
-    unlinkLockIfOwned(lockPath, holder.token);
+    reclaimDeadLock(lockPath, holder);
     return;
   }
   const currentHolder = readLockHolder(lockPath);

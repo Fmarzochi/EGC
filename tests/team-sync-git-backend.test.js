@@ -465,6 +465,15 @@ async function runTests() {
       assert.deepStrictEqual(await fresh.pull(), ['state/proj/other.md'], 'the pull after the push reads the remote and names what arrived');
       assert.deepStrictEqual(await fresh.pull(), [], 'nothing new, nothing named');
       await fresh.destroy();
+      // A checkout whose init pulled, then pushed before its first pull(): the
+      // push leaves the pull of the init behind, and the pull reads the remote.
+      const late = new GitBackend(path.join(tempBase, 'brought-late'));
+      await late.init({ backend: 'git', remote, branch: 'main' });
+      fs.writeFileSync(path.join(repoDir, 'state', 'proj', 'third.md'), '{"egcTeamEnvelope":2}\n');
+      assert.strictEqual(await backend.push(), true);
+      assert.strictEqual(await late.push(), false, 'nothing of its own to push');
+      assert.deepStrictEqual(await late.pull(), ['state/proj/third.md'], 'the pull after a push reads the remote instead of answering the pull of the init');
+      await late.destroy();
       await backend.destroy();
     });
 

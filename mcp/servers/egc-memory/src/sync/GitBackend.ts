@@ -194,12 +194,15 @@ export class GitBackend extends SyncBackend {
     return listing.split('\n').filter(Boolean);
   }
 
-  // The commit the checkout is at, or null before the first one.
+  // The commit the checkout is at, or null before the first one: with
+  // --quiet git says nothing for a HEAD without a commit, so a failure with
+  // a reason is another kind of failure and is thrown.
   private async headCommit(): Promise<string | null> {
     try {
-      return (await this.git.raw(['rev-parse', '--verify', 'HEAD'])).trim() || null;
-    } catch {
-      return null;
+      return (await this.git.raw(['rev-parse', '--verify', '--quiet', 'HEAD'])).trim() || null;
+    } catch (error) {
+      if (gitReason(error) === 'unknown error') return null;
+      throw error;
     }
   }
 
@@ -226,6 +229,8 @@ export class GitBackend extends SyncBackend {
       return false;
     }
 
+    // A push after an init that did not read the remote gets the identity here.
+    await this.ensureGitIdentity();
     const author = process.env.USER || process.env.USERNAME || 'unknown';
     await this.git.commit(`sync: team memory update from ${author}`);
     try {
