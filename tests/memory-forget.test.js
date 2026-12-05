@@ -108,7 +108,18 @@ async function runTests() {
       const forgotten = await callTool(a, 'forget_state', { project_path: project, confirm: true });
       assert.ok(forgotten.includes('Project memory forgotten'), forgotten);
       assert.ok(!(await callTool(a, 'get_state', { project_path: project })).includes('legacy secret'), 'the memory is forgotten');
-      assert.ok(!fs.readFileSync(flat, 'utf8').includes('legacy secret'), 'the file of the older layout became the mark too');
+      assert.ok(!fs.readFileSync(flat, 'utf8').includes('legacy secret'), 'nothing of the older layout stays in its file');
+      // On a branch without a document of its own, the document read in its
+      // place is the one of the older layout: the mark, so no state and
+      // nothing more to forget.
+      git(project, ['symbolic-ref', 'HEAD', 'refs/heads/other']);
+      try {
+        const onOther = await callTool(a, 'get_state', { project_path: project });
+        assert.ok(onOther.includes('was forgotten on') && !onOther.includes('legacy secret'), `the file of the older layout became the mark too:\n${onOther}`);
+        assert.ok((await callTool(a, 'forget_state', { project_path: project, confirm: true })).includes('Nothing to forget'), 'nothing more to forget on a branch that reads the mark');
+      } finally {
+        git(project, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      }
     });
 
     await test('a document forgotten on one machine reads as no state there and, after a sync each way, on the other; a write after it starts anew and comes back', async () => {

@@ -7,7 +7,7 @@ import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { log, ensurePrivateDir, hideEgcRootOnWindows } from './memory-logging';
 import { writeArbitrator, getMaintenanceState, setMaintenanceState, clearStaleMigrationLock, acquireMigrationLock } from './memory-db';
 import { resolveProjectPath } from './memory-project-path';
-import { resolveHeadState, resolveStateRead, resolveStateWrite } from './branch-state';
+import { flatStateFile, resolveHeadState, resolveStateRead, resolveStateWrite } from './branch-state';
 import { GLOBAL_APPENDIX_SECTIONS, buildGlobalAppendix, globalStateFilePath } from './global-state';
 import { resolveHome } from './home';
 import { BUS_SESSION_ID, announcePresenceBestEffort } from './memory-session-bus';
@@ -86,15 +86,18 @@ function writeStateDoc(filePath: string, projectPath: string, data: {
   writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
 }
 
+// The last moment a date can hold.
+const LAST_DATE_MS = 8_640_000_000_000_000;
+
 // The moment of a write or a forget: now, and always after the moment of the
 // document it replaces, so a write in the same millisecond as the forget
 // before it, or a document that came from a machine whose clock runs ahead,
 // never ties with or outranks what replaces it when the copies are merged.
 function laterThan(...replaced: StateDocument[]): string {
   const floor = Math.max(...replaced.map(doc => updatedTime(doc))) + 1;
-  const at = new Date(Math.max(Date.now(), floor));
-  // A document stamped beyond what a date can hold is replaced at this moment.
-  return Number.isNaN(at.getTime()) ? new Date().toISOString() : at.toISOString();
+  // A document stamped at the last moment a date can hold is replaced at
+  // that moment, where the merge still lets the mark lead.
+  return new Date(Math.min(LAST_DATE_MS, Math.max(Date.now(), floor))).toISOString();
 }
 
 export const GetStateSchema = z.object({
@@ -292,12 +295,17 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   const nothing = `Nothing to forget: no state for this project${where}.`;
   if (resolved.source === 'none') return { content: [{ type: "text", text: nothing }] };
   const filePath = resolveStateWrite(getStateDir(), projPath, branch, detachedCommit);
-  const written = await writeTombstone(filePath, projPath, branch, resolved.filePath);
-  // A document of the older layout, keyed by the path, becomes the mark too:
-  // what was forgotten does not stay on disk under another name.
-  if (written && resolved.source === 'flat' && resolved.filePath !== filePath) await writeTombstone(resolved.filePath, projPath, branch);
+  // The document of the older layout, keyed by the path, is forgotten with
+  // the document of this branch whenever it is there: its entries are retired
+  // in the mark and it becomes a mark itself, so what was forgotten neither
+  // stays on disk under another name nor comes back on a branch without a
+  // document of its own.
+  const flat = flatStateFile(getStateDir(), projPath);
+  const replaced = [...new Set([resolved.filePath, flat])].filter(file => file !== filePath && fs.existsSync(file));
+  const written = await writeTombstone(filePath, projPath, branch, replaced);
+  if (written && flat !== filePath && fs.existsSync(flat)) await writeTombstone(flat, projPath, branch);
   if (written) await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
-  const mirrors = await clearMirrorsOfForgotten(filePath, projPath);
+  const mirrors = await clearMirrorsOfForgotten(projPath, branch, detachedCommit);
   if (!written) return { content: [{ type: "text", text: `${nothing}${mirrors}` }] };
   log('INFO', 'Project state forgotten', { project: projPath, branch: branch || 'none' });
   const branchLine = branch ? `Branch: ${branch}\n` : '';
@@ -315,19 +323,22 @@ function readIfAny(filePath: string): StateDocument {
 }
 
 // The mark written in place of the document, under the same lock as a write,
-// at a moment after the document it replaces (the one found, which may be a
-// document of an older layout at another path) and after whatever the path
-// holds by then. Returns false, and writes nothing, when the path already
-// holds the mark: a second forget, from this session or another, changes
+// at a moment after whatever the path holds by then and after the documents
+// replaced with it (the first of them the one read in its place, which may
+// be a document of an older layout at another path), whose entries it
+// retires. Returns false, and writes nothing, when the path holds the mark
+// already, or holds nothing and the document read in its place is the mark:
+// a second forget, from this session, another or another branch, changes
 // nothing.
-async function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced = filePath): Promise<boolean> {
+async function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced: string[] = []): Promise<boolean> {
   let written = false;
   await withStateMergeLock(filePath, () => {
     const current = readIfAny(filePath);
-    if (isTombstone(current)) return;
-    const found = replaced === filePath ? current : readIfAny(replaced);
+    const others = replaced.map(file => readIfAny(file));
+    const found = others[0] ?? current;
+    if (isTombstone(current) || (!fs.existsSync(filePath) && isTombstone(found))) return;
     const author = process.env.USER || process.env.USERNAME || 'unknown';
-    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(current, found) }, current, found);
+    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(current, ...others) }, current, ...others);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
     writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
@@ -337,13 +348,15 @@ async function writeTombstone(filePath: string, projectPath: string, branch: str
 }
 
 // The mirrors in the context files of the tools, emptied under the lock of
-// the document and only while the document is the mark: a write that ran
-// since has mirrors of its own. A context file that could not be written is
-// named in the answer; the memory is forgotten all the same.
-async function clearMirrorsOfForgotten(filePath: string, projectPath: string): Promise<string> {
+// the document and only while the document a reader gets is the mark: a
+// write that ran since has mirrors of its own. A context file that could not
+// be written is named in the answer; the memory is forgotten all the same.
+async function clearMirrorsOfForgotten(projectPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3]): Promise<string> {
+  const filePath = resolveStateWrite(getStateDir(), projectPath, branch, detachedCommit);
   let failure = '';
   await withStateMergeLock(filePath, () => {
-    if (!isTombstone(readIfAny(filePath))) return;
+    const now = resolveStateRead(getStateDir(), projectPath, branch, detachedCommit);
+    if (now.source === 'none' || !isTombstone(readIfAny(now.filePath))) return;
     try {
       clearStateMirrors(projectPath);
     } catch (error) {
