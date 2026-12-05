@@ -11,6 +11,7 @@ const {
   projectSlug,
   normalizeRemoteUrl,
   detectOriginRemote,
+  detectRemoteUrls,
   projectIdentity,
   projectKey,
   sanitizeBranchName,
@@ -132,7 +133,7 @@ function runIdentityTests(tally) {
 
   tally(test('originUrlFromConfig reads what git reads: comments and assignments after a header, the dotted form, continuations, partial quotes and escapes', () => {
     const { originUrlFromConfig } = require('../../scripts/lib/branch-state');
-    assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote "upstream"] # mirror\n\turl = https://github.com/other/fork.git\n'), null, 'a header followed by a comment still closes the section before it');
+    assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote "upstream"] # mirror\n\turl = https://github.com/other/fork.git\n'), 'https://github.com/other/fork.git', 'the upstream names the project, and a header followed by a comment still closes the section before it');
     assert.strictEqual(originUrlFromConfig('[remote "origin"] url = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'an assignment on the line of the header belongs to that section');
     assert.strictEqual(originUrlFromConfig('[remote.origin]\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'the deprecated dotted form');
     assert.strictEqual(originUrlFromConfig('[Remote.Origin]\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'whose subsection compares case-insensitively, as git does');
@@ -141,9 +142,22 @@ function runIdentityTests(tally) {
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\turl = C:\\\\Users\\\\me\\\\repo.git\n'), 'C:\\Users\\me\\repo.git', 'an escaped backslash is one backslash');
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\r\n\turl = https://github.com/Owner/Repo.git\r\n'), 'https://github.com/Owner/Repo.git', 'CRLF');
     assert.strictEqual(originUrlFromConfig('[remote "ori\\"gin"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'an escaped quote in the subsection is part of its name');
+    assert.strictEqual(originUrlFromConfig('[remote "origin" junk]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a header with text after the closing quote opens no section, as in git');
+    assert.strictEqual(originUrlFromConfig('[remote "origin" "extra"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a second quoted word in the header opens no section');
+    assert.strictEqual(originUrlFromConfig('[remote x "origin"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a word between the name and the quote opens no section');
+    assert.strictEqual(originUrlFromConfig('[remote"origin"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a quote right after the name opens no section, as in git');
+    assert.strictEqual(originUrlFromConfig('[remote\v"origin"]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'a separator git does not take for whitespace opens no section');
+    assert.strictEqual(originUrlFromConfig('[remote\t"origin"]\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'a tab separates as a space does');
+    assert.strictEqual(originUrlFromConfig('[remote "origin"]\n[remote "origin" junk]\n\turl = https://github.com/Owner/Repo.git\n'), null, 'an assignment after a header git rejects names no remote');
+    assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\turl = https://github.com/Owner/Repo.git\n[remote "upstream" junk]\n\turl = https://github.com/other/fork.git\n'), 'https://github.com/Owner/Repo.git', 'and the remote read before it stands');
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\t# local mirror in C:\\repos\\origin\\\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'a backslash at the end of a comment continues nothing');
     assert.strictEqual(originUrlFromConfig('[core] [remote "origin"]\n\turl = https://github.com/Owner/Repo.git\n'), 'https://github.com/Owner/Repo.git', 'the last of several headers on one line is the section that opens');
-    assert.strictEqual(originUrlFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), null);
+    assert.strictEqual(originUrlFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), 'https://github.com/other/fork.git', 'the last of several headers on one line is the section that opens, here the upstream');
+    const { remoteUrlsFromConfig } = require('../../scripts/lib/branch-state');
+    assert.deepStrictEqual(remoteUrlsFromConfig('[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote "upstream"] # mirror\n\turl = https://github.com/other/fork.git\n'), { origin: null, upstream: 'https://github.com/other/fork.git' }, 'a header followed by a comment closes the section before it, and the url belongs to the upstream');
+    assert.deepStrictEqual(remoteUrlsFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), { origin: null, upstream: 'https://github.com/other/fork.git' }, 'the last of several headers on one line is the section that opens');
+    assert.deepStrictEqual(remoteUrlsFromConfig('[remote "origin"] [core]\n\turl = https://github.com/Owner/Repo.git\n'), { origin: null, upstream: null }, 'a header of another section closes the remote');
+    assert.deepStrictEqual(remoteUrlsFromConfig('[remote "origin"]\n\turl = https://github.com/Someone/Repo.git\n\turl = https://github.com/Twice/Repo.git\n[remote "upstream"]\n\turl = git@github.com:Owner/Repo.git\n'), { origin: 'https://github.com/Someone/Repo.git', upstream: 'git@github.com:Owner/Repo.git' }, 'the first url of each remote');
   }));
 
   tally(test('legacyBranchStateFile points at the directory the versions before the identity wrote, and projectReadNames lists the key before it', () => {
@@ -175,6 +189,33 @@ function runIdentityTests(tally) {
     assert.deepStrictEqual(projectIdentity(noRemote), { key: projectSlug(noRemote), kind: 'path', remote: null });
   }));
 
+  tally(test('a fork is keyed by the repository it was forked from, and the documents written under its own address are still read', () => {
+    const FORK_HTTPS = 'https://github.com/Someone/Repo.git';
+    const { projectReadNames } = require('../../scripts/lib/branch-state');
+    const original = makeRemoteRepo('main', REMOTE_HTTPS);
+    const fork = makeRemoteRepo('main', FORK_HTTPS);
+    git(fork, `remote add upstream ${REMOTE_SSH}`);
+    assert.strictEqual(projectKey(fork), projectKey(original), 'the fork and the original share one key');
+    const identity = projectIdentity(fork);
+    assert.strictEqual(identity.remote, REMOTE_IDENTITY, 'the upstream names the project');
+    assert.strictEqual(identity.fork.remote, 'github.com/Someone/Repo', 'the address of the fork is kept');
+    assert.strictEqual(identity.fork.key, projectKey(makeRemoteRepo('main', FORK_HTTPS)), 'under the key the fork had as a project of its own');
+    const stateDir = makeTmpDir('egc-branch-state-fork-');
+    const own = path.join(stateDir, identity.fork.key, `${branchStateKey('main')}.md`);
+    writeState(own, 'written when the fork was a project of its own');
+    assert.strictEqual(resolveStateRead(stateDir, fork, 'main').filePath, own, 'the document of the fork is read where it is');
+    assert.strictEqual(resolveStateWrite(stateDir, fork, 'main'), branchStateFile(stateDir, original, 'main'), 'every write goes under the key of the original');
+    assert.deepStrictEqual(projectReadNames(fork), [projectKey(original), identity.fork.key, projectSlug(fork)]);
+    const upstreamOnly = makeGitRepo('main');
+    git(upstreamOnly, `remote add upstream ${REMOTE_HTTPS}`);
+    assert.strictEqual(projectKey(upstreamOnly), projectKey(original), 'an upstream without origin names the project too');
+    assert.strictEqual(projectIdentity(upstreamOnly).fork, undefined, 'and leaves no address of a fork to read');
+    const brokenUpstream = makeRemoteRepo('main', FORK_HTTPS);
+    fs.appendFileSync(path.join(brokenUpstream, '.git', 'config'), '[remote "upstream"]\n\turl = https://\n');
+    assert.strictEqual(projectKey(brokenUpstream), projectKey(makeRemoteRepo('main', FORK_HTTPS)), 'an upstream whose url is no address leaves the origin naming the project');
+    assert.strictEqual(projectIdentity(brokenUpstream).fork, undefined, 'with no address of a fork to read');
+  }));
+
   tally(test('detectOriginRemote reads the url of origin from the repository config, worktrees included', () => {
     const repo = makeRemoteRepo('main', REMOTE_HTTPS);
     assert.strictEqual(detectOriginRemote(repo), REMOTE_HTTPS);
@@ -184,6 +225,22 @@ function runIdentityTests(tally) {
     assert.strictEqual(projectKey(worktree), projectKey(repo), 'a worktree is the same project as its repository');
     assert.strictEqual(detectOriginRemote(makeGitRepo('main')), null);
     assert.strictEqual(detectOriginRemote(makeTmpDir('egc-branch-state-norepo-')), null);
+    // A repository gone mid-read (its directory vanishing between the look
+    // that found it and the next) has no remote identity: the slug of the
+    // path names the project, as without a repository.
+    const vanishing = makeRemoteRepo('main', REMOTE_HTTPS);
+    const vanishingGitDir = path.join(path.resolve(vanishing), '.git');
+    const statSync = fs.statSync;
+    fs.statSync = (target, ...rest) => {
+      if (target === vanishingGitDir) throw Object.assign(new Error('gone mid-read'), { code: 'ENOENT' });
+      return statSync(target, ...rest);
+    };
+    try {
+      assert.deepStrictEqual(detectRemoteUrls(vanishing), { origin: null, upstream: null }, 'a repository gone mid-read has no remote identity');
+      assert.strictEqual(projectKey(vanishing), projectSlug(vanishing), 'and the slug of the path names the project');
+    } finally {
+      fs.statSync = statSync;
+    }
   }));
 
   tally(test('resolveStateRead keeps reading the documents keyed by the path slug after the upgrade, and writes under the remote key', () => {

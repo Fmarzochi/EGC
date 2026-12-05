@@ -7,7 +7,7 @@ import { resolveHome } from './home';
 import { createSearchIndex, rebuildSearchIndex, createLessonsSearchIndex, rebuildLessonsSearchIndex } from './search.js';
 import { createSessionBusTables } from './session-bus';
 import { createWorkingMemoryTable, createWorkingMemoryExpiryIndex } from './working-memory';
-import { projectKeyOf } from './sync/records';
+import { forkKeyOf, projectKeyOf } from './sync/records';
 import { SQLiteArbitrationQueue } from './write-queue';
 
 let searchIndexReady = false;
@@ -132,6 +132,42 @@ async function backfillProjectKeys(db: Database): Promise<void> {
     }
   });
   await Promise.all(updates);
+}
+
+// At every start, since a remote or an upstream can be named at any time:
+// the records of a project without a key take the key of their path, and the
+// records a fork wrote under its own address, before the repository it was
+// forked from named it, take the key of the original (the ones that arrive
+// under the former key from a machine that has not named it yet follow at
+// the next start). The records of a fork of that fork, which keeps naming it
+// as its upstream, keep its address.
+export async function rekeyProjectRecords(db: Database): Promise<void> {
+  const perTable = await Promise.all(RECORD_TABLES.map(table =>
+    db.all<{ project_path: string }[]>(`SELECT DISTINCT project_path FROM ${table} WHERE project_path IS NOT NULL`) // NOSONAR: the table is one of three fixed names
+  ));
+  const keyed = perTable.map(rows => rows.map(row => row.project_path).map(projectPath => ({ projectPath, key: projectKeyOf(projectPath) })).filter((entry): entry is { projectPath: string; key: string } => entry.key !== null));
+  // First every row without a key takes the key of its path, then the rows
+  // of a fork move: a clone of the fork without the upstream, backfilled in
+  // this same pass, moves with them whatever the order of the paths.
+  await Promise.all(RECORD_TABLES.flatMap((table, index) => keyed[index].map(({ projectPath, key }) =>
+    db.run(`UPDATE ${table} SET project_key = ? WHERE project_path = ? AND project_key IS NULL`, [key, projectPath]) // NOSONAR: the table is one of three fixed names
+  )));
+  await Promise.all(RECORD_TABLES.flatMap((table, index) => keyed[index].flatMap(({ projectPath, key }) => {
+    const former = forkKeyOf(projectPath);
+    if (!former) return [];
+    // The rows of a fork of this fork on this machine (a checkout that names
+    // this fork as its upstream) and of a clone of that one keep their key:
+    // forks of forks are followed one level, from a checkout to its own
+    // upstream. Every other row moves with the fork: a clone of this fork
+    // without the upstream, and the rows from other machines, whose path is
+    // not here.
+    const local = keyed[index].filter(entry => fs.existsSync(entry.projectPath));
+    const childForks = local.filter(entry => entry.key === former && forkKeyOf(entry.projectPath) !== null);
+    const childAddresses = new Set(childForks.map(entry => forkKeyOf(entry.projectPath)));
+    const kept = local.filter(entry => childForks.includes(entry) || childAddresses.has(entry.key)).map(entry => entry.projectPath);
+    const keep = kept.length > 0 ? ` AND (project_path IS NULL OR project_path NOT IN (${kept.map(() => '?').join(', ')}))` : '';
+    return [db.run(`UPDATE ${table} SET project_key = ? WHERE project_key = ?${keep}`, [key, former, ...kept])]; // NOSONAR: the table is one of three fixed names and the rest are placeholders
+  })));
 }
 
 interface ColumnSpec { table: string; column: string; definition: string }
@@ -374,6 +410,7 @@ export async function getDb(): Promise<Database> {
       await dbInstance.exec('PRAGMA foreign_keys = ON;');
 
       await runMigrations(dbInstance, dbDir);
+      await rekeyProjectRecords(dbInstance);
       return dbInstance;
     } catch (error) {
       dbInitPromise = null;

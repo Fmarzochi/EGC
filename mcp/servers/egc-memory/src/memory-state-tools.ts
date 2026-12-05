@@ -7,7 +7,8 @@ import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { log, ensurePrivateDir, hideEgcRootOnWindows } from './memory-logging';
 import { writeArbitrator, getMaintenanceState, setMaintenanceState, clearStaleMigrationLock, acquireMigrationLock } from './memory-db';
 import { resolveProjectPath } from './memory-project-path';
-import { flatStateFile, resolveHeadState, resolveStateRead, resolveStateWrite } from './branch-state';
+import { flatStateFile, forkOwnStateFiles, resolveHeadState, resolveStateRead, resolveStateWrite } from './branch-state';
+import { mergeStateDocuments } from './sync/merge-sections';
 import { GLOBAL_APPENDIX_SECTIONS, buildGlobalAppendix, globalStateFilePath } from './global-state';
 import { resolveHome } from './home';
 import { BUS_SESSION_ID, announcePresenceBestEffort } from './memory-session-bus';
@@ -19,7 +20,7 @@ import type { PropagateResult } from './propagate';
 import { sweepExpired } from './working-memory';
 import { sanitizeStateFields, scrubPresentedLines, scrubStateFields } from './sanitize.js';
 import { runLessonDecaySweep } from './memory-lessons';
-import { buildStateDocument, buildTombstone, deletedTime, isTombstone, parseStateDocument, serializeStateDocument, updatedTime, withoutRetiredLine } from './state-doc';
+import { buildStateDocument, buildTombstone, deletedTime, headerValue, isTombstone, parseStateDocument, serializeStateDocument, updatedTime, withoutRetiredLine } from './state-doc';
 import type { StateDocument } from './state-doc';
 import { machineLabel } from './sync/records';
 
@@ -302,20 +303,159 @@ export async function handleForgetState(db: Database, toolArgs: unknown) {
   // document of its own.
   // A detached checkout keeps a document of its own and never reads the one
   // of the older layout, so it never forgets it either.
-  const flat = detachedCommit ? null : flatStateFile(getStateDir(), projPath);
-  const replaced = [...new Set([resolved.filePath, flat])].filter((file): file is string => file !== null && file !== filePath && fs.existsSync(file));
-  const ownWritten = await writeTombstone(filePath, projPath, branch, replaced);
-  // The mark of the older layout carries the retired marks of the document of
-  // the branch too, so a write that starts from it keeps the entries of both
-  // documents out of a copy that arrives late.
-  const flatWritten = flat !== null && flat !== filePath && fs.existsSync(flat) ? await writeTombstone(flat, projPath, branch, [filePath, ...replaced].filter(file => file !== flat)) : false;
-  const written = ownWritten || flatWritten;
+  const written = await forgetProjectDocuments(projPath, branch, detachedCommit, resolved, filePath);
   if (written) await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });
   const mirrors = await clearMirrorsOfForgotten(projPath, branch, detachedCommit);
   if (!written) return { content: [{ type: "text", text: `${nothing}${mirrors}` }] };
   log('INFO', 'Project state forgotten', { project: projPath, branch: branch || 'none' });
   const branchLine = branch ? `Branch: ${branch}\n` : '';
   return { content: [{ type: "text", text: `Project memory forgotten.\n${branchLine}File: ${filePath}\nThe team sync carries the deletion to your other machines; a write after it starts the memory anew; the mark stays.${mirrors}` }] };
+}
+
+interface OwnDocument {
+  file: string;
+  text: string;
+}
+
+type ProjectWrite = Parameters<typeof writeStateDoc>[2] & { force?: boolean };
+
+// How many times the write looks again for the files of the fork before it
+// goes ahead with the ones it holds.
+const OWN_FILES_ATTEMPTS = 3;
+
+// The document of a project written under the locks of every file it
+// touches: the file of the branch and, for a fork named by the repository it
+// was forked from, the files the fork wrote for the branch as a project of
+// its own (under its former address or the older layouts). Those join the
+// document of the original, each from its own text, marks included, and the
+// document written goes to them too, so a clone of the fork that has not
+// named the upstream, here or on another machine, reads the same memory,
+// nothing is folded twice, and what one of them forgot stays forgotten. A
+// file of the fork that appears while the locks are waited for (a clone
+// without the upstream, a pull of the team) is taken too, by looking again
+// under the locks.
+async function writeProjectDocument(args: ProjectWrite, projPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3], filePath: string, attempt = 1): Promise<void> {
+  const ownNow = () => forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit).filter(file => file !== filePath && fs.existsSync(file));
+  const ownFiles = ownNow();
+  const written = await withStateMergeLocks([filePath, ...ownFiles], () => {
+    if (attempt < OWN_FILES_ATTEMPTS && ownNow().some(file => !ownFiles.includes(file))) return false;
+    const resolved = resolveStateRead(getStateDir(), projPath, branch, detachedCommit);
+    const found = readExistingStateOrRecover(resolved.filePath, args.force, 'project');
+    const own = ownDocuments(ownFiles.filter(file => fs.existsSync(file)), branch);
+    // A document found for the branch under the sanitized name of another
+    // branch (its header tells) is not the document of this branch: the write
+    // starts from none, and that document is left as it is. The document of
+    // the default branch, or of the oldest layout, is read by any branch
+    // without a document of its own and is the one the write starts from.
+    const existing = resolved.source !== 'branch' || isOfBranch(found, branch) ? foldInto(found, resolved.filePath, own) : foldInto(parseStateDocument(''), null, own);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    writeStateDoc(filePath, projPath, args, existing, branch);
+    const writtenContent = readStateFile(filePath, getEncKey());
+    writeHmac(filePath, writtenContent, getIntegrityKey());
+    mirrorTo(own.map(doc => doc.file), writtenContent);
+    return true;
+  });
+  if (!written) await writeProjectDocument(args, projPath, branch, detachedCommit, filePath, attempt + 1);
+}
+
+// The documents among the files a fork wrote as a project of its own that
+// can be read and belong to the branch (a file named by the sanitized name
+// of a branch may belong to another branch with the same name once
+// sanitized: its header tells), each with its own text. One that cannot be
+// read is named in the log and left as it is.
+function ownDocuments(files: readonly string[], branch: string | null): OwnDocument[] {
+  const documents: OwnDocument[] = [];
+  for (const file of files) {
+    const text = readTextIfAny(file);
+    if (text === null) {
+      log('WARN', 'update_state: a document of the fork could not be read and is left as it is', { file });
+      continue;
+    }
+    const ownBranch = headerValue(parseStateDocument(text), 'branch');
+    if (branch && ownBranch && ownBranch !== branch) continue;
+    // Integrity is told, as get_state tells it, and the document is folded
+    // as it is: the write signs the result, as it signs any document it
+    // starts from.
+    const verify = verifyHmac(file, text, getIntegrityKey());
+    if (!verify.ok) log('WARN', '[EGC integrity] a document of the fork failed its integrity check and is folded as it is', { file, reason: (verify as { ok: false; reason: string }).reason });
+    documents.push({ file, text });
+  }
+  return documents;
+}
+
+// The document a write starts from: the one found, with every other document
+// of the fork merged into it from its own text, marks included, so what a
+// clone of the fork forgot stays forgotten. The text of the one found is read
+// as it is; when it cannot be (a document recovered under force), the
+// recovered document is the base.
+function foldInto(found: StateDocument, resolvedFile: string | null, own: readonly OwnDocument[]): StateDocument {
+  const others = own.filter(doc => doc.file !== resolvedFile);
+  if (others.length === 0) return found;
+  const base = (resolvedFile === null ? null : readTextIfAny(resolvedFile)) ?? serializeStateDocument(found);
+  return parseStateDocument(others.reduce((merged, doc) => mergeStateDocuments(merged, doc.text), base));
+}
+
+// Whether the document is one of the branch: it names no branch, or names
+// this one. A document of the older layout named by the sanitized name of a
+// branch may belong to another branch with the same name once sanitized.
+function isOfBranch(doc: StateDocument, branch: string | null): boolean {
+  const ownBranch = headerValue(doc, 'branch');
+  return !branch || !ownBranch || ownBranch === branch;
+}
+
+// The document just written under the address of the original, written as
+// it is under every address the fork had as a project of its own (their
+// locks held by the caller): the documents stay one, and a clone of the fork
+// that has not named the upstream reads it through the team sync. An address
+// that cannot be written keeps its document and is named in the log; it
+// joins again at the next write.
+function mirrorTo(files: readonly string[], text: string): void {
+  for (const file of files) {
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      // a file that cannot be made writable fails below, with its reason
+    }
+    try {
+      writeStateFile(file, text, getEncKey());
+      writeHmac(file, readStateFile(file, getEncKey()), getIntegrityKey());
+    } catch (error) {
+      log('WARN', 'update_state: an address of the fork could not be written and keeps its document', { file, error: String(error) });
+    }
+  }
+}
+
+// The locks of several documents, taken one inside the other in one order
+// (the order of their paths by code unit, the same in every process whatever
+// its locale), so two writers that need the same documents never wait on
+// each other, and released in the reverse order.
+function withStateMergeLocks<T>(files: readonly string[], fn: () => T | Promise<T>): Promise<T> {
+  const [first, ...rest] = [...new Set(files)].sort(byCodeUnit);
+  if (first === undefined) return Promise.resolve(fn());
+  return withStateMergeLock(first, () => withStateMergeLocks(rest, fn));
+}
+
+// The order of two paths by code unit: the same in every process, whatever
+// its locale, which is what an order of locks needs.
+function byCodeUnit(a: string, b: string): number {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
+// The text of the document at the path, or null when there is none or it
+// cannot be read.
+function readTextIfAny(filePath: string): string | null {
+  try {
+    return fs.existsSync(filePath) ? readStateFile(filePath, getEncKey()) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The files among the candidates that exist and are none of the excluded
+// ones, each once, in order.
+function existingOthers(candidates: readonly (string | null)[], ...excluded: readonly (string | null)[]): string[] {
+  return [...new Set(candidates)].filter((file): file is string => file !== null && !excluded.includes(file) && fs.existsSync(file));
 }
 
 // The document at the path, or an empty one when there is none or it cannot
@@ -328,29 +468,101 @@ function readIfAny(filePath: string): StateDocument {
   }
 }
 
-// The mark written in place of the document, under the same lock as a write,
-// at a moment after whatever the path holds by then and after the documents
-// replaced with it (the first of them the one read in its place, which may
-// be a document of an older layout at another path), whose entries it
-// retires. Returns false, and writes nothing, when the path holds the mark
-// already, or holds nothing and the document read in its place is the mark:
-// a second forget, from this session, another or another branch, changes
+// The mark written in place of the document at the path, at a moment after
+// that document and after the others forgotten with it (the one read in its
+// place, which may be a document of an older layout at another path, and the
+// other addresses of a fork), whose entries it retires; the caller holds the
+// lock of the path and read every document before any mark was written.
+function writeMark(filePath: string, projectPath: string, branch: string | null, current: StateDocument, others: readonly StateDocument[]): void {
+  const author = process.env.USER || process.env.USERNAME || 'unknown';
+  const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(current, ...others) }, current, ...others);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
+  writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
+}
+
+// The mark written under the lock of the path, as a write takes it; nothing
+// when the path holds the mark already, or nothing: a second forget changes
 // nothing.
-async function writeTombstone(filePath: string, projectPath: string, branch: string | null, replaced: string[] = []): Promise<boolean> {
-  let written = false;
-  await withStateMergeLock(filePath, () => {
+function writeTombstone(filePath: string, projectPath: string, branch: string | null): Promise<boolean> {
+  return withStateMergeLock(filePath, () => {
+    if (!fs.existsSync(filePath)) return false;
     const current = readIfAny(filePath);
-    const others = replaced.map(file => readIfAny(file));
-    const found = others[0] ?? current;
-    if (isTombstone(current) || (!fs.existsSync(filePath) && isTombstone(found))) return;
-    const author = process.env.USER || process.env.USERNAME || 'unknown';
-    const doc = buildTombstone({ projectPath, branch, author, machine: machineLabel(), at: laterThan(current, ...others) }, current, ...others);
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    writeStateFile(filePath, serializeStateDocument(doc), getEncKey());
-    writeHmac(filePath, readStateFile(filePath, getEncKey()), getIntegrityKey());
-    written = true;
+    if (isTombstone(current)) return false;
+    writeMark(filePath, projectPath, branch, current, []);
+    return true;
   });
-  return written;
+}
+
+type ResolvedRead = ReturnType<typeof resolveStateRead>;
+
+// The marks of a project forgotten: the document of the branch, the document
+// read in its place when it is one of this branch under another name (an
+// older layout), the document of the oldest layout keyed by the path, and
+// the addresses a fork had as a project of its own (so a clone of the fork
+// that has not named the upstream forgets with it), written under the locks
+// of all of them taken together, so a write that runs meanwhile finds either
+// none or all of them marked. Each mark retires the entries of the document
+// of the branch and of the documents replaced, so a write that starts from
+// any of them keeps those entries out of a copy that arrives late. The
+// document of the default branch, read by a branch without a document of its
+// own, has its entries retired in the mark of that branch and keeps its own
+// memory. Returns whether any memory was forgotten.
+async function forgetProjectDocuments(projPath: string, branch: string | null, detachedCommit: Parameters<typeof resolveStateRead>[3], resolved: ResolvedRead, filePath: string, attempt = 1): Promise<boolean> {
+  const flat = detachedCommit ? null : flatStateFile(getStateDir(), projPath);
+  const read = resolved.source === 'branch' ? resolved.filePath : null;
+  const inherited = resolved.source === 'default-branch' ? [resolved.filePath] : [];
+  // The documents of this branch are told apart under the locks, by the
+  // header they hold then; one that appears while the locks are waited for
+  // is taken too, by looking again.
+  const candidates = () => existingOthers([flat, read, ...forkOwnStateFiles(getStateDir(), projPath, branch, detachedCommit)], filePath);
+  const others = candidates();
+  // The document of the default branch is locked too while its entries are read for the mark.
+  const marked = await withStateMergeLocks([filePath, ...others, ...inherited], () => {
+    if (attempt < OWN_FILES_ATTEMPTS && candidates().some(file => !others.includes(file))) return null;
+    // Only what is locked is marked: a file that appeared on the last look
+    // is left for the next forget. The document of the oldest layout is read
+    // by every branch without a document of its own and is forgotten
+    // whatever branch its header names; a document named by the sanitized
+    // name of a branch may be of another branch with the same name once
+    // sanitized, and is left alone then.
+    const targets = others.filter(file => file === flat || isDocumentOfBranch(file, branch));
+    // Every document is read before any mark is written, so each mark
+    // carries the entries of all of them, a mark already there written again
+    // with the new retired marks. Nothing is written when none of them holds
+    // a memory (each is a mark, or nothing): a second forget, from this
+    // session, another or another branch, changes nothing.
+    const documents = new Map<string, StateDocument | null>([filePath, ...targets, ...inherited].map(file => [file, fs.existsSync(file) ? readIfAny(file) : null]));
+    if (![...documents.values()].some(doc => doc !== null && !isTombstone(doc))) return false;
+    const docOf = (file: string) => documents.get(file) ?? parseStateDocument('');
+    const othersOf = (file: string) => [...documents.keys()].filter(other => other !== file).map(docOf);
+    writeMark(filePath, projPath, branch, docOf(filePath), othersOf(filePath));
+    for (const file of targets) markOrTell(file, () => writeMark(file, projPath, branch, docOf(file), othersOf(file)));
+    return true;
+  });
+  return marked ?? forgetProjectDocuments(projPath, branch, detachedCommit, resolved, filePath, attempt + 1);
+}
+
+// Whether the document at the path is one of the branch by its header; one
+// that cannot be read is left as it is and named in the log.
+function isDocumentOfBranch(file: string, branch: string | null): boolean {
+  const text = readTextIfAny(file);
+  if (text === null) {
+    log('WARN', 'forget_state: a document could not be read and is left as it is', { file });
+    return false;
+  }
+  return isOfBranch(parseStateDocument(text), branch);
+}
+
+// The mark of an address of the fork, or of an older layout, written where
+// it can be; an address that cannot be written keeps its document and is
+// named in the log, and the others are marked all the same.
+function markOrTell(file: string, mark: () => void): void {
+  try {
+    mark();
+  } catch (error) {
+    log('WARN', 'forget_state: an address of the fork could not be marked and keeps its document', { file, error: String(error) });
+  }
 }
 
 // The mirrors in the context files of the tools, emptied under the lock of
@@ -405,15 +617,7 @@ export async function handleUpdateState(db: Database, toolArgs: unknown) {
 
   const filePath = resolveStateWrite(getStateDir(), projPath, branch, detachedCommit);
 
-  await withStateMergeLock(filePath, () => {
-    const resolved = resolveStateRead(getStateDir(), projPath, branch, detachedCommit);
-    const existing = readExistingStateOrRecover(resolved.filePath, args.force, 'project');
-
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    writeStateDoc(filePath, projPath, args, existing, branch);
-    const writtenContent = readStateFile(filePath, getEncKey());
-    writeHmac(filePath, writtenContent, getIntegrityKey());
-  });
+  await writeProjectDocument(args, projPath, branch, detachedCommit, filePath);
   // Told as soon as the document is written: a propagation that fails on a
   // context file of a tool must not keep the sessions and the team from it.
   await notifyMemoryChanged(db, BUS_SESSION_ID, { kind: 'state', projectPath: projPath, branch, scope: 'project' });

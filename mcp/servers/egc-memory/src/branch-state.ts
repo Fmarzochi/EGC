@@ -2,6 +2,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
+import { remoteUrlsFromConfig } from './git-config';
+import type { RemoteUrls } from './git-config';
+export { originUrlFromConfig, remoteUrlsFromConfig } from './git-config';
+export type { RemoteUrls } from './git-config';
 
 export const DEFAULT_BRANCH_FILE = 'main.md';
 const BRANCH_FILE_PREFIX_LENGTH = 120;
@@ -275,175 +279,32 @@ function resolveCommonDir(gitDir: string): string | null {
   return trustedGitPath(common, { followed: true }) && !fs.lstatSync(common).isSymbolicLink() ? common : null;
 }
 
-const CONFIG_ESCAPES: Record<string, string> = { n: '\n', t: '\t', b: '\b' };
-
-// The value of a config assignment as git reads it: quotes may open and
-// close anywhere and are dropped, a backslash escapes the next character
-// (\n, \t and \b as git does, anything else literally), and # or ; outside
-// quotes starts a comment. A scan rather than a pattern, so a hostile line
-// cannot make the parser backtrack.
-function configValue(raw: string): string {
-  let out = '';
-  let quoted = false;
-  for (let index = 0; index < raw.length; index += 1) {
-    const char = raw[index];
-    if (char === '\\') {
-      index += 1;
-      if (index < raw.length) out += CONFIG_ESCAPES[raw[index]] ?? raw[index];
-      continue;
-    }
-    if (char === '"') {
-      quoted = !quoted;
-      continue;
-    }
-    if (!quoted && (char === '#' || char === ';')) break;
-    out += char;
-  }
-  return out.trim();
-}
-
-// The index of the bracket that closes a section header, outside quotes
-// and escapes; -1 when the line has none.
-function closingBracket(line: string): number {
-  let quoted = false;
-  for (let index = 1; index < line.length; index += 1) {
-    const char = line[index];
-    if (char === '\\') {
-      index += 1;
-    } else if (char === '"') {
-      quoted = !quoted;
-    } else if (char === ']' && !quoted) {
-      return index;
-    }
-  }
-  return -1;
-}
-
-// A subsection name between quotes: a backslash escapes the next character
-// and is dropped, as git reads it.
-function unescapeSubsection(text: string): string {
-  let out = '';
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === '\\' && index + 1 < text.length) index += 1;
-    out += text[index];
-  }
-  return out;
-}
-
-interface ConfigSection {
-  name: string;
-  subsection: string | null;
-  rest: string;
-}
-
-// The section a config header line opens: [name], [name "subsection"] or
-// the deprecated [name.subsection], whose subsection compares
-// case-insensitively; the name is lower-cased as git compares it. `rest` is
-// what follows the closing bracket on the same line, which git reads as an
-// assignment or a comment. Null for any other line.
-function configSection(line: string): ConfigSection | null {
-  if (!line.startsWith('[')) return null;
-  const close = closingBracket(line);
-  if (close < 0) return null;
-  const inner = line.slice(1, close);
-  const rest = line.slice(close + 1).trim();
-  const quote = inner.indexOf('"');
-  if (quote >= 0) {
-    const lastQuote = inner.lastIndexOf('"');
-    if (lastQuote === quote) return null;
-    return { name: inner.slice(0, quote).trim().toLowerCase(), subsection: unescapeSubsection(inner.slice(quote + 1, lastQuote)), rest };
-  }
-  const dot = inner.indexOf('.');
-  if (dot >= 0) return { name: inner.slice(0, dot).trim().toLowerCase(), subsection: inner.slice(dot + 1).trim().toLowerCase(), rest };
-  return { name: inner.trim().toLowerCase(), subsection: null, rest };
-}
-
-// The value a config line gives to `key`, or null when the line sets
-// another key or is not an assignment.
-function configEntry(line: string, key: string): string | null {
-  if (line.slice(0, key.length).toLowerCase() !== key) return null;
-  const rest = line.slice(key.length).trimStart();
-  return rest.startsWith('=') ? configValue(rest.slice(1)) : null;
-}
-
-// Whether a comment starts on the line, outside quotes and escapes: git
-// reads a comment to the end of its line, a trailing backslash included.
-function hasComment(line: string): boolean {
-  let quoted = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (char === '\\') {
-      index += 1;
-    } else if (char === '"') {
-      quoted = !quoted;
-    } else if (!quoted && (char === '#' || char === ';')) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// The lines of a config as git reads them: a line that ends with an odd
-// number of backslashes continues on the next one, unless a comment started
-// on it.
-function configLines(config: string): string[] {
-  const lines: string[] = [];
-  let pending = '';
-  for (const line of config.split(/\r?\n/)) {
-    let backslashes = 0;
-    while (backslashes < line.length && line[line.length - 1 - backslashes] === '\\') backslashes += 1;
-    if (backslashes % 2 === 1 && !hasComment(pending + line)) {
-      pending += line.slice(0, -1);
-      continue;
-    }
-    lines.push(pending + line);
-    pending = '';
-  }
-  if (pending) lines.push(pending);
-  return lines;
-}
-
-function isConfigComment(line: string): boolean {
-  return !line || line.startsWith('#') || line.startsWith(';');
-}
-
-// The first url of [remote "origin"] in the text of a git config, read as
-// git reads it; include directives are not followed, so an origin declared
-// only in an included file is not seen, and the project then keeps its
-// path slug.
-export function originUrlFromConfig(config: string): string | null {
-  let inOrigin = false;
-  for (const rawLine of configLines(config)) {
-    let line = rawLine.trim();
-    if (isConfigComment(line)) continue;
-    // Git reads any number of headers on one line, then an assignment.
-    for (let section = configSection(line); section; section = configSection(line)) {
-      inOrigin = section.name === 'remote' && section.subsection === 'origin';
-      line = section.rest;
-    }
-    if (isConfigComment(line) || !inOrigin) continue;
-    const url = configEntry(line, 'url');
-    if (url) return url;
-  }
-  return null;
-}
-
-// The url of the origin remote as the config of the repository states it,
-// or null outside a repository, without an origin or when the config cannot
-// be read. Read from the config file, like HEAD: no git on PATH is needed.
+// The url that names the project as the config of the repository states it
+// (see originUrlFromConfig), or null outside a repository, without a remote
+// or when the config cannot be read.
 export function detectOriginRemote(projectPath: string): string | null {
+  const urls = detectRemoteUrls(projectPath);
+  return urls.upstream ?? urls.origin;
+}
+
+// The urls of origin and of upstream as the config of the repository states
+// them, null each when absent, both null outside a repository or when the
+// config cannot be read. Read from the config file, like HEAD: no git on
+// PATH is needed.
+export function detectRemoteUrls(projectPath: string): RemoteUrls {
+  const none: RemoteUrls = { origin: null, upstream: null };
   try {
     const gitDir = resolveGitDir(projectPath);
-    if (!gitDir) return null;
+    if (!gitDir) return none;
     const commonDir = resolveCommonDir(gitDir);
-    if (!commonDir) return null;
+    if (!commonDir) return none;
     const config = readGitFile(commonDir, 'config');
-    return config === null ? null : originUrlFromConfig(config);
+    return config === null ? none : remoteUrlsFromConfig(config);
   } catch {
     // A repository that cannot be inspected (gone mid-read, a sealed
     // directory, a link loop) has no remote identity: the project keeps
     // the slug of its path, as it would without a repository.
-    return null;
+    return none;
   }
 }
 
@@ -498,7 +359,11 @@ export interface ProjectIdentity {
   key: string;
   kind: ProjectIdentityKind;
   remote: string | null;
+  // The address of a fork of its own, when the project is named by the
+  // repository it was forked from: the documents written under it are read.
+  fork?: { key: string; remote: string };
 }
+
 
 // The port a scheme uses when the URL names none; a port equal to it is not
 // part of the identity, as the WHATWG URL parser already does for http.
@@ -638,9 +503,11 @@ function remoteKey(identity: string): string {
   return `${readable}--${createHash('sha256').update(identity, 'utf8').digest('hex')}`;
 }
 
-// What names a project on every machine: its origin remote when the
-// checkout has one, so the same repository under different paths on two
-// machines is one project; the slug of the path otherwise, as before.
+// What names a project on every machine: the remote that names it when the
+// checkout has one (the upstream of a fork, else its origin), so the same
+// repository under different paths on two machines, and a fork with the
+// repository it was forked from, is one project; the slug of the path
+// otherwise, as before.
 // The root of the checkout, where git resolves a relative remote: the
 // directory that holds .git, in its canonical form, so a call from a
 // subdirectory of the checkout, or through a link to it, yields the same
@@ -656,9 +523,19 @@ function repositoryRoot(projectPath: string): string {
 }
 
 export function projectIdentity(projectPath: string): ProjectIdentity {
-  const remote = normalizeRemoteUrl(detectOriginRemote(projectPath) || '', repositoryRoot(projectPath));
-  if (remote) return { key: remoteKey(remote), kind: 'remote', remote };
-  return { key: projectSlug(projectPath), kind: 'path', remote: null };
+  const root = repositoryRoot(projectPath);
+  const urls = detectRemoteUrls(projectPath);
+  const upstream = normalizeRemoteUrl(urls.upstream || '', root);
+  const origin = normalizeRemoteUrl(urls.origin || '', root);
+  // An upstream whose url is no address names nothing: the origin then names
+  // the project, as it does without an upstream.
+  const remote = upstream || origin;
+  if (!remote) return { key: projectSlug(projectPath), kind: 'path', remote: null };
+  const identity: ProjectIdentity = { key: remoteKey(remote), kind: 'remote', remote };
+  // A fork keeps the address of its own: the documents written under it by
+  // the versions before, when the fork was a project of its own, are read.
+  if (upstream && origin && origin !== upstream) identity.fork = { key: remoteKey(origin), remote: origin };
+  return identity;
 }
 
 export function projectKey(projectPath: string): string {
@@ -666,14 +543,15 @@ export function projectKey(projectPath: string): string {
 }
 
 // The directories the documents of a project are read from, in order: its
-// key and, for a project keyed by its remote, the slug of its path too,
-// where the versions before the identity wrote them. A machine upgraded
-// from one of them keeps reading them with no manual step; the keyed name
-// is tried first at every step, so a document written by this version
-// shadows the older one.
+// key, for a fork the key of its own address, and for a project keyed by its
+// remote the slug of its path too, where the versions before the identity
+// wrote them. A machine upgraded from one of them keeps reading them with no
+// manual step; the keyed name is tried first at every step, so a document
+// written by this version shadows the older one.
 export function projectReadNames(projectPath: string): string[] {
   const identity = projectIdentity(projectPath);
-  return identity.kind === 'remote' ? [identity.key, projectSlug(projectPath)] : [identity.key];
+  if (identity.kind !== 'remote') return [identity.key];
+  return identity.fork ? [identity.key, identity.fork.key, projectSlug(projectPath)] : [identity.key, projectSlug(projectPath)];
 }
 
 function firstExisting(candidates: readonly string[]): string | null {
@@ -686,6 +564,29 @@ export function flatStateFile(stateDir: string, projectPath: string): string {
 
 export function branchStateFile(stateDir: string, projectPath: string, branch: string): string {
   return path.join(stateDir, projectKey(projectPath), `${branchStateKey(branch)}.md`);
+}
+
+// The files a fork may have written for the branch (or the detached commit)
+// as a project of its own, before the repository it was forked from named
+// it: under the key it had then and under the slug of its path, by the hashed
+// name of the branch and by the sanitized one, in the order resolveStateRead
+// reads them; none for a project that is not a fork. A write of the fork
+// folds them into the document of the original and writes the result to them
+// too, so a clone of the fork that has not named the upstream reads the same.
+export function forkOwnStateFiles(stateDir: string, projectPath: string, branch: string | null, detachedCommit: string | null = null): string[] {
+  const identity = projectIdentity(projectPath);
+  if (!identity.fork) return [];
+  const names = [identity.fork.key, projectSlug(projectPath)];
+  let files: string[] = [];
+  if (branch) {
+    files = names.flatMap(name => [
+      path.join(stateDir, name, `${branchStateKey(branch)}.md`),
+      path.join(stateDir, name, `${sanitizeBranchName(branch)}.md`),
+    ]);
+  } else if (detachedCommit) {
+    files = names.map(name => path.join(stateDir, name, `detached--${detachedCommit}.md`));
+  }
+  return [...new Set(files)];
 }
 
 // A detached HEAD gets its own file keyed by the exact commit, never the

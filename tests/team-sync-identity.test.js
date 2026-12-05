@@ -159,6 +159,34 @@ async function runTests() {
       assert.ok(opened.includes('after the identity'), 'once a keyed document exists, the legacy one is not staged over it');
     });
 
+    run('a fork named by the repository it was forked from keeps its own address current too, so a checkout of the original and a clone of the fork that has not named the upstream read one memory', () => {
+      const forkA = makeCheckout(dir, path.join('linux', 'forks', 'repo'), 'https://example.com/Someone/Forked.git');
+      fs.appendFileSync(path.join(forkA, '.git', 'config'), '[remote "upstream"]\n\turl = https://example.com/Owner/Forked.git\n');
+      const originalB = makeCheckout(dir, path.join('mac', 'work', 'forked'), 'git@example.com:Owner/Forked.git');
+      const forkB = makeCheckout(dir, path.join('mac', 'work', 'my-fork'), 'git@example.com:Someone/Forked.git');
+      const identity = branchState.projectIdentity(forkA);
+      assert.strictEqual(identity.key, branchState.projectKey(originalB), 'the fork and the original share one key');
+      assert.strictEqual(identity.fork.key, branchState.projectKey(forkB), 'and the address of the fork is the key a clone without the upstream uses');
+      const ownName = path.join(identity.fork.key, `${branchState.branchStateKey('main')}.md`);
+      const keyedName = path.join(identity.key, `${branchState.branchStateKey('main')}.md`);
+      writeSealed(encryption, path.join(stateA, ownName), doc(forkA, '2026-12-05T09:00:00.000Z', 'written in the fork on its own'), keyA);
+      assert.strictEqual(branchState.resolveStateRead(stateA, forkA, 'main').filePath, path.join(stateA, ownName), 'read where it is until the fork is written again');
+      assert.strictEqual(path.relative(stateA, branchState.resolveStateWrite(stateA, forkA, 'main')), keyedName, 'the next write goes under the key of the original');
+
+      // What update_state writes in the fork once the upstream is named: the
+      // merged document under the key of the original, and the same document
+      // under the address the fork had on its own.
+      const merged = doc(forkA, '2026-12-05T12:00:00.000Z', 'written in the fork, read by both');
+      writeSealed(encryption, path.join(stateA, keyedName), merged, keyA);
+      writeSealed(encryption, path.join(stateA, ownName), merged, keyA);
+      teamSync.stageTeamState(stateA, syncDir, teamKey, keyA);
+      assert.ok(fs.existsSync(path.join(syncDir, keyedName)) && fs.existsSync(path.join(syncDir, ownName)), 'both documents travel, each under its own name');
+      const toB = teamSync.mergeTeamStateFrom(syncDir, stateB, teamKey, keyB);
+      assert.ok(toB.merged >= 2, JSON.stringify(toB));
+      assert.ok(encryption.readStateFile(branchState.resolveStateRead(stateB, originalB, 'main').filePath, keyB).includes('written in the fork, read by both'), 'the checkout of the original on the other machine reads it');
+      assert.ok(encryption.readStateFile(branchState.resolveStateRead(stateB, forkB, 'main').filePath, keyB).includes('written in the fork, read by both'), 'and so does the clone of the fork that has not named the upstream');
+    });
+
     run('a keyed document that arrives from the other machine first merges with the legacy one instead of shadowing it unread', () => {
       const remote = 'https://example.com/Second/Repo.git';
       const secondA = makeCheckout(dir, path.join('linux', 'second', 'app'), remote);

@@ -92,6 +92,17 @@ export function projectKeyOf(projectPath: string | null | undefined): string | n
   }
 }
 
+// The key a fork had as a project of its own, when the repository it was
+// forked from names it now; null otherwise.
+export function forkKeyOf(projectPath: string | null | undefined): string | null {
+  if (!projectPath) return null;
+  try {
+    return projectIdentity(projectPath).fork?.key ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // One id for the same working memory key of the same repository on every
 // machine, so the entry merges instead of doubling.
 export function workingMemoryRecordId(projectKey: string | null, projectPath: string, key: string): string {

@@ -131,7 +131,7 @@ function runIdentityTests(api) {
     for (const config of configs) {
       assert.strictEqual(originUrlFromConfig(config), mirror.originUrlFromConfig(config), `the two parsers agree on ${JSON.stringify(config)}`);
     }
-    assert.strictEqual(originUrlFromConfig(configs[4]), null);
+    assert.strictEqual(originUrlFromConfig(configs[4]), 'https://github.com/other/fork.git', 'the upstream names the project');
     assert.strictEqual(normalizeRemoteUrl('https://user:token@GitHub.com/Owner/Repo/'), 'github.com/Owner/Repo');
     assert.strictEqual(normalizeRemoteUrl(REMOTE_SSH), 'github.com/Owner/Repo');
     assert.strictEqual(normalizeRemoteUrl('https://'), null);
@@ -150,10 +150,29 @@ function runIdentityTests(api) {
     assert.strictEqual(originUrlFromConfig('[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/Owner/Repo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'), 'https://github.com/Owner/Repo.git');
     assert.strictEqual(originUrlFromConfig('[Remote "origin"]\n\turl = "git@github.com:Owner/Repo.git" ; a comment\n'), 'git@github.com:Owner/Repo.git', 'the section name is case-insensitive, a quoted value is taken whole, a comment after it is not');
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\turl = https://github.com/Owner/Repo.git # a comment\n'), 'https://github.com/Owner/Repo.git');
-    assert.strictEqual(originUrlFromConfig('[remote "upstream"]\n\turl = https://github.com/Other/Repo.git\n'), null, 'another remote is not origin');
+    assert.strictEqual(originUrlFromConfig('[remote "upstream"]\n\turl = https://github.com/Other/Repo.git\n'), 'https://github.com/Other/Repo.git', 'an upstream names the project: a fork and the repository it was forked from share one memory');
+    assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\turl = https://github.com/Someone/Repo.git\n[remote "upstream"]\n\turl = https://github.com/Other/Repo.git\n'), 'https://github.com/Other/Repo.git', 'the upstream leads over the origin');
+    assert.strictEqual(originUrlFromConfig('[remote "mirror"]\n\turl = https://github.com/Other/Repo.git\n'), null, 'another remote is neither');
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\tpushurl = https://github.com/Owner/Repo.git\n'), null, 'a push url alone names no identity');
     assert.strictEqual(originUrlFromConfig('[remote "origin"]\n\turlx = https://github.com/Owner/Repo.git\n'), null, 'a key that only starts with url is another key');
     assert.strictEqual(originUrlFromConfig(''), null);
+  });
+
+  run('a fork is keyed by the repository it was forked from, in the server and in the hooks alike', () => {
+    const mirror = require('../../scripts/lib/branch-state');
+    const built = require(path.join(__dirname, '..', '..', 'mcp', 'servers', 'egc-memory', 'build', 'branch-state.js'));
+    const original = makeRemoteRepo('main', REMOTE_HTTPS);
+    const fork = makeRemoteRepo('main', 'https://github.com/Someone/Repo.git');
+    fs.appendFileSync(path.join(fork, '.git', 'config'), '[remote "upstream"]\n\turl = git@github.com:Owner/Repo.git\n\tfetch = +refs/heads/*:refs/remotes/upstream/*\n');
+    assert.strictEqual(projectKey(fork), projectKey(original), 'the fork and the original share one key');
+    assert.strictEqual(projectIdentity(fork).fork.remote, 'github.com/Someone/Repo', 'the address of the fork is kept');
+    assert.strictEqual(projectKey(fork), mirror.projectKey(fork), 'the hooks agree on the key');
+    assert.deepStrictEqual(built.projectReadNames(fork), [projectKey(original), projectIdentity(fork).fork.key, projectSlug(fork)], 'the names read, in order: the key of the original, the key the fork had on its own, the slug of the path');
+    assert.deepStrictEqual(built.projectReadNames(fork), mirror.projectReadNames(fork), 'and the hooks read the same names');
+    for (const config of ['[remote "origin" junk]\n\turl = https://github.com/Owner/Repo.git\n', '[remote "origin" "extra"]\n\turl = https://github.com/Owner/Repo.git\n', '[remote x "origin"]\n\turl = https://github.com/Owner/Repo.git\n', '[remote"origin"]\n\turl = https://github.com/Owner/Repo.git\n', '[remote\v"origin"]\n\turl = https://github.com/Owner/Repo.git\n', '[remote\t"origin"]\n\turl = https://github.com/Owner/Repo.git\n', '[remote "origin"]\n[remote "origin" junk]\n\turl = https://github.com/Owner/Repo.git\n', '[remote "origin"]\n\turl = https://github.com/Owner/Repo.git\n[remote "upstream" junk]\n\turl = https://github.com/other/fork.git\n', '[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n', '[remote "origin"]\n\turl = https://github.com/Someone/Repo.git\n[remote "upstream"]\n\turl = git@github.com:Owner/Repo.git\n', '[remote "origin"] [core]\n\turl = https://github.com/Owner/Repo.git\n']) {
+      assert.deepStrictEqual(built.remoteUrlsFromConfig(config), mirror.remoteUrlsFromConfig(config), `the two parsers agree on the remotes of ${JSON.stringify(config)}`);
+    }
+    assert.deepStrictEqual(built.remoteUrlsFromConfig('[remote "origin"] [remote "upstream"]\n\turl = https://github.com/other/fork.git\n'), { origin: null, upstream: 'https://github.com/other/fork.git' }, 'the url belongs to the last header of the line');
   });
 
   run('two checkouts of one repository share the state, documents keyed by the path are still read, and a worktree is the same project (#2063)', () => {
