@@ -37,7 +37,8 @@ jobs:
     # Node 20 with bun, the suite moving the whole time), so macOS gets the
     # Windows budget: the timeout is a hang detector, not a stopwatch, and it
     # has to sit well above the slowest honest lane. Linux finishes well
-    # inside 25, on the x64 and on the ARM runner alike.
+    # inside 25: the first ARM lane took 8 minutes (#2230, 2026-12-11), the
+    # x64 lanes 9 that day.
     timeout-minutes: ${{ startsWith(matrix.os, 'ubuntu') && 25 || 55 }}
 
     strategy:
@@ -47,10 +48,12 @@ jobs:
         node: ['20.x', '22.x']
         pm: [npm, yarn, bun]
         # One Linux ARM lane, Node 22 with npm: the memory server, the central
-        # of the mesh and every suite on an arm64 machine, the shape of a
-        # Raspberry Pi or a NAS that stays on as the central (line E4 of the
-        # Team Brain acceptance matrix). sqlite3 ships a prebuilt binary for
-        # linux-arm64, so the lane compiles nothing from source.
+        # of the mesh and the whole JavaScript suite (tests/run-all.js) on an
+        # arm64 machine, the shape of a Raspberry Pi or a NAS that stays on as
+        # the central (line E4 of the Team Brain acceptance matrix); the Python
+        # tests of the LLM providers keep their own x64 job below. sqlite3
+        # ships a prebuilt binary for linux-arm64, so the lane compiles nothing
+        # from source.
         include:
           - os: ubuntu-24.04-arm
             node: '22.x'
