@@ -87,7 +87,27 @@ function connectMachine(port, machine, authKey) {
   }), `a ${type} frame`);
   const sendBox = (to, box, id) => socket.send(JSON.stringify({ t: 'send', v: protocol.MESH_PROTOCOL_VERSION, to, id, box }));
   const has = type => frames.some(frame => frame?.t === type);
-  return { socket, next, has, closed, sendBox, close: () => socket.close() };
+  const drop = type => {
+    for (let index = frames.length - 1; index >= 0; index -= 1) {
+      if (frames[index]?.t === type) frames.splice(index, 1);
+    }
+  };
+  return { socket, next, has, drop, closed, sendBox, close: () => socket.close() };
+}
+
+// Closes the connection of machine `id` and waits until the central told
+// `observer` that the machine left. A client sees its own close before the
+// central has handled it, so a box sent right after would still find the
+// machine online, on a socket on its way out, and be kept for it instead of
+// answered; the presence frame says the central caught up.
+async function leaveSeen(observer, connection, id) {
+  observer.drop('presence');
+  connection.close();
+  await connection.closed;
+  let frame;
+  do {
+    frame = await observer.next('presence');
+  } while (frame.machine !== id || frame.online);
 }
 
 // A sealed box from one machine to another, with a fresh id.
@@ -257,19 +277,17 @@ async function runTests() {
     await test('for a machine that is off the central keeps 200 boxes per sender and 1000 in all, the oldest giving way, and forgets a box, and a machine, after a day', async () => {
       assert.strictEqual(PENDING_PER_SENDER, 200);
       assert.strictEqual(PENDING_PER_TARGET, 1000);
+      const a = connectMachine(timed.port, A, authKey);
+      await a.next('welcome');
       const C = protocol.newHexId();
       const seen = connectMachine(timed.port, C, authKey);
       await seen.next('welcome');
-      seen.close();
-      await seen.closed;
+      await leaveSeen(a, seen, C);
 
-      const a = connectMachine(timed.port, A, authKey);
-      await a.next('welcome');
       const fromA = await sendRun(sealKey, a, A, C, PENDING_PER_SENDER + 1);
       let c = await drain(timed.port, C, authKey, PENDING_PER_SENDER);
       assert.deepStrictEqual(c.ids, fromA.slice(1), 'the 200 newest boxes of one sender, in order: its oldest gave way');
-      c.connection.close();
-      await c.connection.closed;
+      await leaveSeen(a, c.connection, C);
 
       const senders = [];
       const expected = [];
@@ -285,8 +303,7 @@ async function runTests() {
       assert.deepStrictEqual(c.ids, expected, 'the 1000 newest boxes for one machine, in order: the 200 of the first sender gave way');
       for (const sender of senders) sender.close();
       await Promise.all(senders.map(sender => sender.closed));
-      c.connection.close();
-      await c.connection.closed;
+      await leaveSeen(a, c.connection, C);
 
       await sendRun(sealKey, a, A, C, 1);
       clock += protocol.MESSAGE_TTL_MS + 1;
@@ -294,8 +311,7 @@ async function runTests() {
       const today = boxFor(sealKey, A, C, 'today');
       a.sendBox(C, today.box, today.id);
       assert.strictEqual((await c.connection.next('deliver')).id, today.id, 'a box kept past its day is forgotten; a new one still arrives');
-      c.connection.close();
-      await c.connection.closed;
+      await leaveSeen(a, c.connection, C);
 
       clock += protocol.MESSAGE_TTL_MS + 1;
       const gone = boxFor(sealKey, A, C, 'to a machine silent for a day');
