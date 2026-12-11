@@ -1124,14 +1124,21 @@ function runTests() {
         // stranger, judged in full, and fails closed on the delete.
         const { withGitBudget, gitIn } = require('../../scripts/hooks/pre-bash-guardian-validate');
         assert.strictEqual(withGitBudget(() => gitIn(repo, ['rev-parse', '--is-inside-work-tree']), 0), null, 'a spent budget makes no git call');
+        const measured = Date.now();
         assert.strictEqual(gitIn(repo, ['rev-parse', '--is-inside-work-tree']), 'true', 'outside a judgement a call gets the whole budget');
+        const oneCall = Date.now() - measured;
         assert.strictEqual(withGitBudget(() => run({ tool_name: 'Bash', tool_input: { command: 'bash jar.sh' }, cwd: repo }).exitCode, 0), 2, 'with the budget spent the committed script is judged in full');
         // Only the time git takes is deducted: a wait elsewhere in the
-        // judgement (the validator, a read) leaves the budget as it was.
+        // judgement (the validator, a read) leaves the budget as it was. The
+        // budget is sized from the one real git call measured above, so a
+        // loaded host where a spawn alone takes hundreds of milliseconds
+        // (main f673e1ae, macOS, 2026-12-11, with a budget of 100 ms) still
+        // proves the point, and the wait outlasts the whole budget.
+        const budget = Math.min(10_000, Math.max(1000, oneCall * 10));
         const waited = withGitBudget(() => {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, budget + 500);
           return gitIn(repo, ['rev-parse', '--is-inside-work-tree']);
-        }, 100);
+        }, budget);
         assert.strictEqual(waited, 'true', 'a wait outside git does not spend the budget');
         if (process.platform === 'win32') {
           console.log('    (the slow git itself is run on POSIX only: a shim named git needs a shell there)');
