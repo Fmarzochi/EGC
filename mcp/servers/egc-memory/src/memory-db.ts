@@ -216,8 +216,12 @@ async function runMigrations(db: Database, dbDir: string) {
 
   try {
     log('INFO', 'Running SQLite migrations');
+    // The transaction begins as a write: a deferred one reads first, and
+    // SQLite does not call the busy handler for a reader that asks to write,
+    // so a server starting while another connection held the store died at
+    // once with SQLITE_BUSY instead of waiting out the busy timeout.
     await db.exec(`
-      BEGIN;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);
       INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
       CREATE TABLE IF NOT EXISTS operational_state (id TEXT PRIMARY KEY, value TEXT);
