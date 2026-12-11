@@ -31,7 +31,7 @@ if (!fs.existsSync(path.join(BUILD, 'hub.js'))) {
 }
 
 const protocol = require(path.join(BUILD, 'protocol.js'));
-const { startHub, CLOSE_NOT_MEMBER, CLOSE_NO_HELLO, CLOSE_REPLACED } = require(path.join(BUILD, 'hub.js'));
+const { startHub, CLOSE_NOT_MEMBER, CLOSE_NO_HELLO, CLOSE_REPLACED, PENDING_PER_SENDER, PENDING_PER_TARGET } = require(path.join(BUILD, 'hub.js'));
 const WebSocket = require(require.resolve('ws', { paths: [SERVER_DIR] }));
 
 let passed = 0;
@@ -55,6 +55,8 @@ function within(promise, what, budgetMs = STEP_TIMEOUT_MS) {
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // A machine connected to the central: every frame it receives is queued, and
 // next(type) resolves with the first frame of that type not yet taken.
@@ -84,7 +86,44 @@ function connectMachine(port, machine, authKey) {
     take();
   }), `a ${type} frame`);
   const sendBox = (to, box, id) => socket.send(JSON.stringify({ t: 'send', v: protocol.MESH_PROTOCOL_VERSION, to, id, box }));
-  return { socket, next, closed, sendBox, close: () => socket.close() };
+  const has = type => frames.some(frame => frame?.t === type);
+  return { socket, next, has, closed, sendBox, close: () => socket.close() };
+}
+
+// A sealed box from one machine to another, with a fresh id.
+function boxFor(sealKey, from, to, body) {
+  const id = protocol.newHexId();
+  return { id, box: protocol.sealBox(sealKey, { from, to, id }, { type: 'event', body }) };
+}
+
+// Sends `count` boxes from a connected machine to `target` and returns their
+// ids in order; the central handles the frames of one connection in order,
+// so the error it answers about a stranger, sent last, says that every box
+// before it was handled (stored for a target that is off).
+async function sendRun(sealKey, machine, from, target, count) {
+  const ids = [];
+  for (let index = 0; index < count; index += 1) {
+    const item = boxFor(sealKey, from, target, index);
+    ids.push(item.id);
+    machine.sendBox(target, item.box, item.id);
+  }
+  const stranger = protocol.newHexId();
+  const probe = boxFor(sealKey, from, stranger, 'probe');
+  machine.sendBox(stranger, probe.box, probe.id);
+  assert.match((await machine.next('error')).reason, /was seen in the last day/);
+  return ids;
+}
+
+// Connects `machine` and takes the boxes waiting for it, `count` of them in
+// order, then checks that nothing more arrives.
+async function drain(port, machine, authKey, count) {
+  const connection = connectMachine(port, machine, authKey);
+  await connection.next('welcome');
+  const ids = [];
+  for (let index = 0; index < count; index += 1) ids.push((await connection.next('deliver')).id);
+  await sleep(300);
+  assert.ok(!connection.has('deliver'), `nothing beyond the ${count} boxes arrives`);
+  return { connection, ids };
 }
 
 async function runTests() {
@@ -208,6 +247,65 @@ async function runTests() {
     });
   } finally {
     await hub.close();
+  }
+
+  // The limits the guide promises between machines, read with a clock of
+  // the test's own: 200 boxes waiting per sender, 1000 per machine, a day.
+  let clock = 1_700_000_000_000;
+  const timed = await startHub({ authKey, port: 0, host: '127.0.0.1', helloTimeoutMs: 500, heartbeatMs: 60_000, now: () => clock });
+  try {
+    await test('for a machine that is off the central keeps 200 boxes per sender and 1000 in all, the oldest giving way, and forgets a box, and a machine, after a day', async () => {
+      assert.strictEqual(PENDING_PER_SENDER, 200);
+      assert.strictEqual(PENDING_PER_TARGET, 1000);
+      const C = protocol.newHexId();
+      const seen = connectMachine(timed.port, C, authKey);
+      await seen.next('welcome');
+      seen.close();
+      await seen.closed;
+
+      const a = connectMachine(timed.port, A, authKey);
+      await a.next('welcome');
+      const fromA = await sendRun(sealKey, a, A, C, PENDING_PER_SENDER + 1);
+      let c = await drain(timed.port, C, authKey, PENDING_PER_SENDER);
+      assert.deepStrictEqual(c.ids, fromA.slice(1), 'the 200 newest boxes of one sender, in order: its oldest gave way');
+      c.connection.close();
+      await c.connection.closed;
+
+      const senders = [];
+      const expected = [];
+      for (let index = 0; index < 6; index += 1) {
+        const id = protocol.newHexId();
+        const sender = connectMachine(timed.port, id, authKey);
+        await sender.next('welcome');
+        const sent = await sendRun(sealKey, sender, id, C, PENDING_PER_SENDER);
+        senders.push(sender);
+        if (index > 0) expected.push(...sent);
+      }
+      c = await drain(timed.port, C, authKey, PENDING_PER_TARGET);
+      assert.deepStrictEqual(c.ids, expected, 'the 1000 newest boxes for one machine, in order: the 200 of the first sender gave way');
+      for (const sender of senders) sender.close();
+      await Promise.all(senders.map(sender => sender.closed));
+      c.connection.close();
+      await c.connection.closed;
+
+      await sendRun(sealKey, a, A, C, 1);
+      clock += protocol.MESSAGE_TTL_MS + 1;
+      c = await drain(timed.port, C, authKey, 0);
+      const today = boxFor(sealKey, A, C, 'today');
+      a.sendBox(C, today.box, today.id);
+      assert.strictEqual((await c.connection.next('deliver')).id, today.id, 'a box kept past its day is forgotten; a new one still arrives');
+      c.connection.close();
+      await c.connection.closed;
+
+      clock += protocol.MESSAGE_TTL_MS + 1;
+      const gone = boxFor(sealKey, A, C, 'to a machine silent for a day');
+      a.sendBox(C, gone.box, gone.id);
+      assert.match((await a.next('error')).reason, /was seen in the last day/, 'a machine silent for a day is no longer waited for');
+      a.close();
+      await a.closed;
+    });
+  } finally {
+    await timed.close();
   }
 
   await test('egc mesh serve runs the central with the key of the team and stops on SIGTERM; without a team it says so', async () => {
