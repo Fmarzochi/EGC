@@ -12,7 +12,8 @@ import { getTeamConfig, teamSync } from './sync/TeamSync';
 // other machines that have the repository open. After a write of state a
 // sync with the team remote is scheduled too, so the tools without a hook
 // push and the sync no longer depends on the start and the end of a session
-// alone; the other kinds stay on the machine until they travel as well.
+// alone; the other kinds are told at once and travel with the next sync,
+// which they do not schedule by themselves.
 // Several writes close together become one sync; a notice of state from
 // another machine pulls sooner.
 export const MEMORY_CHANGED_KIND = 'memory:changed';
