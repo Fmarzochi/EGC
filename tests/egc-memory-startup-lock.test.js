@@ -52,6 +52,10 @@ function exec(db, sql) {
   return new Promise((resolve, reject) => db.exec(sql, err => (err ? reject(err) : resolve())));
 }
 
+function get(db, sql) {
+  return new Promise((resolve, reject) => db.get(sql, (err, row) => (err ? reject(err) : resolve(row))));
+}
+
 function close(db) {
   return new Promise(resolve => db.close(() => resolve()));
 }
@@ -103,6 +107,7 @@ function startServer(home) {
     child.stderr.on('data', chunk => { err += chunk; });
     child.on('exit', code => done({ ok: false, why: `exited with ${code}: ${(err.match(/SQLITE_\w+[^"\n]*/) || [err.slice(-200)])[0]}` }));
   });
+  server.stderr = () => err;
   child.stdin.write(JSON.stringify({
     jsonrpc: '2.0', id: 1, method: 'initialize',
     params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'startup-lock-test', version: '0' } },
@@ -112,7 +117,8 @@ function startServer(home) {
 
 // Resolves once the lock has been held long enough, or the server has
 // finished. When the probe cannot see the store open in time, the fixed
-// hold takes over.
+// hold takes over. On a fresh store the first read is the point where the
+// lock is needed, so the hold itself is the proof and nothing is answered.
 async function waitUntilAtStore(server) {
   if (HAS_PROC_FDS) {
     const deadline = Date.now() + PROBE_BUDGET_MS;
@@ -128,19 +134,44 @@ async function waitUntilAtStore(server) {
   await sleep(FIXED_HOLD_MS);
 }
 
+// On a store already in WAL the reads go through and the server first asks
+// for the write lock at its migrations, so the hold is released only once the
+// server has logged their start, on every platform alike. Resolves with
+// whether that line was seen; a server that finished before it is reported
+// by the caller.
+const MIGRATION_LOG = /Running SQLite migrations/;
+async function waitUntilAtMigration(server) {
+  const deadline = Date.now() + PROBE_BUDGET_MS;
+  while (!server.settled && Date.now() < deadline) {
+    if (MIGRATION_LOG.test(server.stderr())) {
+      await sleep(HOLD_AFTER_OPEN_MS);
+      return true;
+    }
+    await sleep(POLL_MS);
+  }
+  return MIGRATION_LOG.test(server.stderr());
+}
+
 // Holds the store of `home` from a second connection with the statements of
-// `hold`, starts a server, releases the hold once the server is at the store,
-// and expects the server to have waited and then answered. Returns the count
-// of failures, 0 or 1.
-async function heldStartup(name, home, hold) {
+// `hold`, starts a server, releases the hold once `waitUntil` says the server
+// is at the point where it needs the lock, and expects the server to have
+// waited and then answered. `before` checks the store before the hold.
+// Returns the count of failures, 0 or 1.
+async function heldStartup({ name, home, hold, waitUntil, before = async () => undefined }) {
   const holder = new sqlite3.Database(path.join(home, '.egc', 'memory', 'state.db'));
+  // A connection of a server that just stopped may still be checkpointing.
+  holder.configure('busyTimeout', 5000);
+  let server = null;
   try {
+    await before(holder);
     await exec(holder, hold);
-    const server = startServer(home);
-    await waitUntilAtStore(server);
+    server = startServer(home);
+    // A wait that answers nothing vouches for the point by the hold alone.
+    const reached = (await waitUntil(server)) !== false;
     const waitingAtRelease = !server.settled;
     await exec(holder, 'COMMIT');
     const result = await server.answered;
+    assert.ok(reached, `the server did not reach the point where it needs the lock while the lock was held: ${result.why || 'answered'}`);
     assert.ok(waitingAtRelease, `the server had already finished before the lock was released: ${result.why || 'answered'}`);
     assert.ok(result.ok, result.why);
     console.log(`  PASS ${name}`);
@@ -150,7 +181,10 @@ async function heldStartup(name, home, hold) {
     console.log(`    ${error.message}`);
     return 1;
   } finally {
+    // The hold goes first, so a server still waiting on it can finish, and
+    // the case ends only once that process is gone.
     await close(holder);
+    if (server) await server.answered.catch(() => undefined);
   }
 }
 
@@ -163,21 +197,31 @@ async function main() {
   try {
     // A store with no tables yet, held exclusively under the rollback
     // journal: the first start waits at its first read of the schema.
-    failed += await heldStartup(
-      'the server waits for a store lock held at startup and then answers',
+    failed += await heldStartup({
+      name: 'the server waits for a store lock held at startup and then answers',
       home,
-      'CREATE TABLE IF NOT EXISTS held (x INTEGER); BEGIN EXCLUSIVE; INSERT INTO held VALUES (1);',
-    );
+      hold: 'CREATE TABLE IF NOT EXISTS held (x INTEGER); BEGIN EXCLUSIVE; INSERT INTO held VALUES (1);',
+      waitUntil: waitUntilAtStore,
+    });
     // The store the first case made, in WAL and with its tables, whose write
     // lock another connection holds: the reads go through and the migration
     // asks to write. A deferred transaction got SQLITE_BUSY at once there,
     // since SQLite does not call the busy handler for a reader that asks to
     // write (two servers of one machine starting together, main c6a0a440).
-    failed += await heldStartup(
-      'the server waits for the write lock of a store already in WAL, held by another connection, instead of failing at its migration',
-      home,
-      "BEGIN IMMEDIATE; INSERT OR REPLACE INTO operational_state (id, value) VALUES ('held-by-test', 'yes');",
-    );
+    if (failed === 0) {
+      failed += await heldStartup({
+        name: 'the server waits for the write lock of a store already in WAL, held by another connection, instead of failing at its migration',
+        home,
+        hold: "BEGIN IMMEDIATE; INSERT OR REPLACE INTO operational_state (id, value) VALUES ('held-by-test', 'yes');",
+        waitUntil: waitUntilAtMigration,
+        before: async holder => {
+          const mode = await get(holder, 'PRAGMA journal_mode');
+          assert.strictEqual(String(Object.values(mode)[0]).toLowerCase(), 'wal', 'the store the first case made is in WAL');
+        },
+      });
+    } else {
+      console.log('  SKIP the WAL case: it needs the store the first case makes');
+    }
   } finally {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
