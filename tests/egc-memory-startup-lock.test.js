@@ -128,34 +128,60 @@ async function waitUntilAtStore(server) {
   await sleep(FIXED_HOLD_MS);
 }
 
-async function main() {
-  console.log('\n=== Testing egc-memory startup against a held store lock ===\n');
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-startup-lock-'));
-  const dbDir = path.join(home, '.egc', 'memory');
-  fs.mkdirSync(dbDir, { recursive: true });
-  const holder = new sqlite3.Database(path.join(dbDir, 'state.db'));
-  let failed = 0;
+// Holds the store of `home` from a second connection with the statements of
+// `hold`, starts a server, releases the hold once the server is at the store,
+// and expects the server to have waited and then answered. Returns the count
+// of failures, 0 or 1.
+async function heldStartup(name, home, hold) {
+  const holder = new sqlite3.Database(path.join(home, '.egc', 'memory', 'state.db'));
   try {
-    await exec(holder, 'CREATE TABLE IF NOT EXISTS held (x INTEGER); BEGIN EXCLUSIVE; INSERT INTO held VALUES (1);');
+    await exec(holder, hold);
     const server = startServer(home);
     await waitUntilAtStore(server);
     const waitingAtRelease = !server.settled;
     await exec(holder, 'COMMIT');
     const result = await server.answered;
-    try {
-      assert.ok(waitingAtRelease, `the server had already finished before the lock was released: ${result.why || 'answered'}`);
-      assert.ok(result.ok, result.why);
-      console.log('  PASS the server waits for a store lock held at startup and then answers');
-    } catch (error) {
-      failed++;
-      console.log('  FAIL the server waits for a store lock held at startup and then answers');
-      console.log(`    ${error.message}`);
-    }
+    assert.ok(waitingAtRelease, `the server had already finished before the lock was released: ${result.why || 'answered'}`);
+    assert.ok(result.ok, result.why);
+    console.log(`  PASS ${name}`);
+    return 0;
+  } catch (error) {
+    console.log(`  FAIL ${name}`);
+    console.log(`    ${error.message}`);
+    return 1;
   } finally {
     await close(holder);
+  }
+}
+
+async function main() {
+  console.log('\n=== Testing egc-memory startup against a held store lock ===\n');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-startup-lock-'));
+  const dbDir = path.join(home, '.egc', 'memory');
+  fs.mkdirSync(dbDir, { recursive: true });
+  let failed = 0;
+  try {
+    // A store with no tables yet, held exclusively under the rollback
+    // journal: the first start waits at its first read of the schema.
+    failed += await heldStartup(
+      'the server waits for a store lock held at startup and then answers',
+      home,
+      'CREATE TABLE IF NOT EXISTS held (x INTEGER); BEGIN EXCLUSIVE; INSERT INTO held VALUES (1);',
+    );
+    // The store the first case made, in WAL and with its tables, whose write
+    // lock another connection holds: the reads go through and the migration
+    // asks to write. A deferred transaction got SQLITE_BUSY at once there,
+    // since SQLite does not call the busy handler for a reader that asks to
+    // write (two servers of one machine starting together, main c6a0a440).
+    failed += await heldStartup(
+      'the server waits for the write lock of a store already in WAL, held by another connection, instead of failing at its migration',
+      home,
+      "BEGIN IMMEDIATE; INSERT OR REPLACE INTO operational_state (id, value) VALUES ('held-by-test', 'yes');",
+    );
+  } finally {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  console.log(`\n${1 - failed} passed, ${failed} failed\n`);
+  console.log(`\n${2 - failed} passed, ${failed} failed\n`);
   process.exit(failed > 0 ? 1 : 0);
 }
 
