@@ -56,7 +56,15 @@ function within(promise, what, budgetMs = STEP_TIMEOUT_MS) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// A ping the central answers on the same stream: every frame written before
+// it, on either side, has been handled when the pong arrives, so the barrier
+// takes the place of a wait on the clock.
+function flushSocket(connection) {
+  return within(new Promise(resolve => {
+    connection.socket.once('pong', resolve);
+    connection.socket.ping();
+  }), 'a pong frame');
+}
 
 // A machine connected to the central: every frame it receives is queued, and
 // next(type) resolves with the first frame of that type not yet taken.
@@ -119,8 +127,10 @@ function boxFor(sealKey, from, to, body) {
 // Sends `count` boxes from a connected machine to `target` and returns their
 // ids in order; the central handles the frames of one connection in order,
 // so the error it answers about a stranger, sent last, says that every box
-// before it was handled (stored for a target that is off).
+// before it was handled (stored for a target that is off), and the barrier
+// after it says that no other error came for any of them.
 async function sendRun(sealKey, machine, from, target, count) {
+  assert.ok(!machine.has('error'), 'no error frame waits before the run');
   const ids = [];
   for (let index = 0; index < count; index += 1) {
     const item = boxFor(sealKey, from, target, index);
@@ -130,18 +140,22 @@ async function sendRun(sealKey, machine, from, target, count) {
   const stranger = protocol.newHexId();
   const probe = boxFor(sealKey, from, stranger, 'probe');
   machine.sendBox(stranger, probe.box, probe.id);
-  assert.match((await machine.next('error')).reason, /was seen in the last day/);
+  const [refused] = await Promise.all([machine.next('error'), flushSocket(machine)]);
+  assert.match(refused.reason, /was seen in the last day/);
+  assert.ok(!machine.has('error'), 'no box before the probe was refused');
   return ids;
 }
 
 // Connects `machine` and takes the boxes waiting for it, `count` of them in
-// order, then checks that nothing more arrives.
+// order, then checks that nothing more arrives: the central writes what waits
+// right after the welcome, so a pong taken after the welcome comes after all
+// of it.
 async function drain(port, machine, authKey, count) {
   const connection = connectMachine(port, machine, authKey);
   await connection.next('welcome');
   const ids = [];
   for (let index = 0; index < count; index += 1) ids.push((await connection.next('deliver')).id);
-  await sleep(300);
+  await flushSocket(connection);
   assert.ok(!connection.has('deliver'), `nothing beyond the ${count} boxes arrives`);
   return { connection, ids };
 }
@@ -272,11 +286,12 @@ async function runTests() {
   // The limits the guide promises between machines, read with a clock of
   // the test's own: 200 boxes waiting per sender, 1000 per machine, a day.
   let clock = 1_700_000_000_000;
-  const timed = await startHub({ authKey, port: 0, host: '127.0.0.1', helloTimeoutMs: 500, heartbeatMs: 60_000, now: () => clock });
+  const timed = await startHub({ authKey, port: 0, host: '127.0.0.1', helloTimeoutMs: STEP_TIMEOUT_MS, heartbeatMs: 60_000, now: () => clock });
   try {
     await test('for a machine that is off the central keeps 200 boxes per sender and 1000 in all, the oldest giving way, and forgets a box, and a machine, after a day', async () => {
       assert.strictEqual(PENDING_PER_SENDER, 200);
       assert.strictEqual(PENDING_PER_TARGET, 1000);
+      assert.strictEqual(protocol.MESSAGE_TTL_MS, 86_400_000);
       const a = connectMachine(timed.port, A, authKey);
       await a.next('welcome');
       const C = protocol.newHexId();
@@ -284,9 +299,16 @@ async function runTests() {
       await seen.next('welcome');
       await leaveSeen(a, seen, C);
 
+      // Per sender: an older box of another sender stays while the oldest
+      // of the sender over its cap gives way.
+      const otherId = protocol.newHexId();
+      const other = connectMachine(timed.port, otherId, authKey);
+      await other.next('welcome');
+      const fromOther = await sendRun(sealKey, other, otherId, C, 1);
       const fromA = await sendRun(sealKey, a, A, C, PENDING_PER_SENDER + 1);
-      let c = await drain(timed.port, C, authKey, PENDING_PER_SENDER);
-      assert.deepStrictEqual(c.ids, fromA.slice(1), 'the 200 newest boxes of one sender, in order: its oldest gave way');
+      await leaveSeen(a, other, otherId);
+      let c = await drain(timed.port, C, authKey, PENDING_PER_SENDER + 1);
+      assert.deepStrictEqual(c.ids, [...fromOther, ...fromA.slice(1)], 'the 200 newest boxes of one sender, in order, after the older box of another: the oldest of the sender over the cap gave way');
       await leaveSeen(a, c.connection, C);
 
       const senders = [];
@@ -305,15 +327,25 @@ async function runTests() {
       await Promise.all(senders.map(sender => sender.closed));
       await leaveSeen(a, c.connection, C);
 
-      await sendRun(sealKey, a, A, C, 1);
-      clock += protocol.MESSAGE_TTL_MS + 1;
-      c = await drain(timed.port, C, authKey, 0);
-      const today = boxFor(sealKey, A, C, 'today');
-      a.sendBox(C, today.box, today.id);
-      assert.strictEqual((await c.connection.next('deliver')).id, today.id, 'a box kept past its day is forgotten; a new one still arrives');
+      // A day: a box kept just under a day still arrives; one kept past its
+      // day is forgotten while a younger box waiting beside it arrives.
+      const underADay = await sendRun(sealKey, a, A, C, 1);
+      clock += protocol.MESSAGE_TTL_MS - 1;
+      c = await drain(timed.port, C, authKey, 1);
+      assert.deepStrictEqual(c.ids, underADay, 'a box kept just under a day still arrives');
       await leaveSeen(a, c.connection, C);
 
+      await sendRun(sealKey, a, A, C, 1);
+      clock += protocol.MESSAGE_TTL_MS - 1;
+      const younger = await sendRun(sealKey, a, A, C, 1);
+      clock += 2;
+      c = await drain(timed.port, C, authKey, 1);
+      assert.deepStrictEqual(c.ids, younger, 'a box kept past its day is forgotten; the younger one waiting beside it arrives');
+      await leaveSeen(a, c.connection, C);
+
+      // A machine silent for a day is no longer waited for.
       clock += protocol.MESSAGE_TTL_MS + 1;
+      assert.ok(!a.has('error'), 'no error frame waits before the last box');
       const gone = boxFor(sealKey, A, C, 'to a machine silent for a day');
       a.sendBox(C, gone.box, gone.id);
       assert.match((await a.next('error')).reason, /was seen in the last day/, 'a machine silent for a day is no longer waited for');
