@@ -194,9 +194,12 @@ async function main() {
   const dbDir = path.join(home, '.egc', 'memory');
   fs.mkdirSync(dbDir, { recursive: true });
   let failed = 0;
+  let ran = 0;
+  let skipped = 0;
   try {
     // A store with no tables yet, held exclusively under the rollback
     // journal: the first start waits at its first read of the schema.
+    ran += 1;
     failed += await heldStartup({
       name: 'the server waits for a store lock held at startup and then answers',
       home,
@@ -209,6 +212,7 @@ async function main() {
     // since SQLite does not call the busy handler for a reader that asks to
     // write (two servers of one machine starting together, main c6a0a440).
     if (failed === 0) {
+      ran += 1;
       failed += await heldStartup({
         name: 'the server waits for the write lock of a store already in WAL, held by another connection, instead of failing at its migration',
         home,
@@ -220,12 +224,14 @@ async function main() {
         },
       });
     } else {
+      skipped += 1;
       console.log('  SKIP the WAL case: it needs the store the first case makes');
     }
   } finally {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  console.log(`\n${2 - failed} passed, ${failed} failed\n`);
+  const skippedNote = skipped > 0 ? `, ${skipped} skipped` : '';
+  console.log(`\n${ran - failed} passed, ${failed} failed${skippedNote}\n`);
   process.exit(failed > 0 ? 1 : 0);
 }
 
