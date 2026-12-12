@@ -219,11 +219,26 @@ jobs:
           npm --prefix mcp/servers/egc-memory run build
           test -f mcp/servers/egc-memory/build/index.js
 
+      # The OpenCode suites (the plugin, the git-summary tool) skip when the
+      # compiled plugin is absent (.opencode/dist is gitignored) and the build
+      # skips when the plugin peer is not installed, so without this step they
+      # never ran on a lane. The peer comes from the lockfile of .opencode, and
+      # the build is required from here on, so a lane without it goes red.
+      - name: Build the OpenCode plugin
+        shell: bash
+        env:
+          EGC_OPENCODE_BUILD: required
+        run: |
+          npm --prefix .opencode ci --ignore-scripts
+          node scripts/build-opencode.js
+          test -f .opencode/dist/tools/git-summary.js
+
       # Run tests
       - name: Run tests
         run: node tests/run-all.js
         env:
           GEMINI_CODE_PACKAGE_MANAGER: ${{ matrix.pm }}
+          EGC_OPENCODE_BUILD: required
           # The independent test files run N at a time (tests/run-all.js --jobs).
           # A repository variable EGC_TEST_JOBS=N sets N for every lane. Without
           # it, the Windows lanes run four at a time: their 35 minutes were 34 of
