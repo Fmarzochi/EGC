@@ -225,13 +225,46 @@ async function migrationWaitCase() {
     assert.strictEqual(calls, 1, 'a single run that spent the wait is the only run');
     clock = 0;
     calls = 0;
-    const snapshot = Object.assign(new Error('SQLITE_BUSY_SNAPSHOT: database is locked'), { code: 'SQLITE_BUSY_SNAPSHOT' });
-    await runMigrationsWaiting(null, '', { ...options, run: async () => { calls += 1; if (calls < 2) throw snapshot; } });
+    // The message names no busy, so only the extended code can say it is one.
+    const snapshot = Object.assign(new Error('cannot upgrade the read transaction'), { code: 'SQLITE_BUSY_SNAPSHOT' });
+    await runMigrationsWaiting(null, '', { ...options, run: async () => { clock += 100; calls += 1; if (calls < 2) throw snapshot; } });
     assert.strictEqual(calls, 2, 'an extended busy code is a busy answer too');
+    clock = 0;
     calls = 0;
     const broken = Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' });
-    await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: async () => { calls += 1; throw broken; } }), /disk I\/O error/, 'an error other than busy surfaces');
+    await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: async () => { clock += 1000; calls += 1; throw broken; } }), /disk I\/O error/, 'an error other than busy surfaces');
     assert.strictEqual(calls, 1, 'an error other than busy is not tried again');
+    console.log(`  PASS ${name}`);
+    return 0;
+  } catch (error) {
+    console.log(`  FAIL ${name}`);
+    console.log(`    ${error.message}`);
+    return 1;
+  }
+}
+
+// The creation of a search index, with the store stood in for: a busy answer
+// there goes up to the wait at the migrations and drops no trigger, while an
+// engine without FTS5 still drops the three sync triggers and falls back.
+// Returns the count of failures, 0 or 1.
+async function ftsBusyCase() {
+  const name = 'a busy store at the creation of a search index reaches the wait instead of leaving the search on its fallback';
+  try {
+    const { ensureFtsIndex } = require(path.join(serverDir, 'build', 'memory-db.js'));
+    let dropped = 0;
+    const store = {
+      async all(sql) { return /schema_migrations/.test(sql) ? [] : [{ n: 0 }]; },
+      async exec() { dropped += 1; },
+      async run() { return undefined; },
+    };
+    const spec = { version: 99, triggerPrefix: 'probe_fts_after_', table: 'probe_fts', rebuild: async () => undefined, fallbackNote: 'probe without FTS5' };
+    const busy = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+    await assert.rejects(() => ensureFtsIndex(store, { ...spec, create: async () => { throw busy; } }), /SQLITE_BUSY/, 'a busy answer goes up');
+    assert.strictEqual(dropped, 0, 'a busy answer drops no trigger');
+    const noModule = Object.assign(new Error('SQLITE_ERROR: no such module: fts5'), { code: 'SQLITE_ERROR' });
+    const usable = await ensureFtsIndex(store, { ...spec, create: async () => { throw noModule; } });
+    assert.strictEqual(usable, false, 'an engine without FTS5 falls back');
+    assert.strictEqual(dropped, 3, 'an engine without FTS5 drops the three sync triggers');
     console.log(`  PASS ${name}`);
     return 0;
   } catch (error) {
@@ -247,16 +280,22 @@ async function migrationWaitCase() {
 // count of failures, 0 or 1.
 async function resumedMigrationCase(home) {
   const name = 'a start that finds the columns of a migration in place and its marker missing adds nothing twice and answers';
-  const store = new sqlite3.Database(path.join(home, '.egc', 'memory', 'state.db'));
-  store.configure('busyTimeout', 5000);
+  const dbPath = path.join(home, '.egc', 'memory', 'state.db');
   let server = null;
   try {
-    await exec(store, 'DELETE FROM schema_migrations WHERE version IN (6, 7, 9)');
-    await close(store);
+    const store = new sqlite3.Database(dbPath);
+    store.configure('busyTimeout', 5000);
+    try {
+      await exec(store, 'DELETE FROM schema_migrations WHERE version IN (6, 7, 9)');
+    } finally {
+      await close(store);
+    }
     server = startServer(home);
     const result = await server.answered;
     assert.ok(result.ok, result.why);
-    const after = new sqlite3.Database(path.join(home, '.egc', 'memory', 'state.db'));
+    // The server that just stopped may still be checkpointing.
+    const after = new sqlite3.Database(dbPath);
+    after.configure('busyTimeout', 5000);
     try {
       const markers = await get(after, 'SELECT COUNT(*) AS n FROM schema_migrations WHERE version IN (6, 7, 9)');
       assert.strictEqual(markers.n, 3, 'the three markers are written again');
@@ -285,21 +324,26 @@ async function main() {
   try {
     ran += 1;
     failed += await migrationWaitCase();
-    // A store with no tables yet, held exclusively under the rollback
-    // journal: the first start waits at its first read of the schema.
     ran += 1;
-    failed += await heldStartup({
+    failed += await ftsBusyCase();
+    // A store with no tables yet, held exclusively under the rollback
+    // journal: the first start waits at its first read of the schema. The
+    // two cases after it need the store this one makes, so they are gated on
+    // this case alone.
+    ran += 1;
+    const firstFailed = await heldStartup({
       name: 'the server waits for a store lock held at startup and then answers',
       home,
       hold: 'CREATE TABLE IF NOT EXISTS held (x INTEGER); BEGIN EXCLUSIVE; INSERT INTO held VALUES (1);',
       waitUntil: waitUntilAtStore,
     });
+    failed += firstFailed;
     // The store the first case made, in WAL and with its tables, whose write
     // lock another connection holds: the reads go through and the migration
     // asks to write. A deferred transaction got SQLITE_BUSY at once there,
     // since SQLite does not call the busy handler for a reader that asks to
     // write (two servers of one machine starting together, main c6a0a440).
-    if (failed === 0) {
+    if (firstFailed === 0) {
       ran += 1;
       failed += await heldStartup({
         name: 'the server waits for the write lock of a store already in WAL, held by another connection, instead of failing at its migration',
@@ -319,7 +363,7 @@ async function main() {
     // migrations that add one taken away: the shape a start leaves when it
     // added a column and was refused at the marker. The next start, which
     // the wait above is, has to find the columns and add nothing twice.
-    if (failed === 0) {
+    if (firstFailed === 0) {
       ran += 1;
       failed += await resumedMigrationCase(home);
     } else {
