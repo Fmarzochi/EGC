@@ -42,12 +42,13 @@ const gitSummaryTool: ToolDefinition = tool({
 
     if (includeDiff) {
       result.stagedDiff = git(["diff", "--cached", "--stat"], cwd) || ""
-      // The base branch comes from the model, so git takes it only as a
-      // branch name it would accept, and as one argument of its own: a value
-      // with shell punctuation, a substitution or the shape of an option
-      // never reaches a shell and never reaches git as an option.
+      // The base branch comes from the model, so git diff runs only with a
+      // value git takes as a branch name, as one argument of its own and
+      // closed by "--": a value with shell punctuation, a substitution or
+      // the shape of an option never reaches a shell, and a name git refuses
+      // skips the diff. An empty diff is an empty stat, not a failure.
       result.branchDiff = isBranchName(baseBranch, cwd)
-        ? git(["diff", "--stat", `${baseBranch}...HEAD`], cwd) || `unable to diff against ${baseBranch}`
+        ? (git(["diff", "--stat", `${baseBranch}...HEAD`, "--"], cwd) ?? `unable to diff against ${baseBranch}`)
         : `unable to diff against ${baseBranch}: not a branch name`
     }
 
@@ -63,9 +64,11 @@ function positiveDepth(value: number | undefined): number {
   return Math.min(value, MAX_DEPTH)
 }
 
-// git check-ref-format --branch refuses a name with spaces, control
-// characters, "..", a leading "-" and every other form git does not take as
-// a branch, and it is run without a shell with the name as one argument.
+// An empty name or one over 255 characters is refused here; the rest is
+// judged by git check-ref-format --branch, run without a shell with the name
+// as one argument, which refuses spaces, control characters, "..", "@{", a
+// leading "-" and every other form git does not take as a branch. A name it
+// takes may still carry shell punctuation, which is harmless without a shell.
 function isBranchName(name: string, cwd: string): boolean {
   if (name.length === 0 || name.length > MAX_BRANCH_NAME_LENGTH) return false
   try {
@@ -76,10 +79,11 @@ function isBranchName(name: string, cwd: string): boolean {
   }
 }
 
-function git(args: string[], cwd: string): string {
+// The output of one git command, trimmed, or null when git failed.
+function git(args: string[], cwd: string): string | null {
   try {
     return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim() // NOSONAR typescript:S4036: git is resolved through PATH, the contract of every git call of the repository
   } catch {
-    return ""
+    return null
   }
 }
