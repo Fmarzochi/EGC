@@ -2,14 +2,16 @@
 /**
  * The git-summary tool of the OpenCode plugin runs git without a shell. A
  * base branch git does not take as a branch name (shell punctuation with a
- * space, a substitution with a space, the shape of an option) skips the
- * diff and is reported as such; a value git does take as a name but that
- * names no revision reaches git as one argument, runs nothing else and is
- * reported as not diffed; the normal base branch still diffs, an empty diff
- * is an empty stat, and a depth that is not a positive integer falls back to
- * the default. The tool is imported from the OpenCode build, made here when
- * it is absent or older than the source; the suite skips only when the
- * build cannot be made on this machine.
+ * space, a substitution with a space, the shape of an option, a name git
+ * would expand, an empty or an overlong name) skips the diff and is reported
+ * as such; a value git does take as a name but that names no revision, with
+ * the punctuation of a POSIX shell or of cmd.exe in it, reaches git as one
+ * argument, runs nothing else and is reported as not diffed; the normal base
+ * branch still diffs, an empty diff is an empty stat, and a depth that is not
+ * a positive integer falls back to the default. The tool is imported from the
+ * OpenCode build, made here when it is absent or older than the source; the
+ * suite skips only when the build cannot be made or loaded on this machine,
+ * and fails instead where EGC_OPENCODE_BUILD=required.
  *
  * Run with: node tests/opencode-git-summary.test.js
  */
@@ -24,29 +26,45 @@ const REPO_ROOT = path.join(__dirname, '..');
 const SOURCE = path.join(REPO_ROOT, '.opencode', 'tools', 'git-summary.ts');
 const TOOL = path.join(REPO_ROOT, '.opencode', 'dist', 'tools', 'git-summary.js');
 const DEFAULT_DEPTH = 5;
+const MAX_BRANCH_NAME_LENGTH = 4096;
+const BUILD_REQUIRED = process.env.EGC_OPENCODE_BUILD === 'required';
+
+// A machine without the OpenCode peer skips, unless the build is required.
+function skipOrFail(reason) {
+  if (BUILD_REQUIRED) {
+    console.error(`[FAIL] ${reason} (EGC_OPENCODE_BUILD=required; npm ci in .opencode installs the peer)`);
+    process.exit(1);
+  }
+  console.log(`[SKIP] ${reason}`);
+  process.exit(0);
+}
 
 // The build is made when the compiled tool is missing or older than its
-// source, so the suite never judges a stale artifact. A machine without the
-// OpenCode peer cannot build and skips, unless EGC_OPENCODE_BUILD=required
-// says the build has to exist, as the CI does, and then the suite fails.
+// source, so the suite never judges a stale artifact.
 function ensureBuilt() {
   const stale = !fs.existsSync(TOOL) || fs.statSync(SOURCE).mtimeMs > fs.statSync(TOOL).mtimeMs;
-  if (!stale) return true;
+  if (!stale) return;
   const build = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'build-opencode.js')], { cwd: REPO_ROOT, encoding: 'utf8' });
   const output = `${build.stdout || ''}${build.stderr || ''}`;
-  if (/SKIP: build-opencode/.test(output)) {
-    if (process.env.EGC_OPENCODE_BUILD === 'required') {
-      console.error('[FAIL] the OpenCode build is required here and the plugin peer is not installed (npm ci in .opencode)');
-      process.exit(1);
-    }
-    console.log('[SKIP] the OpenCode build cannot be made here (the plugin peer is not installed)');
-    return false;
-  }
+  if (/SKIP: build-opencode/.test(output)) skipOrFail('the OpenCode build cannot be made here: the plugin peer is not installed');
   if (build.status !== 0 || !fs.existsSync(TOOL)) {
     console.error(`[FAIL] the OpenCode build failed:\n${output}`);
     process.exit(1);
   }
-  return true;
+}
+
+// A build that exists but whose peer is gone (a dist copied without its
+// node_modules) cannot be loaded; that is the same skip, not a failure.
+async function loadTool() {
+  try {
+    const mod = await import(pathToFileURL(TOOL).href);
+    return mod.default;
+  } catch (error) {
+    if (error && error.code === 'ERR_MODULE_NOT_FOUND' && /@opencode-ai\/plugin/.test(error.message)) {
+      skipOrFail('the OpenCode build cannot be loaded here: the plugin peer is not installed');
+    }
+    throw error;
+  }
 }
 
 function git(cwd, ...args) {
@@ -89,52 +107,71 @@ function it(name, fn) {
 
 async function main() {
   console.log('\n=== Testing the git-summary tool of the OpenCode plugin ===\n');
-  if (!ensureBuilt()) process.exit(0);
-  const { default: tool } = await import(pathToFileURL(TOOL).href);
+  ensureBuilt();
+  const tool = await loadTool();
   let dir;
   let failed = 0;
   try {
     dir = makeRepo();
+    // The marker a payload would create in the repository, which is the
+    // working directory of every git call the tool makes.
     const marker = path.join(dir, 'pwned');
     const refused = base => `unable to diff against ${base}: not a branch name`;
-    const clearMarker = () => fs.rmSync(marker, { force: true });
+    const clearMarker = () => {
+      fs.rmSync(marker, { force: true });
+      fs.rmSync(`${marker}...HEAD`, { force: true });
+    };
 
     it('a base branch with shell punctuation and a space skips the diff and runs nothing', async () => {
       clearMarker();
-      const base = `main; touch ${marker} #`;
+      const base = 'main; touch pwned #';
       const result = await summary(tool, dir, { includeDiff: true, baseBranch: base });
       assert.strictEqual(fs.existsSync(marker), false, 'the command after the semicolon ran');
       assert.strictEqual(result.branchDiff, refused(base));
     });
     it('a base branch with a command substitution and a space skips the diff and runs nothing', async () => {
       clearMarker();
-      const base = `$(touch ${marker})`;
+      const base = '$(touch pwned)';
       const result = await summary(tool, dir, { includeDiff: true, baseBranch: base });
       assert.strictEqual(fs.existsSync(marker), false, 'the substitution ran');
       assert.strictEqual(result.branchDiff, refused(base));
     });
     it('a base branch shaped like an option skips the diff and writes nowhere', async () => {
       clearMarker();
-      const base = `--output=${marker}`;
+      // Relative, so only the leading "-" stands between it and git.
+      const base = '--output=pwned';
       const result = await summary(tool, dir, { includeDiff: true, baseBranch: base });
       assert.strictEqual(fs.existsSync(marker), false, 'git wrote where the option pointed');
       assert.strictEqual(fs.existsSync(`${marker}...HEAD`), false, 'git wrote where the option and the range pointed');
       assert.strictEqual(result.branchDiff, refused(base));
     });
     it('a base branch git takes as a name but that is no revision reaches git as one argument and runs nothing else', async () => {
-      clearMarker();
-      // No space, so git check-ref-format takes it; without a shell the
-      // substitution is just characters of a revision git does not know.
-      const base = '$(touch${IFS}pwned)';
-      const result = await summary(tool, dir, { includeDiff: true, baseBranch: base });
-      assert.strictEqual(fs.existsSync(marker), false, 'the substitution ran');
-      assert.strictEqual(result.branchDiff, `unable to diff against ${base}`);
+      // No space in either, so git check-ref-format takes them; the first is
+      // a substitution for a POSIX shell, the second a chain for cmd.exe
+      // that would write the marker through a redirection. Without a shell
+      // each is only the characters of a revision git does not know.
+      for (const base of ['$(touch${IFS}pwned)', 'a&cd.>pwned&b']) {
+        clearMarker();
+        const result = await summary(tool, dir, { includeDiff: true, baseBranch: base });
+        assert.strictEqual(fs.existsSync(marker), false, `the payload ran for ${base}`);
+        assert.strictEqual(result.branchDiff, `unable to diff against ${base}`);
+      }
     });
     it('a base branch that git would expand to another name is refused', async () => {
       // The previous checkout of the fixture is main, so git check-ref-format
       // takes @{-1} and prints main: not the name given, so no diff runs.
       const result = await summary(tool, dir, { includeDiff: true, baseBranch: '@{-1}' });
       assert.strictEqual(result.branchDiff, refused('@{-1}'));
+    });
+    it('an empty base branch and one longer than an argument should be are refused before git sees them', async () => {
+      const empty = await summary(tool, dir, { includeDiff: true, baseBranch: '' });
+      assert.strictEqual(empty.branchDiff, refused(''));
+      const overlong = 'a'.repeat(MAX_BRANCH_NAME_LENGTH + 1);
+      const refusedLong = await summary(tool, dir, { includeDiff: true, baseBranch: overlong });
+      assert.strictEqual(refusedLong.branchDiff, refused(overlong));
+      const longest = 'a'.repeat(MAX_BRANCH_NAME_LENGTH);
+      const taken = await summary(tool, dir, { includeDiff: true, baseBranch: longest });
+      assert.strictEqual(taken.branchDiff, `unable to diff against ${longest}`, 'a name at the limit reaches git, which knows no such revision');
     });
     it('a base branch that is a branch still diffs', async () => {
       const result = await summary(tool, dir, { includeDiff: true, baseBranch: 'main' });
@@ -150,11 +187,13 @@ async function main() {
       const result = await summary(tool, dir, { includeDiff: true, baseBranch: 'no-such-branch' });
       assert.strictEqual(result.branchDiff, 'unable to diff against no-such-branch');
     });
-    it('a depth that is a positive integer is honoured, and any other depth falls back to the default', async () => {
+    it('a depth that is a positive integer is honoured, capped, and any other depth falls back to the default', async () => {
       const one = await summary(tool, dir, { includeDiff: false, depth: 1 });
       assert.strictEqual(one.log.split('\n').length, 1, 'a depth of one gives one commit');
       const six = await summary(tool, dir, { includeDiff: false, depth: 6 });
       assert.strictEqual(six.log.split('\n').length, 6, 'a depth of six gives all six commits');
+      const capped = await summary(tool, dir, { includeDiff: false, depth: 5000 });
+      assert.strictEqual(capped.log.split('\n').length, 6, 'a depth above the cap still gives every commit there is');
       for (const depth of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
         const result = await summary(tool, dir, { includeDiff: false, depth });
         assert.strictEqual(result.log.split('\n').length, DEFAULT_DEPTH, `a depth of ${depth} falls back to ${DEFAULT_DEPTH} commits`);
