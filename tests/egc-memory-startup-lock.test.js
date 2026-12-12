@@ -227,7 +227,12 @@ async function migrationWaitCase() {
     clock = 0;
     calls = 0;
     await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: spending(4990, () => true) }), /SQLITE_BUSY/, 'a busy timeout that returned a hair early is not followed by another run');
-    assert.strictEqual(calls, 1, 'the sleep that reaches the end of the wait ends the start instead of starting a run there');
+    assert.strictEqual(calls, 1, 'a run that leaves less than a retry step of the wait is the last one');
+    clock = 0;
+    calls = 0;
+    const oversleeping = async ms => { clock += ms + 100; };
+    await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, sleep: oversleeping, run: spending(4700, () => true) }), /SQLITE_BUSY/, 'a sleep that wakes past the end of the wait is not followed by another run');
+    assert.strictEqual(calls, 1, 'the sleep that woke past the end of the wait ends the start instead of starting a run there');
     clock = 0;
     calls = 0;
     // The message names no busy, so only the extended code can say it is one.
@@ -256,26 +261,62 @@ async function ftsBusyCase() {
   const name = 'a busy store at the creation of a search index reaches the wait instead of leaving the search on its fallback';
   try {
     const { ensureFtsIndex } = require(path.join(serverDir, 'build', 'memory-db.js'));
-    let dropped = 0;
-    const store = {
-      async all(sql) { return /schema_migrations/.test(sql) ? [] : [{ n: 0 }]; },
-      async exec() { dropped += 1; },
-      async run() { return undefined; },
-    };
-    const spec = { version: 99, triggerPrefix: 'probe_fts_after_', table: 'probe_fts', rebuild: async () => undefined, fallbackNote: 'probe without FTS5' };
     const busy = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
-    await assert.rejects(() => ensureFtsIndex(store, { ...spec, create: async () => { throw busy; } }), /SQLITE_BUSY/, 'a busy answer goes up');
-    assert.strictEqual(dropped, 0, 'a busy answer drops no trigger');
-    await assert.rejects(() => ensureFtsIndex(store, { ...spec, create: async () => undefined, rebuild: async () => { throw busy; } }), /SQLITE_BUSY/, 'a busy answer after the probe of the virtual table goes up too');
-    assert.strictEqual(dropped, 0, 'a busy rebuild drops no trigger');
-    const written = [];
-    const healthy = { ...store, async run(sql) { written.push(sql); } };
-    assert.strictEqual(await ensureFtsIndex(healthy, { ...spec, create: async () => undefined }), true, 'an engine with FTS5 answers a usable index through reads stepped to their end');
-    assert.match(written.join('\n'), /INSERT OR IGNORE INTO schema_migrations/, 'the marker of the index is written once');
+    // A store stood in for: the marker of the index, its triggers and what
+    // was read, written and dropped, so each path can be told apart.
+    const makeStore = ({ marker, triggers }) => {
+      const store = { marker, triggers, dropped: 0, reads: [], written: [] };
+      store.all = async sql => {
+        store.reads.push(sql);
+        if (/schema_migrations/.test(sql)) return store.marker ? [{ version: 99 }] : [];
+        if (/sqlite_master/.test(sql)) return [{ n: store.triggers }];
+        return [{ 1: 1 }];
+      };
+      store.exec = async sql => { if (/DROP TRIGGER IF EXISTS probe_fts_after_/.test(sql)) store.dropped += 1; };
+      store.run = async (sql, params) => {
+        store.written.push([sql, params]);
+        if (/^DELETE FROM schema_migrations/.test(sql)) store.marker = false;
+        if (/^INSERT OR IGNORE INTO schema_migrations/.test(sql)) store.marker = true;
+      };
+      return store;
+    };
+    const makeSpec = store => {
+      const spec = { version: 99, triggerPrefix: 'probe_fts_after_', table: 'probe_fts', fallbackNote: 'probe without FTS5', created: 0, rebuilt: 0 };
+      spec.create = async () => { spec.created += 1; store.triggers = 3; };
+      spec.rebuild = async () => { spec.rebuilt += 1; };
+      return spec;
+    };
+    const fresh = makeStore({ marker: false, triggers: 0 });
+    await assert.rejects(() => ensureFtsIndex(fresh, { ...makeSpec(fresh), create: async () => { throw busy; } }), /SQLITE_BUSY/, 'a busy answer at the creation goes up');
+    assert.strictEqual(fresh.dropped, 0, 'a busy answer drops no trigger');
+    await assert.rejects(() => ensureFtsIndex(fresh, { ...makeSpec(fresh), rebuild: async () => { throw busy; } }), /SQLITE_BUSY/, 'a busy answer at the rebuild goes up too');
+    assert.strictEqual(fresh.dropped, 0, 'a busy rebuild drops no trigger');
+    assert.strictEqual(fresh.marker, false, 'an index not rebuilt is not recorded');
+    const healthy = makeStore({ marker: false, triggers: 0 });
+    const healthySpec = makeSpec(healthy);
+    assert.strictEqual(await ensureFtsIndex(healthy, healthySpec), true, 'an engine with FTS5 answers a usable index');
+    assert.strictEqual(healthySpec.created, 1, 'the index is created once');
+    assert.strictEqual(healthySpec.rebuilt, 1, 'a new index is backfilled once');
+    assert.ok(healthy.reads.some(sql => /SELECT 1 FROM probe_fts LIMIT 1/.test(sql)), 'the virtual table is probed with a read stepped to its end');
+    assert.deepStrictEqual(healthy.written, [['INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)', [99]]], 'the marker of the index is written once, for its version');
+    // The triggers of a recorded index were dropped by a start without FTS5,
+    // and the rebuild of the repair meets a busy store: the marker was taken
+    // away first, so the start tried again rebuilds the index before it is
+    // recorded again.
+    const repairing = makeStore({ marker: true, triggers: 0 });
+    const repairSpec = makeSpec(repairing);
+    repairSpec.rebuild = async () => { repairSpec.rebuilt += 1; if (repairSpec.rebuilt === 1) throw busy; };
+    await assert.rejects(() => ensureFtsIndex(repairing, repairSpec), /SQLITE_BUSY/, 'a busy rebuild of a recorded index goes up');
+    assert.strictEqual(repairing.marker, false, 'the marker is taken away before the repair');
+    assert.strictEqual(repairing.triggers, 3, 'the triggers of the repair are in place when the busy answer comes');
+    assert.strictEqual(await ensureFtsIndex(repairing, repairSpec), true, 'the repair tried again answers a usable index');
+    assert.strictEqual(repairSpec.rebuilt, 2, 'the repair tried again rebuilds the index although its triggers are in place');
+    assert.strictEqual(repairing.marker, true, 'the index is recorded again once rebuilt');
     const noModule = Object.assign(new Error('SQLITE_ERROR: no such module: fts5'), { code: 'SQLITE_ERROR' });
-    const usable = await ensureFtsIndex(store, { ...spec, create: async () => { throw noModule; } });
+    const portable = makeStore({ marker: false, triggers: 0 });
+    const usable = await ensureFtsIndex(portable, { ...makeSpec(portable), create: async () => { throw noModule; } });
     assert.strictEqual(usable, false, 'an engine without FTS5 falls back');
-    assert.strictEqual(dropped, 3, 'an engine without FTS5 drops the three sync triggers');
+    assert.strictEqual(portable.dropped, 3, 'an engine without FTS5 drops the three sync triggers');
     console.log(`  PASS ${name}`);
     return 0;
   } catch (error) {

@@ -51,17 +51,22 @@ async function hasMigration(db: Database, version: number): Promise<boolean> {
 // FTS5 drops the sync triggers (they would break every write) and the next
 // FTS5-capable start puts them back and backfills the index.
 export async function ensureFtsIndex(db: Database, spec: FtsIndexSpec): Promise<boolean> {
-  const recorded = await hasMigration(db, spec.version);
+  let recorded = await hasMigration(db, spec.version);
   try {
     const triggers = await countFtsTriggers(db, spec.triggerPrefix);
+    // A start without FTS5 dropped the triggers of an index already recorded.
+    // The marker goes first, so the index is recorded again only once it is
+    // rebuilt, whatever interrupts the repair between the triggers and that.
+    if (recorded && triggers < 3) {
+      await db.run('DELETE FROM schema_migrations WHERE version = ?', [spec.version]);
+      recorded = false;
+    }
     await spec.create(db);
     // IF NOT EXISTS leaves an existing index untouched without loading the
     // module, so touch the virtual table to learn whether FTS5 is here.
     await db.all(`SELECT 1 FROM ${spec.table} LIMIT 1`);
-    if (!recorded || triggers < 3) {
-      await spec.rebuild(db);
-    }
     if (!recorded) {
+      await spec.rebuild(db);
       await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)', [spec.version]);
     }
     return true;
@@ -435,9 +440,10 @@ function isBusyError(error: unknown): boolean {
   return code.startsWith('SQLITE_BUSY') || /SQLITE_BUSY|database is locked/.test(String(failure?.message ?? error ?? ''));
 }
 
-// No run starts once the wait is over, so the start fails within the wait
-// plus the busy timeout of a run already in flight, whatever the clock says
-// about a busy timeout that returned a hair early.
+// A run is tried again only while a whole retry step of the wait remains, and
+// never once the wait is over, so the start fails within the wait plus the
+// busy timeout of a run already in flight, whatever the clock says about a
+// busy timeout that returned a hair early or a sleep that woke late.
 export async function runMigrationsWaiting(db: Database, dbDir: string, options: MigrationWaitOptions = {}): Promise<void> {
   const now = options.now ?? (() => performance.now());
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
@@ -449,10 +455,9 @@ export async function runMigrationsWaiting(db: Database, dbDir: string, options:
       await run(db, dbDir); // NOSONAR: the runs wait one after the other on purpose (S9382)
       return;
     } catch (error) {
-      const remaining = deadline - now();
-      if (!isBusyError(error) || remaining <= 0) throw error;
+      if (!isBusyError(error) || deadline - now() <= retryMs) throw error;
       log('WARN', 'The store was busy at the migrations; trying again', { attempt });
-      await sleep(Math.min(retryMs, remaining)); // NOSONAR: the retries wait one after the other on purpose (S9382)
+      await sleep(retryMs); // NOSONAR: the retries wait one after the other on purpose (S9382)
       if (deadline - now() <= 0) throw error;
     }
   }
