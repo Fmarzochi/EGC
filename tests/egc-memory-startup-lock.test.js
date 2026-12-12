@@ -47,6 +47,9 @@ const POLL_MS = 50;
 // The probe gives up well before the answer budget, so the probe, the hold
 // and the answer never overlap: at worst 10 s of probing and a fixed hold.
 const PROBE_BUDGET_MS = 10000;
+// A start that dies prints a stack and, before it, the retries it logged;
+// the tail keeps enough lines for the step named above them to survive.
+const LOG_TAIL_LINES = 25;
 
 function exec(db, sql) {
   return new Promise((resolve, reject) => db.exec(sql, err => (err ? reject(err) : resolve())));
@@ -107,10 +110,12 @@ function startServer(home) {
     child.stderr.on('data', chunk => { err += chunk; });
     // The reason names the first SQLite error and carries the tail of what
     // the server logged, so a failure on a runner says at which step it died.
-    child.on('exit', code => {
-      const first = (err.match(/SQLITE_\w+[^"\n]*/) || [err.slice(-200)])[0];
-      const tail = err.trim().split('\n').slice(-6).map(line => '      ' + line).join('\n');
-      done({ ok: false, why: `exited with ${code}: ${first}\n    server log tail:\n${tail}` });
+    // It is read at close, once stderr has been drained: at exit the last
+    // lines, the ones that name the step, may not have arrived yet.
+    child.on('close', (code, signal) => {
+      const first = (err.match(/SQLITE_\w+[^"\r\n]*/) || [err.trim().slice(-200)])[0];
+      const tail = err.trim().split(/\r?\n/).slice(-LOG_TAIL_LINES).map(line => '      ' + line).join('\n');
+      done({ ok: false, why: `exited with ${code ?? signal}: ${first}\n    server log tail:\n${tail}` });
     });
   });
   server.stderr = () => err;
@@ -194,6 +199,81 @@ async function heldStartup({ name, home, hold, waitUntil, before = async () => u
   }
 }
 
+// The wait at the migrations on its own, with the migration and the clock
+// stood in for: the held-store cases below never reach it, since the busy
+// timeout of the driver absorbs a lock held for a moment, so what it does
+// with a busy answer is proven here. Returns the count of failures, 0 or 1.
+async function migrationWaitCase() {
+  const name = 'the wait at the migrations tries a busy store again until its wait is spent, from the clock, and lets any other error through at once';
+  try {
+    const { runMigrationsWaiting } = require(path.join(serverDir, 'build', 'memory-db.js'));
+    const busy = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+    let clock = 0;
+    const options = { now: () => clock, retryMs: 1, waitMs: 5000 };
+    // Each stand-in migration spends part of the wait on the clock.
+    const spending = (ms, fail) => async () => { clock += ms; calls += 1; if (fail(calls)) throw busy; };
+    let calls = 0;
+    await runMigrationsWaiting(null, '', { ...options, run: spending(100, n => n < 3) });
+    assert.strictEqual(calls, 3, 'two busy answers are tried again and the third run lands');
+    clock = 0;
+    calls = 0;
+    await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: spending(2000, () => true) }), /SQLITE_BUSY/, 'a store busy past the wait fails the start');
+    assert.strictEqual(calls, 3, 'the runs stop once the clock passes the wait, at 2000, 4000 and 6000, whatever their count');
+    clock = 0;
+    calls = 0;
+    await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: spending(5000, () => true) }), /SQLITE_BUSY/, 'one run that spent the whole wait in the busy timeout is not tried again');
+    assert.strictEqual(calls, 1, 'a single run that spent the wait is the only run');
+    clock = 0;
+    calls = 0;
+    const snapshot = Object.assign(new Error('SQLITE_BUSY_SNAPSHOT: database is locked'), { code: 'SQLITE_BUSY_SNAPSHOT' });
+    await runMigrationsWaiting(null, '', { ...options, run: async () => { calls += 1; if (calls < 2) throw snapshot; } });
+    assert.strictEqual(calls, 2, 'an extended busy code is a busy answer too');
+    calls = 0;
+    const broken = Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' });
+    await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: async () => { calls += 1; throw broken; } }), /disk I\/O error/, 'an error other than busy surfaces');
+    assert.strictEqual(calls, 1, 'an error other than busy is not tried again');
+    console.log(`  PASS ${name}`);
+    return 0;
+  } catch (error) {
+    console.log(`  FAIL ${name}`);
+    console.log(`    ${error.message}`);
+    return 1;
+  }
+}
+
+// Takes the markers of migrations 6, 7 and 9 away from a migrated store and
+// starts a server on it: the columns those migrations add are in place, so
+// a start that added them twice died on the second column. Returns the
+// count of failures, 0 or 1.
+async function resumedMigrationCase(home) {
+  const name = 'a start that finds the columns of a migration in place and its marker missing adds nothing twice and answers';
+  const store = new sqlite3.Database(path.join(home, '.egc', 'memory', 'state.db'));
+  store.configure('busyTimeout', 5000);
+  let server = null;
+  try {
+    await exec(store, 'DELETE FROM schema_migrations WHERE version IN (6, 7, 9)');
+    await close(store);
+    server = startServer(home);
+    const result = await server.answered;
+    assert.ok(result.ok, result.why);
+    const after = new sqlite3.Database(path.join(home, '.egc', 'memory', 'state.db'));
+    try {
+      const markers = await get(after, 'SELECT COUNT(*) AS n FROM schema_migrations WHERE version IN (6, 7, 9)');
+      assert.strictEqual(markers.n, 3, 'the three markers are written again');
+    } finally {
+      await close(after);
+    }
+    console.log(`  PASS ${name}`);
+    return 0;
+  } catch (error) {
+    console.log(`  FAIL ${name}`);
+    console.log(`    ${error.message}`);
+    return 1;
+  } finally {
+    if (server) await server.answered.catch(() => undefined);
+  }
+}
+
 async function main() {
   console.log('\n=== Testing egc-memory startup against a held store lock ===\n');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-startup-lock-'));
@@ -203,6 +283,8 @@ async function main() {
   let ran = 0;
   let skipped = 0;
   try {
+    ran += 1;
+    failed += await migrationWaitCase();
     // A store with no tables yet, held exclusively under the rollback
     // journal: the first start waits at its first read of the schema.
     ran += 1;
@@ -232,6 +314,17 @@ async function main() {
     } else {
       skipped += 1;
       console.log('  SKIP the WAL case: it needs the store the first case makes');
+    }
+    // The store with every column in place and the markers of the three
+    // migrations that add one taken away: the shape a start leaves when it
+    // added a column and was refused at the marker. The next start, which
+    // the wait above is, has to find the columns and add nothing twice.
+    if (failed === 0) {
+      ran += 1;
+      failed += await resumedMigrationCase(home);
+    } else {
+      skipped += 1;
+      console.log('  SKIP the resumed migration case: it needs the store the first case makes');
     }
   } finally {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

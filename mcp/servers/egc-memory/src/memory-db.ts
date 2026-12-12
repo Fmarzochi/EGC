@@ -53,6 +53,10 @@ async function ensureFtsIndex(db: Database, spec: FtsIndexSpec): Promise<boolean
     }
     return true;
   } catch (e) {
+    // A store busy under another writer says nothing about FTS5: the error
+    // goes up to the wait at the migrations instead of degrading the search
+    // of this process for its whole life.
+    if (isBusyError(e)) throw e;
     await dropFtsTriggers(db, spec.triggerPrefix);
     log('WARN', spec.fallbackNote, { error: String(e) });
     return false;
@@ -284,16 +288,19 @@ async function runMigrations(db: Database, dbDir: string) {
     });
 
     // Migration 6: project_path column in lessons for per-project lesson scoping.
+    // The columns of 6, 7 and 9 are added only when missing: a start that
+    // added one and was refused at its marker adds nothing twice when it
+    // tries the migrations again.
     const hasV6 = await db.get('SELECT version FROM schema_migrations WHERE version = 6');
     if (!hasV6) {
-      await db.exec('ALTER TABLE lessons ADD COLUMN project_path TEXT');
+      await addColumnIfMissing(db, { table: 'lessons', column: 'project_path', definition: 'TEXT' });
       await db.run('INSERT INTO schema_migrations (version) VALUES (6)');
     }
 
     // Migration 7: project_path column in decisions for per-project scoping.
     const hasV7 = await db.get('SELECT version FROM schema_migrations WHERE version = 7');
     if (!hasV7) {
-      await db.exec('ALTER TABLE decisions ADD COLUMN project_path TEXT');
+      await addColumnIfMissing(db, { table: 'decisions', column: 'project_path', definition: 'TEXT' });
       await db.run('INSERT INTO schema_migrations (version) VALUES (7)');
     }
 
@@ -315,7 +322,7 @@ async function runMigrations(db: Database, dbDir: string) {
     // Migration 9: author column in lessons and decisions for team memory attribution.
     const hasV9 = await db.get('SELECT version FROM schema_migrations WHERE version = 9');
     if (!hasV9) {
-      await db.exec('ALTER TABLE lessons ADD COLUMN author TEXT DEFAULT NULL');
+      await addColumnIfMissing(db, { table: 'lessons', column: 'author', definition: 'TEXT DEFAULT NULL' });
       await db.run('INSERT INTO schema_migrations (version) VALUES (9)');
     }
 
@@ -393,23 +400,41 @@ export function getMemoryDbDir(): string {
 // row and not yet finalized by the driver, which finalizes on its own thread,
 // leaves one open for a moment, and another process writing at that moment
 // turned the start into a fatal error. The migrations are idempotent, so a
-// start that meets a busy store at them tries again for a short while.
-const MIGRATION_BUSY_ATTEMPTS = 20;
+// start that meets a busy store at them tries again while the wait lasts; the
+// wait is read from the clock, not counted in attempts, so a lock held past it
+// fails the start once instead of stalling it for minutes.
+const MIGRATION_BUSY_WAIT_MS = 5000;
 const MIGRATION_BUSY_RETRY_MS = 250;
+
+// The clock and the migration can be stood in for by a test of the wait.
+export interface MigrationWaitOptions {
+  waitMs?: number;
+  retryMs?: number;
+  now?: () => number;
+  run?: (db: Database, dbDir: string) => Promise<void>;
+}
 
 function isBusyError(error: unknown): boolean {
   const failure = error as { code?: string; message?: string } | null;
-  return failure?.code === 'SQLITE_BUSY' || /SQLITE_BUSY|database is locked/.test(String(failure?.message ?? ''));
+  const code = typeof failure?.code === 'string' ? failure.code : '';
+  return code.startsWith('SQLITE_BUSY') || /SQLITE_BUSY|database is locked/.test(String(failure?.message ?? error ?? ''));
 }
 
-async function runMigrationsWaiting(db: Database, dbDir: string, attempt = 1): Promise<void> {
-  try {
-    await runMigrations(db, dbDir);
-  } catch (error) {
-    if (!isBusyError(error) || attempt >= MIGRATION_BUSY_ATTEMPTS) throw error;
-    log('WARN', 'The store was busy at the migrations; trying again', { attempt });
-    await new Promise(resolve => setTimeout(resolve, MIGRATION_BUSY_RETRY_MS));
-    await runMigrationsWaiting(db, dbDir, attempt + 1);
+export async function runMigrationsWaiting(db: Database, dbDir: string, options: MigrationWaitOptions = {}): Promise<void> {
+  const now = options.now ?? Date.now;
+  const run = options.run ?? runMigrations;
+  const retryMs = options.retryMs ?? MIGRATION_BUSY_RETRY_MS;
+  const deadline = now() + (options.waitMs ?? MIGRATION_BUSY_WAIT_MS);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await run(db, dbDir); // NOSONAR: the runs wait one after the other on purpose (S9382)
+      return;
+    } catch (error) {
+      const remaining = deadline - now();
+      if (!isBusyError(error) || remaining <= 0) throw error;
+      log('WARN', 'The store was busy at the migrations; trying again', { attempt });
+      await new Promise(resolve => setTimeout(resolve, Math.min(retryMs, remaining))); // NOSONAR: the retries wait one after the other on purpose (S9382)
+    }
   }
 }
 
