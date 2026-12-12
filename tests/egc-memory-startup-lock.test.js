@@ -47,9 +47,9 @@ const POLL_MS = 50;
 // The probe gives up well before the answer budget, so the probe, the hold
 // and the answer never overlap: at worst 10 s of probing and a fixed hold.
 const PROBE_BUDGET_MS = 10000;
-// A start that dies prints a stack and, before it, the retries it logged;
-// the tail keeps enough lines for the step named above them to survive.
-const LOG_TAIL_LINES = 25;
+// A start that dies prints a stack and, before it, up to twenty retries it
+// logged; the tail keeps enough lines for the step named above them to survive.
+const LOG_TAIL_LINES = 60;
 
 function exec(db, sql) {
   return new Promise((resolve, reject) => db.exec(sql, err => (err ? reject(err) : resolve())));
@@ -208,8 +208,9 @@ async function migrationWaitCase() {
   try {
     const { runMigrationsWaiting } = require(path.join(serverDir, 'build', 'memory-db.js'));
     const busy = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+    // The clock moves only when a stand-in run or the stand-in sleep says so.
     let clock = 0;
-    const options = { now: () => clock, retryMs: 1, waitMs: 5000 };
+    const options = { now: () => clock, retryMs: 250, waitMs: 5000, sleep: async ms => { clock += ms; } };
     // Each stand-in migration spends part of the wait on the clock.
     const spending = (ms, fail) => async () => { clock += ms; calls += 1; if (fail(calls)) throw busy; };
     let calls = 0;
@@ -218,11 +219,15 @@ async function migrationWaitCase() {
     clock = 0;
     calls = 0;
     await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: spending(2000, () => true) }), /SQLITE_BUSY/, 'a store busy past the wait fails the start');
-    assert.strictEqual(calls, 3, 'the runs stop once the clock passes the wait, at 2000, 4000 and 6000, whatever their count');
+    assert.strictEqual(calls, 3, 'the runs stop once the clock passes the wait, at 2000, 4250 and 6500, whatever their count');
     clock = 0;
     calls = 0;
     await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: spending(5000, () => true) }), /SQLITE_BUSY/, 'one run that spent the whole wait in the busy timeout is not tried again');
     assert.strictEqual(calls, 1, 'a single run that spent the wait is the only run');
+    clock = 0;
+    calls = 0;
+    await assert.rejects(() => runMigrationsWaiting(null, '', { ...options, run: spending(4990, () => true) }), /SQLITE_BUSY/, 'a busy timeout that returned a hair early is not followed by another run');
+    assert.strictEqual(calls, 1, 'the sleep that reaches the end of the wait ends the start instead of starting a run there');
     clock = 0;
     calls = 0;
     // The message names no busy, so only the extended code can say it is one.
@@ -261,6 +266,12 @@ async function ftsBusyCase() {
     const busy = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
     await assert.rejects(() => ensureFtsIndex(store, { ...spec, create: async () => { throw busy; } }), /SQLITE_BUSY/, 'a busy answer goes up');
     assert.strictEqual(dropped, 0, 'a busy answer drops no trigger');
+    await assert.rejects(() => ensureFtsIndex(store, { ...spec, create: async () => undefined, rebuild: async () => { throw busy; } }), /SQLITE_BUSY/, 'a busy answer after the probe of the virtual table goes up too');
+    assert.strictEqual(dropped, 0, 'a busy rebuild drops no trigger');
+    const written = [];
+    const healthy = { ...store, async run(sql) { written.push(sql); } };
+    assert.strictEqual(await ensureFtsIndex(healthy, { ...spec, create: async () => undefined }), true, 'an engine with FTS5 answers a usable index through reads stepped to their end');
+    assert.match(written.join('\n'), /INSERT OR IGNORE INTO schema_migrations/, 'the marker of the index is written once');
     const noModule = Object.assign(new Error('SQLITE_ERROR: no such module: fts5'), { code: 'SQLITE_ERROR' });
     const usable = await ensureFtsIndex(store, { ...spec, create: async () => { throw noModule; } });
     assert.strictEqual(usable, false, 'an engine without FTS5 falls back');

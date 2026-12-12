@@ -419,11 +419,13 @@ export function getMemoryDbDir(): string {
 const MIGRATION_BUSY_WAIT_MS = 5000;
 const MIGRATION_BUSY_RETRY_MS = 250;
 
-// The clock and the migration can be stood in for by a test of the wait.
+// The clock, the sleep and the migration can be stood in for by a test of
+// the wait.
 export interface MigrationWaitOptions {
   waitMs?: number;
   retryMs?: number;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
   run?: (db: Database, dbDir: string) => Promise<void>;
 }
 
@@ -433,8 +435,12 @@ function isBusyError(error: unknown): boolean {
   return code.startsWith('SQLITE_BUSY') || /SQLITE_BUSY|database is locked/.test(String(failure?.message ?? error ?? ''));
 }
 
+// No run starts once the wait is over, so the start fails within the wait
+// plus the busy timeout of a run already in flight, whatever the clock says
+// about a busy timeout that returned a hair early.
 export async function runMigrationsWaiting(db: Database, dbDir: string, options: MigrationWaitOptions = {}): Promise<void> {
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => performance.now());
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const run = options.run ?? runMigrations;
   const retryMs = options.retryMs ?? MIGRATION_BUSY_RETRY_MS;
   const deadline = now() + (options.waitMs ?? MIGRATION_BUSY_WAIT_MS);
@@ -446,7 +452,8 @@ export async function runMigrationsWaiting(db: Database, dbDir: string, options:
       const remaining = deadline - now();
       if (!isBusyError(error) || remaining <= 0) throw error;
       log('WARN', 'The store was busy at the migrations; trying again', { attempt });
-      await new Promise(resolve => setTimeout(resolve, Math.min(retryMs, remaining))); // NOSONAR: the retries wait one after the other on purpose (S9382)
+      await sleep(Math.min(retryMs, remaining)); // NOSONAR: the retries wait one after the other on purpose (S9382)
+      if (deadline - now() <= 0) throw error;
     }
   }
 }
