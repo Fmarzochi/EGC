@@ -24,7 +24,7 @@ export function isLessonsSearchIndexReady(): boolean {
 // FTS5 sync triggers written by an FTS5-capable engine (decisions_fts_after_*,
 // lessons_fts_after_*) reference the virtual table on every write, so a
 // build without FTS5 has to remove them to keep inserting at all.
-interface FtsIndexSpec {
+export interface FtsIndexSpec {
   version: number;
   triggerPrefix: string;
   table: string;
@@ -33,26 +33,48 @@ interface FtsIndexSpec {
   fallbackNote: string;
 }
 
+// The reads of the start step to their end: a statement stopped at its first
+// row keeps a read transaction open until the driver finalizes it on its own
+// thread, and a write asked meanwhile is refused at once, busy handler aside,
+// when another connection holds the lock. So the start never reads with get.
+async function readOne<T>(db: Database, sql: string, params: unknown[] = []): Promise<T | undefined> {
+  const rows = await db.all<T[]>(sql, params);
+  return rows[0];
+}
+
+async function hasMigration(db: Database, version: number): Promise<boolean> {
+  return (await readOne(db, 'SELECT version FROM schema_migrations WHERE version = ?', [version])) !== undefined;
+}
+
 // Creates or repairs one FTS5 index and reports whether it is usable. The
 // statements are idempotent, so they run on every start: a build without
 // FTS5 drops the sync triggers (they would break every write) and the next
 // FTS5-capable start puts them back and backfills the index.
-async function ensureFtsIndex(db: Database, spec: FtsIndexSpec): Promise<boolean> {
-  const recorded = await db.get('SELECT version FROM schema_migrations WHERE version = ?', [spec.version]);
+export async function ensureFtsIndex(db: Database, spec: FtsIndexSpec): Promise<boolean> {
+  let recorded = await hasMigration(db, spec.version);
   try {
     const triggers = await countFtsTriggers(db, spec.triggerPrefix);
+    // A start without FTS5 dropped the triggers of an index already recorded.
+    // The marker goes first, so the index is recorded again only once it is
+    // rebuilt, whatever interrupts the repair between the triggers and that.
+    if (recorded && triggers < 3) {
+      await db.run('DELETE FROM schema_migrations WHERE version = ?', [spec.version]);
+      recorded = false;
+    }
     await spec.create(db);
     // IF NOT EXISTS leaves an existing index untouched without loading the
     // module, so touch the virtual table to learn whether FTS5 is here.
-    await db.get(`SELECT 1 FROM ${spec.table} LIMIT 1`);
-    if (!recorded || triggers < 3) {
-      await spec.rebuild(db);
-    }
+    await db.all(`SELECT 1 FROM ${spec.table} LIMIT 1`);
     if (!recorded) {
-      await db.run('INSERT INTO schema_migrations (version) VALUES (?)', [spec.version]);
+      await spec.rebuild(db);
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)', [spec.version]);
     }
     return true;
   } catch (e) {
+    // A store busy under another writer says nothing about FTS5: the error
+    // goes up to the wait at the migrations instead of degrading the search
+    // of this process for its whole life.
+    if (isBusyError(e)) throw e;
     await dropFtsTriggers(db, spec.triggerPrefix);
     log('WARN', spec.fallbackNote, { error: String(e) });
     return false;
@@ -60,7 +82,7 @@ async function ensureFtsIndex(db: Database, spec: FtsIndexSpec): Promise<boolean
 }
 
 async function countFtsTriggers(db: Database, prefix: string): Promise<number> {
-  const row = await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE ?", [`${prefix}%`]);
+  const row = await readOne<{ n: number }>(db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE ?", [`${prefix}%`]);
   return Number(row?.n ?? 0);
 }
 
@@ -242,14 +264,14 @@ async function runMigrations(db: Database, dbDir: string) {
     });
 
     // Migration 3: working_memory table for transient, TTL-bounded entries.
-    const hasV3 = await db.get('SELECT version FROM schema_migrations WHERE version = 3');
+    const hasV3 = await hasMigration(db, 3);
     if (!hasV3) {
       await createWorkingMemoryTable(db);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (3)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (3)');
     }
 
     // Migration 4: lessons table with confidence decay support.
-    const hasV4 = await db.get('SELECT version FROM schema_migrations WHERE version = 4');
+    const hasV4 = await hasMigration(db, 4);
     if (!hasV4) {
       await db.exec(`
         CREATE TABLE IF NOT EXISTS lessons (
@@ -268,7 +290,7 @@ async function runMigrations(db: Database, dbDir: string) {
         CREATE INDEX IF NOT EXISTS idx_lessons_archived_confidence
           ON lessons (archived, confidence DESC);
       `);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (4)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (4)');
     }
 
     // Migration 5: FTS5 index over lessons for BM25 keyword search.
@@ -284,21 +306,24 @@ async function runMigrations(db: Database, dbDir: string) {
     });
 
     // Migration 6: project_path column in lessons for per-project lesson scoping.
-    const hasV6 = await db.get('SELECT version FROM schema_migrations WHERE version = 6');
+    // The columns of 6, 7 and 9 are added only when missing: a start that
+    // added one and was refused at its marker adds nothing twice when it
+    // tries the migrations again.
+    const hasV6 = await hasMigration(db, 6);
     if (!hasV6) {
-      await db.exec('ALTER TABLE lessons ADD COLUMN project_path TEXT');
-      await db.run('INSERT INTO schema_migrations (version) VALUES (6)');
+      await addColumnIfMissing(db, { table: 'lessons', column: 'project_path', definition: 'TEXT' });
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (6)');
     }
 
     // Migration 7: project_path column in decisions for per-project scoping.
-    const hasV7 = await db.get('SELECT version FROM schema_migrations WHERE version = 7');
+    const hasV7 = await hasMigration(db, 7);
     if (!hasV7) {
-      await db.exec('ALTER TABLE decisions ADD COLUMN project_path TEXT');
-      await db.run('INSERT INTO schema_migrations (version) VALUES (7)');
+      await addColumnIfMissing(db, { table: 'decisions', column: 'project_path', definition: 'TEXT' });
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (7)');
     }
 
     // Migration 8: sessions table for time-aware session tracking.
-    const hasV8 = await db.get('SELECT version FROM schema_migrations WHERE version = 8');
+    const hasV8 = await hasMigration(db, 8);
     if (!hasV8) {
       await db.exec(`
         CREATE TABLE IF NOT EXISTS sessions (
@@ -309,64 +334,64 @@ async function runMigrations(db: Database, dbDir: string) {
           ended_at TEXT
         );
       `);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (8)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (8)');
     }
 
     // Migration 9: author column in lessons and decisions for team memory attribution.
-    const hasV9 = await db.get('SELECT version FROM schema_migrations WHERE version = 9');
+    const hasV9 = await hasMigration(db, 9);
     if (!hasV9) {
-      await db.exec('ALTER TABLE lessons ADD COLUMN author TEXT DEFAULT NULL');
-      await db.run('INSERT INTO schema_migrations (version) VALUES (9)');
+      await addColumnIfMissing(db, { table: 'lessons', column: 'author', definition: 'TEXT DEFAULT NULL' });
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (9)');
     }
 
     // Migration 10: session bus tables for presence and cooperative path locks.
-    const hasV10 = await db.get('SELECT version FROM schema_migrations WHERE version = 10');
+    const hasV10 = await hasMigration(db, 10);
     if (!hasV10) {
       await createSessionBusTables(db);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (10)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (10)');
     }
 
     // Migration 11: session bus event queue (bus_events, bus_event_cursors).
     // The shared creator only issues CREATE IF NOT EXISTS, so rerunning it is safe.
-    const hasV11 = await db.get('SELECT version FROM schema_migrations WHERE version = 11');
+    const hasV11 = await hasMigration(db, 11);
     if (!hasV11) {
       await createSessionBusTables(db);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (11)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (11)');
     }
 
     // Migration 12: index on working_memory.expires_at, read by the sweep that
     // every working memory read now runs.
-    const hasV12 = await db.get('SELECT version FROM schema_migrations WHERE version = 12');
+    const hasV12 = await hasMigration(db, 12);
     if (!hasV12) {
       await createWorkingMemoryExpiryIndex(db);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (12)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (12)');
     }
 
     // Migration 13: the mesh tables of the session bus (mesh_machines, the
     // presence of the other machines; mesh_boxes, the boxes already taken).
     // A database migrated before they existed gets them here.
-    const hasV13 = await db.get('SELECT version FROM schema_migrations WHERE version = 13');
+    const hasV13 = await hasMigration(db, 13);
     if (!hasV13) {
       await createSessionBusTables(db);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (13)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (13)');
     }
 
     // Migration 14: mesh_locks, the paths the sessions of the other machines
     // hold, as their presence tells them.
-    const hasV14 = await db.get('SELECT version FROM schema_migrations WHERE version = 14');
+    const hasV14 = await hasMigration(db, 14);
     if (!hasV14) {
       await createSessionBusTables(db);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (14)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (14)');
     }
 
     // Migration 15: the records the team sync carries (migrateRecords above).
-    const hasV15 = await db.get('SELECT version FROM schema_migrations WHERE version = 15');
+    const hasV15 = await hasMigration(db, 15);
     if (!hasV15) {
       await migrateRecords(db);
-      await db.run('INSERT INTO schema_migrations (version) VALUES (15)');
+      await db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (15)');
     }
 
-    const bootRow = await db.get<{value: string}>('SELECT value FROM operational_state WHERE id = ?', ['server_boot_count']);
+    const bootRow = await readOne<{value: string}>(db, 'SELECT value FROM operational_state WHERE id = ?', ['server_boot_count']);
     const bootCount = bootRow ? Number.parseInt(bootRow.value, 10) + 1 : 1;
     await db.run('INSERT OR REPLACE INTO operational_state (id, value) VALUES (?, ?)', ['server_boot_count', String(bootCount)]);
   } finally {
@@ -386,6 +411,56 @@ async function runMigrations(db: Database, dbDir: string) {
 // database here and the mesh transport watches the same path for changes.
 export function getMemoryDbDir(): string {
   return path.join(resolveHome(), '.egc', 'memory');
+}
+
+// SQLite refuses a write at once, busy handler aside, when the connection that
+// asks still holds a read transaction: a statement of the start stepped to a
+// row and not yet finalized by the driver, which finalizes on its own thread,
+// leaves one open for a moment, and another process writing at that moment
+// turned the start into a fatal error. The migrations are idempotent, so a
+// start that meets a busy store at them tries again while the wait lasts; the
+// wait is read from the clock, not counted in attempts, so a lock held past it
+// fails the start once instead of stalling it for minutes.
+const MIGRATION_BUSY_WAIT_MS = 5000;
+const MIGRATION_BUSY_RETRY_MS = 250;
+
+// The clock, the sleep and the migration can be stood in for by a test of
+// the wait.
+export interface MigrationWaitOptions {
+  waitMs?: number;
+  retryMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  run?: (db: Database, dbDir: string) => Promise<void>;
+}
+
+function isBusyError(error: unknown): boolean {
+  const failure = error as { code?: string; message?: string } | null;
+  const code = typeof failure?.code === 'string' ? failure.code : '';
+  return code.startsWith('SQLITE_BUSY') || /SQLITE_BUSY|database is locked/.test(String(failure?.message ?? error ?? ''));
+}
+
+// A run is tried again only while a whole retry step of the wait remains, and
+// never once the wait is over, so the start fails within the wait plus the
+// busy timeout of a run already in flight, whatever the clock says about a
+// busy timeout that returned a hair early or a sleep that woke late.
+export async function runMigrationsWaiting(db: Database, dbDir: string, options: MigrationWaitOptions = {}): Promise<void> {
+  const now = options.now ?? (() => performance.now());
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const run = options.run ?? runMigrations;
+  const retryMs = options.retryMs ?? MIGRATION_BUSY_RETRY_MS;
+  const deadline = now() + (options.waitMs ?? MIGRATION_BUSY_WAIT_MS);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await run(db, dbDir); // NOSONAR: the runs wait one after the other on purpose (S9382)
+      return;
+    } catch (error) {
+      if (!isBusyError(error) || deadline - now() <= retryMs) throw error;
+      log('WARN', 'The store was busy at the migrations; trying again', { attempt });
+      await sleep(retryMs); // NOSONAR: the retries wait one after the other on purpose (S9382)
+      if (deadline - now() <= 0) throw error;
+    }
+  }
 }
 
 let dbInstance: Database | null = null;
@@ -413,7 +488,7 @@ export async function getDb(): Promise<Database> {
       await dbInstance.exec('PRAGMA synchronous = NORMAL;');
       await dbInstance.exec('PRAGMA foreign_keys = ON;');
 
-      await runMigrations(dbInstance, dbDir);
+      await runMigrationsWaiting(dbInstance, dbDir);
       await rekeyProjectRecords(dbInstance);
       return dbInstance;
     } catch (error) {

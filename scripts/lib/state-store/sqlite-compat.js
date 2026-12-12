@@ -107,7 +107,12 @@ const WAL_SWITCH_RETRY_MS = 50;
 
 async function enableWalBestEffort(db, attempt = 0) {
   try {
-    const modeRow = await db.get('PRAGMA journal_mode;');
+    // Read with all, not get: a statement stepped to its end releases its
+    // read transaction at once, while one stepped to its first row holds it
+    // until the driver finalizes it, on its own thread, and a write asked on
+    // this connection in between is refused without waiting (SQLite calls no
+    // busy handler for a reader that asks to write).
+    const [modeRow] = await db.all('PRAGMA journal_mode;');
     const currentMode = modeRow ? Object.values(modeRow)[0] : null;
     if (typeof currentMode !== 'string' || currentMode.toLowerCase() !== 'wal') {
       await db.exec('PRAGMA journal_mode = WAL;');
