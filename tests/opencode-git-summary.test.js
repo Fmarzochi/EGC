@@ -22,10 +22,16 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
+// A developer machine may run git through the Token Crusher shim, which
+// folds a long output such as a thousand log lines; the tool and the fixture
+// inherit this environment, so they get what git prints.
+process.env.EGC_CRUSHER_RAW = '1';
+
 const REPO_ROOT = path.join(__dirname, '..');
 const SOURCE = path.join(REPO_ROOT, '.opencode', 'tools', 'git-summary.ts');
 const TOOL = path.join(REPO_ROOT, '.opencode', 'dist', 'tools', 'git-summary.js');
 const DEFAULT_DEPTH = 5;
+const MAX_DEPTH = 1000;
 const MAX_BRANCH_NAME_LENGTH = 4096;
 const BUILD_REQUIRED = process.env.EGC_OPENCODE_BUILD === 'required';
 
@@ -192,12 +198,31 @@ async function main() {
       assert.strictEqual(one.log.split('\n').length, 1, 'a depth of one gives one commit');
       const six = await summary(tool, dir, { includeDiff: false, depth: 6 });
       assert.strictEqual(six.log.split('\n').length, 6, 'a depth of six gives all six commits');
-      const capped = await summary(tool, dir, { includeDiff: false, depth: 5000 });
-      assert.strictEqual(capped.log.split('\n').length, 6, 'a depth above the cap still gives every commit there is');
       for (const depth of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
         const result = await summary(tool, dir, { includeDiff: false, depth });
         assert.strictEqual(result.log.split('\n').length, DEFAULT_DEPTH, `a depth of ${depth} falls back to ${DEFAULT_DEPTH} commits`);
       }
+      // A thousand more commits in one fast-import, so a depth above the cap
+      // can be told from the cap itself. This case runs last.
+      const head = git(dir, 'rev-parse', 'HEAD');
+      const stream = [];
+      for (let n = 1; n <= MAX_DEPTH; n += 1) {
+        const message = `extra ${n}\n`;
+        const parent = n === 1 ? head : ':' + (n - 1);
+        stream.push(
+          'commit refs/heads/feature\n',
+          `mark :${n}\n`,
+          'committer test <test@example.com> 1700000000 +0000\n',
+          `data ${Buffer.byteLength(message)}\n${message}`,
+          `from ${parent}\n\n`,
+        );
+      }
+      const imported = spawnSync('git', ['fast-import', '--quiet'], { cwd: dir, input: stream.join(''), encoding: 'utf8' });
+      assert.strictEqual(imported.status, 0, `git fast-import failed: ${imported.stderr}`);
+      assert.strictEqual(git(dir, 'rev-list', '--count', 'HEAD'), String(MAX_DEPTH + 6), 'the fast-import added a thousand commits to the checked out branch');
+      const capped = await summary(tool, dir, { includeDiff: false, depth: MAX_DEPTH + 4000 });
+      const lines = capped.log.split('\n');
+      assert.strictEqual(lines.length, MAX_DEPTH, `a depth above the cap gives ${MAX_DEPTH} commits, got ${lines.length}: ${lines[0]}`);
     });
 
     for (const { name, fn } of cases) {

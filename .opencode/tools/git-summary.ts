@@ -74,7 +74,9 @@ function positiveDepth(value: number | undefined): number {
 function isBranchName(name: string, cwd: string): boolean {
   if (name.length === 0 || name.length > MAX_BRANCH_NAME_LENGTH) return false
   try {
-    const taken = execFileSync("git", ["check-ref-format", "--branch", name], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim() // NOSONAR typescript:S4036: git is resolved through PATH, the contract of every git call of the repository
+    // Only the line ending git appends is taken off: a trim would also take
+    // a non-ASCII blank git accepts at either end and refuse a name it took.
+    const taken = execFileSync("git", ["check-ref-format", "--branch", name], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r?\n$/, "") // NOSONAR typescript:S4036: git is resolved through PATH, the contract of every git call of the repository
     return taken === name
   } catch {
     return false
