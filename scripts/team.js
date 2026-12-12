@@ -389,7 +389,7 @@ function remoteForOthers(dir) {
   const encodedPath = posixPath.split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
   return {
     remote: `ssh://${encodeURIComponent(account)}@${host}${encodedPath}`,
-    note: `The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for ${account}, and git installed here. Away from home, this machine has to be reachable: the SSH port forwarded on your router with the address of your home in place of ${host}, or the address of a VPN you already have; a vault on a git host is reachable from anywhere with nothing to open.`,
+    note: `The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for ${account}, and git installed here. Away from home, this machine has to be reachable: the SSH port forwarded on your router, with the address of your home in place of ${host} (an IPv6 address in brackets) and the forwarded port after it (:<port>) when it is not 22, or the address of a VPN you already have; a vault on a git host is reachable from anywhere with nothing to open.`,
   };
 }
 
