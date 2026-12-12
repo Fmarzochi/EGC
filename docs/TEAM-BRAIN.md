@@ -48,7 +48,7 @@ Team vault on this machine:
   Here:    egc team init --backend git --remote ~/.egc/team-vault.git
   Others:  egc team init --backend git --remote ssh://you@your-machine/home/you/.egc/team-vault.git --key
            (the key typed, not shown), or egc team join from an invitation of this machine (egc team invite)
-The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for you, and git installed here. Away from home, this machine has to be reachable: the SSH port forwarded on your router with the address of your home in place of your-machine, or the address of a VPN you already have. A vault on a git host (below) is reachable from anywhere with nothing to open, and the memory syncs through it wherever you are.
+The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for you, and git installed here. Away from home, this machine has to be reachable: the SSH port forwarded on your router with the address of your home in place of your-machine, or the address of a VPN you already have; a vault on a git host is reachable from anywhere with nothing to open.
 Team initialized:
   Backend: git
   Remote:  ~/.egc/team-vault.git
