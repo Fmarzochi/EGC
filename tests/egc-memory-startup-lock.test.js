@@ -105,7 +105,13 @@ function startServer(home) {
       if (out.includes('"result"')) done({ ok: true });
     });
     child.stderr.on('data', chunk => { err += chunk; });
-    child.on('exit', code => done({ ok: false, why: `exited with ${code}: ${(err.match(/SQLITE_\w+[^"\n]*/) || [err.slice(-200)])[0]}` }));
+    // The reason names the first SQLite error and carries the tail of what
+    // the server logged, so a failure on a runner says at which step it died.
+    child.on('exit', code => {
+      const first = (err.match(/SQLITE_\w+[^"\n]*/) || [err.slice(-200)])[0];
+      const tail = err.trim().split('\n').slice(-6).map(line => '      ' + line).join('\n');
+      done({ ok: false, why: `exited with ${code}: ${first}\n    server log tail:\n${tail}` });
+    });
   });
   server.stderr = () => err;
   child.stdin.write(JSON.stringify({

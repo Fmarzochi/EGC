@@ -388,6 +388,31 @@ export function getMemoryDbDir(): string {
   return path.join(resolveHome(), '.egc', 'memory');
 }
 
+// SQLite refuses a write at once, busy handler aside, when the connection that
+// asks still holds a read transaction: a statement of the start stepped to a
+// row and not yet finalized by the driver, which finalizes on its own thread,
+// leaves one open for a moment, and another process writing at that moment
+// turned the start into a fatal error. The migrations are idempotent, so a
+// start that meets a busy store at them tries again for a short while.
+const MIGRATION_BUSY_ATTEMPTS = 20;
+const MIGRATION_BUSY_RETRY_MS = 250;
+
+function isBusyError(error: unknown): boolean {
+  const failure = error as { code?: string; message?: string } | null;
+  return failure?.code === 'SQLITE_BUSY' || /SQLITE_BUSY|database is locked/.test(String(failure?.message ?? ''));
+}
+
+async function runMigrationsWaiting(db: Database, dbDir: string, attempt = 1): Promise<void> {
+  try {
+    await runMigrations(db, dbDir);
+  } catch (error) {
+    if (!isBusyError(error) || attempt >= MIGRATION_BUSY_ATTEMPTS) throw error;
+    log('WARN', 'The store was busy at the migrations; trying again', { attempt });
+    await new Promise(resolve => setTimeout(resolve, MIGRATION_BUSY_RETRY_MS));
+    await runMigrationsWaiting(db, dbDir, attempt + 1);
+  }
+}
+
 let dbInstance: Database | null = null;
 let dbInitPromise: Promise<Database> | null = null;
 
@@ -413,7 +438,7 @@ export async function getDb(): Promise<Database> {
       await dbInstance.exec('PRAGMA synchronous = NORMAL;');
       await dbInstance.exec('PRAGMA foreign_keys = ON;');
 
-      await runMigrations(dbInstance, dbDir);
+      await runMigrationsWaiting(dbInstance, dbDir);
       await rekeyProjectRecords(dbInstance);
       return dbInstance;
     } catch (error) {
