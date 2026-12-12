@@ -26,14 +26,19 @@ const TOOL = path.join(REPO_ROOT, '.opencode', 'dist', 'tools', 'git-summary.js'
 const DEFAULT_DEPTH = 5;
 
 // The build is made when the compiled tool is missing or older than its
-// source, so the suite never judges a stale artifact; a machine without the
-// OpenCode peer cannot build and skips.
+// source, so the suite never judges a stale artifact. A machine without the
+// OpenCode peer cannot build and skips, unless EGC_OPENCODE_BUILD=required
+// says the build has to exist, as the CI does, and then the suite fails.
 function ensureBuilt() {
   const stale = !fs.existsSync(TOOL) || fs.statSync(SOURCE).mtimeMs > fs.statSync(TOOL).mtimeMs;
   if (!stale) return true;
   const build = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'build-opencode.js')], { cwd: REPO_ROOT, encoding: 'utf8' });
   const output = `${build.stdout || ''}${build.stderr || ''}`;
   if (/SKIP: build-opencode/.test(output)) {
+    if (process.env.EGC_OPENCODE_BUILD === 'required') {
+      console.error('[FAIL] the OpenCode build is required here and the plugin peer is not installed (npm ci in .opencode)');
+      process.exit(1);
+    }
     console.log('[SKIP] the OpenCode build cannot be made here (the plugin peer is not installed)');
     return false;
   }
@@ -124,6 +129,12 @@ async function main() {
       const result = await summary(tool, dir, { includeDiff: true, baseBranch: base });
       assert.strictEqual(fs.existsSync(marker), false, 'the substitution ran');
       assert.strictEqual(result.branchDiff, `unable to diff against ${base}`);
+    });
+    it('a base branch that git would expand to another name is refused', async () => {
+      // The previous checkout of the fixture is main, so git check-ref-format
+      // takes @{-1} and prints main: not the name given, so no diff runs.
+      const result = await summary(tool, dir, { includeDiff: true, baseBranch: '@{-1}' });
+      assert.strictEqual(result.branchDiff, refused('@{-1}'));
     });
     it('a base branch that is a branch still diffs', async () => {
       const result = await summary(tool, dir, { includeDiff: true, baseBranch: 'main' });

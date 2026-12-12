@@ -9,7 +9,7 @@ import { execFileSync } from "child_process"
 
 const DEFAULT_DEPTH = 5
 const MAX_DEPTH = 1000
-const MAX_BRANCH_NAME_LENGTH = 255
+const MAX_BRANCH_NAME_LENGTH = 4096
 
 const gitSummaryTool: ToolDefinition = tool({
   description:
@@ -64,16 +64,18 @@ function positiveDepth(value: number | undefined): number {
   return Math.min(value, MAX_DEPTH)
 }
 
-// An empty name or one over 255 characters is refused here; the rest is
-// judged by git check-ref-format --branch, run without a shell with the name
-// as one argument, which refuses spaces, control characters, "..", "@{", a
-// leading "-" and every other form git does not take as a branch. A name it
-// takes may still carry shell punctuation, which is harmless without a shell.
+// An empty name, or one longer than an argument should be, is refused here;
+// the rest is judged by git check-ref-format --branch, run without a shell
+// with the name as one argument, which refuses spaces, control characters,
+// "..", "@{", a leading "-" and every other form git does not take as a
+// branch, and which prints the name it took: a value it expands (the
+// previous checkout, "@{-1}") comes back as another name and is refused too.
+// A name it takes may still carry shell punctuation, harmless without a shell.
 function isBranchName(name: string, cwd: string): boolean {
   if (name.length === 0 || name.length > MAX_BRANCH_NAME_LENGTH) return false
   try {
-    execFileSync("git", ["check-ref-format", "--branch", name], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }) // NOSONAR typescript:S4036: git is resolved through PATH, the contract of every git call of the repository
-    return true
+    const taken = execFileSync("git", ["check-ref-format", "--branch", name], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim() // NOSONAR typescript:S4036: git is resolved through PATH, the contract of every git call of the repository
+    return taken === name
   } catch {
     return false
   }
