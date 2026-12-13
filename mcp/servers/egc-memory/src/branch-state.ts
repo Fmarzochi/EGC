@@ -164,13 +164,63 @@ export function trustedGitPath(p: string, trust: GitTrust = {}): string | null {
   return project === repoRoot || project.startsWith(withTrailingSeparator(repoRoot)) ? canonical : null;
 }
 
+// The two questions the identity of a project asks the filesystem: whether a
+// path is there and what its canonical form is. The live probes ask every
+// time. The memoized ones serve a pass over many documents: each path is
+// asked once, and a directory found missing answers for everything under it,
+// so the answers are the ones of the live probes at a fraction of the
+// lookups. On a machine where the paths of another machine fall under an
+// automounted directory (macOS mounts /home that way) each lookup costs some
+// milliseconds, and a sync of a thousand documents walked up from every one
+// of them twice: ninety seconds inside the server, against two on the
+// machine the paths belong to.
+export interface PathProbes {
+  exists(target: string): boolean;
+  realpath(target: string): string | null;
+}
+
+export const LIVE_PROBES: PathProbes = {
+  exists: target => fs.existsSync(target),
+  realpath: target => {
+    try {
+      return fs.realpathSync.native(target);
+    } catch {
+      return null;
+    }
+  },
+};
+
+export function memoizedProbes(base: PathProbes = LIVE_PROBES): PathProbes {
+  const present = new Map<string, boolean>();
+  const canonical = new Map<string, string | null>();
+  const exists = (target: string): boolean => {
+    const resolved = path.resolve(target);
+    const known = present.get(resolved);
+    if (known !== undefined) return known;
+    const parent = path.dirname(resolved);
+    // Nothing is under a directory that is not there.
+    const answer = parent !== resolved && !exists(parent) ? false : base.exists(resolved);
+    present.set(resolved, answer);
+    return answer;
+  };
+  const realpath = (target: string): string | null => {
+    const resolved = path.resolve(target);
+    const known = canonical.get(resolved);
+    if (known !== undefined) return known;
+    const answer = exists(resolved) ? base.realpath(resolved) : null;
+    canonical.set(resolved, answer);
+    return answer;
+  };
+  return { exists, realpath };
+}
+
 // Branch detection reads .git/HEAD instead of spawning git: no PATH
 // lookup and it works on machines without git installed.
-function findGitDir(startPath: string): string | null {
+function findGitDir(startPath: string, probes: PathProbes = LIVE_PROBES): string | null {
   let current = path.resolve(startPath);
   for (;;) {
     const candidate = path.join(current, '.git');
-    if (fs.existsSync(candidate)) return candidate;
+    if (probes.exists(candidate)) return candidate;
     const parent = path.dirname(current);
     if (parent === current) return null;
     current = parent;
@@ -220,8 +270,8 @@ function readFileNoFollow(filePath: string): string | null {
 // yes/no check: every read opens the original, unresolved path with
 // O_NOFOLLOW, which refuses a symlinked final component outright, including
 // one pointing at another trusted .git.
-function resolveGitDir(projectPath: string): string | null {
-  let gitDir = findGitDir(projectPath);
+function resolveGitDir(projectPath: string, probes: PathProbes = LIVE_PROBES): string | null {
+  let gitDir = findGitDir(projectPath, probes);
   if (!gitDir || !trustedGitPath(gitDir, { project: projectPath })) return null;
   // Narrows the directory-component case too, though only for gitDir
   // itself: a link here never reaches the opens below (gitDir is only
@@ -291,10 +341,10 @@ export function detectOriginRemote(projectPath: string): string | null {
 // them, null each when absent, both null outside a repository or when the
 // config cannot be read. Read from the config file, like HEAD: no git on
 // PATH is needed.
-export function detectRemoteUrls(projectPath: string): RemoteUrls {
+export function detectRemoteUrls(projectPath: string, probes: PathProbes = LIVE_PROBES): RemoteUrls {
   const none: RemoteUrls = { origin: null, upstream: null };
   try {
-    const gitDir = resolveGitDir(projectPath);
+    const gitDir = resolveGitDir(projectPath, probes);
     if (!gitDir) return none;
     const commonDir = resolveCommonDir(gitDir);
     if (!commonDir) return none;
@@ -512,19 +562,15 @@ function remoteKey(identity: string): string {
 // directory that holds .git, in its canonical form, so a call from a
 // subdirectory of the checkout, or through a link to it, yields the same
 // identity; the path itself outside a repository.
-function repositoryRoot(projectPath: string): string {
-  const gitDir = findGitDir(projectPath);
+function repositoryRoot(projectPath: string, probes: PathProbes = LIVE_PROBES): string {
+  const gitDir = findGitDir(projectPath, probes);
   const root = gitDir ? path.dirname(gitDir) : projectPath;
-  try {
-    return fs.realpathSync.native(root);
-  } catch {
-    return root;
-  }
+  return probes.realpath(root) ?? root;
 }
 
-export function projectIdentity(projectPath: string): ProjectIdentity {
-  const root = repositoryRoot(projectPath);
-  const urls = detectRemoteUrls(projectPath);
+export function projectIdentity(projectPath: string, probes: PathProbes = LIVE_PROBES): ProjectIdentity {
+  const root = repositoryRoot(projectPath, probes);
+  const urls = detectRemoteUrls(projectPath, probes);
   const upstream = normalizeRemoteUrl(urls.upstream || '', root);
   const origin = normalizeRemoteUrl(urls.origin || '', root);
   // An upstream whose url is no address names nothing: the origin then names

@@ -267,6 +267,51 @@ async function runTests() {
         assert.ok(envelope.openEnvelope(fs.readFileSync(path.join(syncDir, sharedSeventh), 'utf8'), teamKey, sharedSeventh).includes('legacy behind a planted link'));
       }
     });
+
+    run('the memoized probes ask the filesystem once per path, nothing under a directory the machine does not have, and change no identity', () => {
+      const counted = { exists: 0, realpath: 0 };
+      const base = {
+        exists: target => { counted.exists += 1; return fs.existsSync(target); },
+        realpath: target => { counted.realpath += 1; try { return fs.realpathSync.native(target); } catch { return null; } },
+      };
+      const probes = branchState.memoizedProbes(base);
+      const elsewhere = path.join(path.parse(dir).root, `nowhere-${crypto.randomBytes(4).toString('hex')}`, 'felipe', 'Projetos');
+      const foreign = Array.from({ length: 300 }, (_, i) => path.join(elsewhere, `project-${i}`));
+      for (const projectPath of foreign) {
+        assert.deepStrictEqual(branchState.projectIdentity(projectPath, probes), branchState.projectIdentity(projectPath), `the identity of ${projectPath} is the same with the memo`);
+      }
+      assert.ok(counted.exists <= 3, `three hundred foreign paths cost at most three lookups, not ${counted.exists}`);
+      assert.strictEqual(counted.realpath, 0, 'no canonical form is asked for a path that is not there');
+      const inside = path.join(repoA, 'src', 'deep');
+      fs.mkdirSync(inside, { recursive: true });
+      for (const projectPath of [repoA, inside, path.join(dir, 'not-a-repo')]) {
+        assert.deepStrictEqual(branchState.projectIdentity(projectPath, probes), branchState.projectIdentity(projectPath), `the identity of ${projectPath} is the same with the memo`);
+      }
+      assert.strictEqual(branchState.projectIdentity(repoA, probes).kind, 'remote', 'a repository of this machine is still named by its remote');
+    });
+
+    run('the staging of two hundred legacy documents of another machine costs a handful of lookups, not a walk per document', () => {
+      const stateC = path.join(dir, 'home-c', '.egc', 'state');
+      const elsewhere = path.join(path.parse(dir).root, `nowhere-${crypto.randomBytes(4).toString('hex')}`, 'ana', 'Projects');
+      for (let i = 0; i < 200; i += 1) {
+        const projectPath = path.join(elsewhere, `project-${i}`);
+        writeSealed(encryption, path.join(stateC, `${branchState.projectSlug(projectPath)}.md`), doc(projectPath, '2026-12-01T08:00:00.000Z', `document ${i} of another machine`), keyA);
+      }
+      const realExists = fs.existsSync;
+      let walks = 0;
+      fs.existsSync = target => {
+        if (String(target).endsWith(`${path.sep}.git`)) walks += 1;
+        return realExists(target);
+      };
+      let staged;
+      try {
+        staged = teamSync.stageTeamState(stateC, path.join(dir, 'sync-c', 'state'), teamKey, keyA);
+      } finally {
+        fs.existsSync = realExists;
+      }
+      assert.strictEqual(staged, 200, 'every document is staged as it is');
+      assert.ok(walks <= 6, `two hundred documents asked for a .git ${walks} times; the walk per document asked more than a thousand`);
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
