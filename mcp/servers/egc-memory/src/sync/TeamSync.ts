@@ -10,7 +10,8 @@ import type { Database } from 'sqlite';
 import { RECORDS_DIR, collectRecords, machineLabel, mergeRecords, stageRecords } from './records';
 import { isEncrypted, loadOrCreateEncKey, readPrivateKeyFile, readStateFile, writeStateFile } from '../encryption';
 import { loadOrCreateKey as loadOrCreateIntegrityKey, writeHmac } from '../integrity';
-import { branchStateKey, projectIdentity, projectSlug } from '../branch-state';
+import { branchStateKey, memoizedProbes, projectIdentity, projectSlug } from '../branch-state';
+import type { PathProbes } from '../branch-state';
 import { TEAM_MARKER_FILE, generateTeamKey, markerMatches, openEnvelope, parseTeamKey, sealEnvelope, teamKeyMarker } from './envelope';
 import { canonicalForm, mergeStateDocuments } from './merge-sections';
 import { ACL_WARNING, makePrivate } from './private-path';
@@ -739,7 +740,7 @@ export function mergeTeamStateFrom(syncStateDir: string, localStateDir: string, 
   // next to the state): both are retired from the shared tree and never
   // written locally.
   for (const stray of entries.files.filter(file => isSidecar(file) || isHiddenEntry(file, syncStateDir))) removeSyncFile(stray);
-  const context: MergeContext = { syncStateDir, localStateDir, teamKey, personalKey, integrityKey, outcome, legacy: indexLegacyDocuments(localStateDir, personalKey) };
+  const context: MergeContext = { syncStateDir, localStateDir, teamKey, personalKey, integrityKey, outcome, legacy: indexLegacyDocuments(localStateDir, personalKey, memoizedProbes()) };
   for (const syncFile of entries.files.filter(file => isStateDocument(file) && !isHiddenEntry(file, syncStateDir))) mergeOneSyncFile(syncFile, context);
   // A team sync never removes a local state file: a file absent from the
   // sync repo may be one this machine created and has not pushed yet, and
@@ -794,7 +795,7 @@ function keyedDocumentName(fileName: string, branch: string | null): string {
 // the team key can still learn, by naming a path, the key of a repository
 // this machine has there; the signature per member of #2056 is what closes
 // that.
-function legacySharedPath(relativePath: string, plaintext: string): string | null {
+function legacySharedPath(relativePath: string, plaintext: string, probes: PathProbes): string | null {
   const { project, branch } = documentHeader(plaintext);
   if (!project) return null;
   const segments = relativePath.split(path.sep);
@@ -802,7 +803,7 @@ function legacySharedPath(relativePath: string, plaintext: string): string | nul
   const isLegacyDir = segments.length === 2 && segments[0] === slug;
   const isLegacyFlat = segments.length === 1 && segments[0] === `${slug}.md`;
   if (!isLegacyDir && !isLegacyFlat) return null;
-  const identity = projectIdentity(project);
+  const identity = projectIdentity(project, probes);
   if (identity.kind !== 'remote') return null;
   const name = isLegacyDir ? keyedDocumentName(segments[1], branch) : `${branchStateKey(branch || 'main')}.md`;
   return path.join(identity.key, name);
@@ -812,8 +813,8 @@ function legacySharedPath(relativePath: string, plaintext: string): string | nul
 // a document of the versions before the remote identity, so the other
 // machines read it for their own checkouts; null when the keyed document
 // that supersedes it exists locally, since that one carries the state.
-export function sharedRelativePath(localStateDir: string, relativePath: string, plaintext: string): string | null {
-  const shared = legacySharedPath(relativePath, plaintext);
+export function sharedRelativePath(localStateDir: string, relativePath: string, plaintext: string, probes: PathProbes = memoizedProbes()): string | null {
+  const shared = legacySharedPath(relativePath, plaintext, probes);
   if (shared === null) return relativePath;
   return keyedDocumentExists(localStateDir, shared) ? null : shared;
 }
@@ -835,7 +836,7 @@ function keyedDocumentExists(localStateDir: string, shared: string): boolean {
 // they are shared under, so a keyed document arriving from another machine
 // merges with the local legacy one instead of shadowing it unread. Two
 // legacy documents of one repository (two checkouts) are merged into one.
-function indexLegacyDocuments(localStateDir: string, personalKey: Buffer): Map<string, LegacyDocument> {
+function indexLegacyDocuments(localStateDir: string, personalKey: Buffer, probes: PathProbes): Map<string, LegacyDocument> {
   const index = new Map<string, LegacyDocument>();
   if (!fs.existsSync(localStateDir)) return index;
   for (const file of walkEntries(localStateDir).files) {
@@ -846,7 +847,7 @@ function indexLegacyDocuments(localStateDir: string, personalKey: Buffer): Map<s
     } catch {
       continue;
     }
-    const shared = legacySharedPath(path.relative(localStateDir, file), content);
+    const shared = legacySharedPath(path.relative(localStateDir, file), content, probes);
     if (shared === null) continue;
     const previous = index.get(shared);
     index.set(shared, { file, content: previous ? mergeStateDocuments(previous.content, content) : content });
@@ -862,7 +863,7 @@ function indexLegacyDocuments(localStateDir: string, personalKey: Buffer): Map<s
 // The bytes a push already carries: one ledger across the trees staged for
 // the same push, so the cap of a push holds for all of them together.
 export interface StagingLedger { stagedBytes: number }
-type StageContext = { localStateDir: string; syncStateDir: string; teamKey: Buffer; personalKey: Buffer; keep: ReadonlySet<string>; refused: StagingRefusal[]; limits: StagingLimits; ledger: StagingLedger };
+type StageContext = { localStateDir: string; syncStateDir: string; teamKey: Buffer; personalKey: Buffer; keep: ReadonlySet<string>; refused: StagingRefusal[]; limits: StagingLimits; ledger: StagingLedger; probes: PathProbes };
 
 // Why a document may not leave: a secret shape in it, a size above the cap
 // of one document, or a push already at its cap. Null when it may leave.
@@ -889,7 +890,7 @@ function collectDocuments(context: StageContext): Map<string, string> {
     } catch {
       continue;
     }
-    const sharedPath = sharedRelativePath(context.localStateDir, path.relative(context.localStateDir, localFile), plaintext);
+    const sharedPath = sharedRelativePath(context.localStateDir, path.relative(context.localStateDir, localFile), plaintext, context.probes);
     if (sharedPath === null || context.keep.has(sharedPath)) continue;
     const already = byPath.get(sharedPath);
     byPath.set(sharedPath, already === undefined ? plaintext : mergeStateDocuments(already, plaintext));
@@ -948,7 +949,8 @@ export function stageTeamState(localStateDir: string, syncStateDir: string, team
   if (linkedSync) throw new Error(`the sync state tree is a link at ${linkedSync} and is not written`);
   if (!fs.existsSync(localStateDir)) return 0;
 
-  const context: StageContext = { localStateDir, syncStateDir, teamKey, personalKey, keep, refused: refusals, limits, ledger };
+  // One memo of the filesystem lookups for the whole pass (memoizedProbes).
+  const context: StageContext = { localStateDir, syncStateDir, teamKey, personalKey, keep, refused: refusals, limits, ledger, probes: memoizedProbes() };
   return sealDocuments(collectDocuments(context), context);
 }
 
