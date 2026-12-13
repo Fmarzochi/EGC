@@ -59,6 +59,10 @@ function get(db, sql) {
   return new Promise((resolve, reject) => db.get(sql, (err, row) => (err ? reject(err) : resolve(row))));
 }
 
+function all(db, sql) {
+  return new Promise((resolve, reject) => db.all(sql, (err, rows) => (err ? reject(err) : resolve(rows))));
+}
+
 function close(db) {
   return new Promise(resolve => db.close(() => resolve()));
 }
@@ -404,6 +408,18 @@ async function recordColumnsCase(home) {
       assert.strictEqual((await countRecordId(after)).n, 1, 'record_id is back after the start');
       assert.strictEqual((await countRecordIndex(after)).n, 1, 'the index of record_id is back after the start, so the rest of the migration ran again');
       assert.strictEqual((await countMarker(after)).n, 1, 'the marker of migration 15 is written again');
+      // Every column of the records, the ones never dropped included.
+      const expected = {
+        decisions: ['record_id', 'project_key', 'machine_label'],
+        lessons: ['project_key', 'machine_label'],
+        working_memory: ['project_key', 'machine_label', 'updated_at'],
+      };
+      for (const [table, columns] of Object.entries(expected)) {
+        const present = (await all(after, `SELECT name FROM pragma_table_info('${table}')`)).map(row => row.name);
+        for (const column of columns) {
+          assert.ok(present.includes(column), `${table}.${column} is in place after the start`);
+        }
+      }
     } finally {
       await close(after);
     }
