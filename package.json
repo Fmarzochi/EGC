@@ -96,8 +96,10 @@
   "dependencies": {
     "@iarna/toml": "^2.2.5",
     "@modelcontextprotocol/sdk": "^1.32.1",
+    "@nats-io/transport-node": "~3.4.0",
     "ajv": "^8.12.0",
     "argparse": "^3.0.3",
+    "bonjour-service": "^1.4.4",
     "js-yaml": "^5.5.0",
     "simple-git": "^4.0.2",
     "sql.js": "^1.15.1",
