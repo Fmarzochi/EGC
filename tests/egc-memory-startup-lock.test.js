@@ -365,6 +365,48 @@ async function resumedMigrationCase(home) {
   }
 }
 
+// Drops a column of migration 15 from a migrated store, the marker left in
+// place (the shape a build of the branch that added the columns left, before
+// the list grew), and starts a server on it: the columns the team sync reads
+// are checked at every start, so the column is back and the marker stays.
+// Returns the count of failures, 0 or 1.
+async function recordColumnsCase(home) {
+  const name = 'a start puts back a column of migration 15 that a migrated store lost, so the sync that reads it works again';
+  const dbPath = path.join(home, '.egc', 'memory', 'state.db');
+  const countColumn = db => get(db, "SELECT COUNT(*) AS n FROM pragma_table_info('working_memory') WHERE name = 'updated_at'");
+  let server = null;
+  try {
+    const store = new sqlite3.Database(dbPath);
+    store.configure('busyTimeout', 5000);
+    try {
+      await exec(store, 'ALTER TABLE working_memory DROP COLUMN updated_at');
+      assert.strictEqual((await countColumn(store)).n, 0, 'the column is gone before the start');
+    } finally {
+      await close(store);
+    }
+    server = startServer(home);
+    const result = await server.answered;
+    assert.ok(result.ok, result.why);
+    const after = new sqlite3.Database(dbPath);
+    after.configure('busyTimeout', 5000);
+    try {
+      assert.strictEqual((await countColumn(after)).n, 1, 'the column is back after the start');
+      const marker = await get(after, 'SELECT COUNT(*) AS n FROM schema_migrations WHERE version = 15');
+      assert.strictEqual(marker.n, 1, 'the marker of migration 15 stays');
+    } finally {
+      await close(after);
+    }
+    console.log(`  PASS ${name}`);
+    return 0;
+  } catch (error) {
+    console.log(`  FAIL ${name}`);
+    console.log(`    ${error.message}`);
+    return 1;
+  } finally {
+    if (server) await server.answered.catch(() => undefined);
+  }
+}
+
 async function main() {
   console.log('\n=== Testing egc-memory startup against a held store lock ===\n');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-startup-lock-'));
@@ -421,6 +463,14 @@ async function main() {
     } else {
       skipped += 1;
       console.log('  SKIP the resumed migration case: it needs the store the first case makes');
+    }
+    // The same store, one column of the records taken away under its marker.
+    if (firstFailed === 0) {
+      ran += 1;
+      failed += await recordColumnsCase(home);
+    } else {
+      skipped += 1;
+      console.log('  SKIP the record columns case: it needs the store the first case makes');
     }
   } finally {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
