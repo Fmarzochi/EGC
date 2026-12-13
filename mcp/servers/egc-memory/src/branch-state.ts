@@ -226,6 +226,10 @@ export const LIVE_PROBES: PathProbes = {
 // before the `..` and path.resolve does not, so no parent is inferred for it.
 const DOT_DOT_SEGMENT = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 
+// A trailing separator, or a trailing dot after one, asks for a directory:
+// a file answers ENOTDIR to it, and path.resolve would drop the question.
+const TRAILING_DIRECTORY = /[\\/]\.?$/;
+
 export function memoizedProbes(base: PathProbes = LIVE_PROBES): PathProbes {
   const presences = new Map<string, PathPresence>();
   const canonical = new Map<string, string | null>();
@@ -250,11 +254,15 @@ export function memoizedProbes(base: PathProbes = LIVE_PROBES): PathProbes {
       const parent = path.dirname(key);
       remember(key, parent !== key && presences.get(parent) === 'missing' ? 'missing' : base.presence(key));
     }
-    return presences.get(resolved) ?? 'unknown';
+    const answer = presences.get(resolved) ?? 'unknown';
+    if (answer === 'missing' || !TRAILING_DIRECTORY.test(target) || path.dirname(resolved) === resolved) return answer;
+    const asDirectory = `${resolved}${path.sep}`;
+    return presences.get(asDirectory) ?? remember(asDirectory, base.presence(asDirectory));
   };
   const realpath = (target: string): string | null => {
     if (!target || isForeignOsPath(target)) return null;
-    const key = DOT_DOT_SEGMENT.test(target) ? target : path.resolve(target);
+    const resolved = DOT_DOT_SEGMENT.test(target) ? target : path.resolve(target);
+    const key = resolved !== target && TRAILING_DIRECTORY.test(target) && path.dirname(resolved) !== resolved ? `${resolved}${path.sep}` : resolved;
     const known = canonical.get(key);
     if (known !== undefined) return known;
     const answer = presence(target) === 'missing' ? null : base.realpath(key);
@@ -624,14 +632,18 @@ export function projectIdentity(projectPath: string, probes: PathProbes = LIVE_P
   const identities = probes.identities;
   const remembered = identities?.get(projectPath);
   if (remembered) return remembered;
-  // A path inside a repository already met takes the identity of its root:
-  // the remote names the repository, not the directory within it, so the
-  // git config is read once per repository and not once per document.
-  const repoRoot = identities ? repositoryRoot(projectPath, probes) : projectPath;
-  const byRoot = repoRoot !== projectPath ? identities?.get(repoRoot) : undefined;
-  const identity = byRoot?.kind === 'remote' ? byRoot : freshIdentity(projectPath, probes);
+  // A path inside a repository already met takes the identity of its root
+  // once the same checks that read the repository accept the path (a link
+  // that leaves the checkout does not pass them): the remote names the
+  // repository, not the directory within it, so the git config is read once
+  // per repository and not once per document.
+  const gitDir = identities ? findGitDir(projectPath, probes) : null;
+  const foundRoot = gitDir ? path.dirname(gitDir) : null;
+  const repoRoot = foundRoot ? (probes.realpath(foundRoot) ?? foundRoot) : null;
+  const byRoot = repoRoot && repoRoot !== projectPath ? identities?.get(repoRoot) : undefined;
+  const identity = byRoot?.kind === 'remote' && resolveGitDir(projectPath, probes) ? byRoot : freshIdentity(projectPath, probes);
   identities?.set(projectPath, identity);
-  if (identity.kind === 'remote') identities?.set(repoRoot, identity);
+  if (repoRoot && identity.kind === 'remote') identities?.set(repoRoot, identity);
   return identity;
 }
 

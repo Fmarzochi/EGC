@@ -351,6 +351,7 @@ async function runTests() {
     if (process.platform !== 'win32') {
       run('a path with a .. segment is asked as it is, so a link before the .. resolves as the kernel resolves it', () => {
         const probes = branchState.memoizedProbes();
+        branchState.projectIdentity(repoA, probes);
         const link = path.join(dir, 'link');
         fs.symlinkSync(path.join(repoA, 'src'), link);
         const throughLink = `${link}${path.sep}..`;
@@ -360,6 +361,15 @@ async function runTests() {
         assert.strictEqual(probes.exists(readme), branchState.LIVE_PROBES.exists(readme), 'existence through the link and the .. is the one of the filesystem');
         assert.strictEqual(probes.exists(readme), true, 'the README of the repository is found through the link');
         assert.strictEqual(probes.realpath(readme), branchState.LIVE_PROBES.realpath(readme), 'the canonical form is the one of the filesystem');
+        const escaped = path.join(repoA, 'escaped-link');
+        fs.symlinkSync(path.join(dir, 'home'), escaped);
+        assert.deepStrictEqual(branchState.projectIdentity(escaped, probes), branchState.projectIdentity(escaped), 'a link inside the repository that points outside keeps the identity the live probes give, which is the one of the root under the home or the temp directory, not a guess from the memo');
+        const fileAsDirectory = `${path.join(repoA, 'README.md')}${path.sep}`;
+        assert.strictEqual(probes.presence(fileAsDirectory), branchState.LIVE_PROBES.presence(fileAsDirectory), 'a file asked with a trailing separator answers as the filesystem answers');
+        assert.strictEqual(probes.exists(fileAsDirectory), false, 'a file is not a directory');
+        assert.strictEqual(probes.realpath(fileAsDirectory), null, 'a file asked as a directory has no canonical form');
+        const directoryWithSeparator = `${repoA}${path.sep}`;
+        assert.strictEqual(probes.realpath(directoryWithSeparator), branchState.LIVE_PROBES.realpath(directoryWithSeparator), 'a directory asked with a trailing separator keeps its canonical form');
       });
     }
 
