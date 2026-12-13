@@ -180,9 +180,10 @@ export type PathPresence = 'present' | 'missing' | 'unknown';
 export interface PathProbes {
   exists(target: string): boolean;
   realpath(target: string): string | null;
-  // Present, not there (ENOENT, ENOTDIR), or not to be told: a directory this
-  // account may traverse but not read, a sandbox that refuses stat above the
-  // workspace. Only a path that is not there answers for what lies under it.
+  // Present, not there (ENOENT, ENOTDIR), or not to be told: a sandbox that
+  // refuses stat above the workspace, an ancestor whose attributes may not be
+  // read while the path through it may. Only a path that is not there answers
+  // for what lies under it.
   presence(target: string): PathPresence;
   // The identities computed with these probes, for a pass that meets the
   // same project in document after document; the live probes keep none.
@@ -198,7 +199,7 @@ export function isForeignOsPath(target: string): boolean {
 }
 
 function livePresence(target: string): PathPresence {
-  if (isForeignOsPath(target)) return 'missing';
+  if (!target || isForeignOsPath(target)) return 'missing';
   try {
     fs.statSync(target);
     return 'present';
@@ -209,9 +210,9 @@ function livePresence(target: string): PathPresence {
 }
 
 export const LIVE_PROBES: PathProbes = {
-  exists: target => !isForeignOsPath(target) && fs.existsSync(target),
+  exists: target => Boolean(target) && !isForeignOsPath(target) && fs.existsSync(target),
   realpath: target => {
-    if (isForeignOsPath(target)) return null;
+    if (!target || isForeignOsPath(target)) return null;
     try {
       return fs.realpathSync.native(target);
     } catch {
@@ -266,7 +267,7 @@ export function memoizedProbes(base: PathProbes = LIVE_PROBES): PathProbes {
 // Branch detection reads .git/HEAD instead of spawning git: no PATH
 // lookup and it works on machines without git installed.
 function findGitDir(startPath: string, probes: PathProbes = LIVE_PROBES): string | null {
-  if (isForeignOsPath(startPath)) return null;
+  if (!startPath || isForeignOsPath(startPath)) return null;
   let current = path.resolve(startPath);
   for (;;) {
     const candidate = path.join(current, '.git');
@@ -613,17 +614,24 @@ function remoteKey(identity: string): string {
 // subdirectory of the checkout, or through a link to it, yields the same
 // identity; the path itself outside a repository.
 function repositoryRoot(projectPath: string, probes: PathProbes = LIVE_PROBES): string {
-  if (isForeignOsPath(projectPath)) return projectPath;
+  if (!projectPath || isForeignOsPath(projectPath)) return projectPath;
   const gitDir = findGitDir(projectPath, probes);
   const root = gitDir ? path.dirname(gitDir) : projectPath;
   return probes.realpath(root) ?? root;
 }
 
 export function projectIdentity(projectPath: string, probes: PathProbes = LIVE_PROBES): ProjectIdentity {
-  const remembered = probes.identities?.get(projectPath);
+  const identities = probes.identities;
+  const remembered = identities?.get(projectPath);
   if (remembered) return remembered;
-  const identity = freshIdentity(projectPath, probes);
-  probes.identities?.set(projectPath, identity);
+  // A path inside a repository already met takes the identity of its root:
+  // the remote names the repository, not the directory within it, so the
+  // git config is read once per repository and not once per document.
+  const repoRoot = identities ? repositoryRoot(projectPath, probes) : projectPath;
+  const byRoot = repoRoot !== projectPath ? identities?.get(repoRoot) : undefined;
+  const identity = byRoot?.kind === 'remote' ? byRoot : freshIdentity(projectPath, probes);
+  identities?.set(projectPath, identity);
+  if (identity.kind === 'remote') identities?.set(repoRoot, identity);
   return identity;
 }
 

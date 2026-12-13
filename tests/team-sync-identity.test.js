@@ -305,6 +305,7 @@ async function runTests() {
       }
       const first = branchState.projectIdentity(repoA, probes);
       assert.strictEqual(first.kind, 'remote', 'a repository of this machine is still named by its remote');
+      assert.strictEqual(branchState.projectIdentity(inside, probes), first, 'a subdirectory of the repository takes the identity object of its root, so the git config is read once per repository');
       assert.strictEqual(counted.realpath, 1, 'the root of the repository is canonicalized once for the checkout and its subdirectory');
       const before = { ...counted };
       for (const projectPath of [...known, ...foreign.slice(0, 20)]) branchState.projectIdentity(projectPath, probes);
@@ -317,19 +318,18 @@ async function runTests() {
       const foreign = process.platform === 'win32'
         ? Array.from({ length: 50 }, (_, i) => `/home/ana/Projects/project-${i}`)
         : Array.from({ length: 50 }, (_, i) => `C:\\Users\\ana\\Projects\\project-${i}`);
-      for (const projectPath of foreign) {
+      for (const projectPath of [...foreign, '']) {
         const identity = branchState.projectIdentity(projectPath, probes);
-        assert.deepStrictEqual(identity, { key: branchState.projectSlug(projectPath), kind: 'path', remote: null }, `${projectPath} keeps the identity of its slug`);
+        assert.deepStrictEqual(identity, { key: branchState.projectSlug(projectPath), kind: 'path', remote: null }, `"${projectPath}" keeps the identity of its slug`);
         assert.deepStrictEqual(branchState.projectIdentity(projectPath), identity, 'the live probes agree');
         assert.strictEqual(probes.presence(projectPath), 'missing', 'asked directly, the path is not there');
         assert.strictEqual(probes.exists(projectPath), false, 'asked directly, the path does not exist');
         assert.strictEqual(probes.realpath(projectPath), null, 'asked directly, the path has no canonical form');
       }
-      assert.strictEqual(probes.exists(''), branchState.LIVE_PROBES.exists(''), 'an empty path is not the working directory');
       assert.deepStrictEqual(counted, { presence: 0, exists: 0, realpath: 0 }, 'no lookup for a path of another operating system or an empty one');
     });
 
-    run('a directory this account may not read is not taken as missing, so a repository under it keeps its identity', () => {
+    run('a directory whose stat is refused with EACCES is not taken as missing, so a repository under it keeps its identity', () => {
       const sealed = path.join(dir, 'sealed');
       const repo = makeCheckout(dir, path.join('sealed', 'team', 'app'), 'https://example.com/Sealed/App.git');
       const live = branchState.projectIdentity(repo);
@@ -345,7 +345,7 @@ async function runTests() {
         fs.statSync = realStat;
       }
       assert.deepStrictEqual(memoized, live, 'the identity is the one of the live probes');
-      assert.strictEqual(memoized.kind, 'remote', 'the repository under the unreadable directory is still named by its remote');
+      assert.strictEqual(memoized.kind, 'remote', 'the repository under that directory is still named by its remote');
     });
 
     if (process.platform !== 'win32') {
