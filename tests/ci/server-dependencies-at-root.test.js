@@ -4,14 +4,16 @@
 // node_modules, so at runtime every module a build requires resolves from the
 // node_modules of the package root, which npm fills from the root manifest
 // alone. A dependency a server declares and the root does not is present in
-// the repository (each server installs its own) and absent from every npm
-// install: the mesh of 1.1.25 died that way on `Cannot find module
-// 'bonjour-service'` at `egc mesh serve`, `egc mesh find`, `egc team invite`
-// and `egc team join`, while every suite passed from the checkout. Each
-// dependency of a server has to be in the root manifest with the same range
-// (one version is installed for both, so the ranges have to agree), required
-// or optional as the server has it, and resolved in the root lockfile as a
-// regular install of the package brings it.
+// the repository (each server installs its own) and absent from an npm
+// install until `egc install` builds the servers on the machine, which the
+// next `npm install -g` takes away again: the mesh of 1.1.25 died that way on
+// `Cannot find module 'bonjour-service'` at `egc mesh serve`, `egc mesh find`,
+// `egc team invite` and `egc team join`, while every suite passed from the
+// checkout. Each dependency of a server has to be in the root manifest with
+// the same range (one version is installed for both, so the ranges have to
+// agree), required or optional as the server has it, and resolved in the root
+// lockfile as a plain install of the package brings it; and each server has
+// to declare the Node floor of the package, since one install serves both.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -58,10 +60,6 @@ for (const dir of SERVERS) {
   const required = server.dependencies || {};
   const optional = server.optionalDependencies || {};
 
-  tally(test(`${dir}: the server declares the Node floor of the root, since one install serves both`, () => {
-    assert.strictEqual(server.engines && server.engines.node, root.engines.node, `the server says ${server.engines && server.engines.node}, the root ${root.engines.node}`);
-  }));
-
   tally(test(`${dir}: every dependency of the server is declared at the root with the same range, required or optional as the server has it`, () => {
     const wrong = [];
     for (const [name, range] of Object.entries(required)) {
@@ -72,11 +70,12 @@ for (const dir of SERVERS) {
     for (const [name, range] of Object.entries(optional)) {
       if (!has(rootOptional, name)) wrong.push(`${name} is optional in the server and not optional at the root`);
       else if (rootOptional[name] !== range) wrong.push(`${name}: the server has optional ${range}, the root ${rootOptional[name]}`);
+      if (has(rootRequired, name)) wrong.push(`${name} is optional in the server and required at the root, so the root cannot do without what the server can`);
     }
     assert.deepStrictEqual(wrong, [], wrong.join('; '));
   }));
 
-  tally(test(`${dir}: every dependency of the server is resolved in the root lockfile as an install of the package brings it`, () => {
+  tally(test(`${dir}: every dependency of the server is resolved in the root lockfile as a plain install of the package brings it`, () => {
     const wrong = [];
     for (const name of Object.keys(required)) {
       const entry = lockPackages[`node_modules/${name}`];
@@ -86,9 +85,13 @@ for (const dir of SERVERS) {
     for (const name of Object.keys(optional)) {
       const entry = lockPackages[`node_modules/${name}`];
       if (!entry || !entry.version) wrong.push(`${name} is not resolved at node_modules/${name} in the root lockfile`);
-      else if (entry.dev) wrong.push(`${name} is resolved as a dev dependency in the root lockfile`);
+      else if (entry.dev || entry.devOptional) wrong.push(`${name} is resolved through the dev dependencies in the root lockfile, so a plain install may leave it out`);
     }
     assert.deepStrictEqual(wrong, [], wrong.join('; '));
+  }));
+
+  tally(test(`${dir}: the server declares the Node floor of the root, since one install serves both`, () => {
+    assert.strictEqual(server.engines && server.engines.node, root.engines.node, `the server says ${server.engines && server.engines.node}, the root ${root.engines.node}`);
   }));
 }
 
