@@ -635,8 +635,9 @@ export function projectIdentity(projectPath: string, probes: PathProbes = LIVE_P
   if (remembered) return remembered;
   // A path inside a repository already met takes the identity of its root
   // once the same checks that read the repository accept the path (a link
-  // that leaves a checkout outside the home and the temp directory does not
-  // pass them; under those two every .git is trusted): the remote names the
+  // that leaves a checkout outside the home and the temp directory for a place
+  // that is no repository does not pass them; a link into another repository
+  // takes that one, and under those two every .git is trusted): the remote names the
   // repository, not the directory within it, so the git config is read once
   // per repository and not once per document.
   const gitDir = identities ? findGitDir(projectPath, probes) : null;
