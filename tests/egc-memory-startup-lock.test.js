@@ -365,22 +365,32 @@ async function resumedMigrationCase(home) {
   }
 }
 
-// Drops a column of migration 15 from a migrated store, the marker left in
-// place (the shape a build of the branch that added the columns left, before
-// the list grew), and starts a server on it: the columns the team sync reads
-// are checked at every start, so the column is back and the marker stays.
-// Returns the count of failures, 0 or 1.
+// Drops two columns of migration 15 and the index of one of them from a
+// migrated store, the marker left in place (the shape a build of the branch
+// that added the columns left, before the list grew), and starts a server on
+// it: the columns the team sync reads are checked at every start, a missing
+// one takes the marker away so the rest of the migration runs again, and the
+// start leaves the columns, the index and the marker in place. Returns the
+// count of failures, 0 or 1.
 async function recordColumnsCase(home) {
-  const name = 'a start puts back a column of migration 15 that a migrated store lost, so the sync that reads it works again';
+  const name = 'a start puts back missing columns and the index of migration 15 although the marker of the migration was already recorded';
   const dbPath = path.join(home, '.egc', 'memory', 'state.db');
-  const countColumn = db => get(db, "SELECT COUNT(*) AS n FROM pragma_table_info('working_memory') WHERE name = 'updated_at'");
+  const countUpdatedAt = db => get(db, "SELECT COUNT(*) AS n FROM pragma_table_info('working_memory') WHERE name = 'updated_at'");
+  const countRecordId = db => get(db, "SELECT COUNT(*) AS n FROM pragma_table_info('decisions') WHERE name = 'record_id'");
+  const countRecordIndex = db => get(db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_decisions_record_id'");
+  const countMarker = db => get(db, 'SELECT COUNT(*) AS n FROM schema_migrations WHERE version = 15');
   let server = null;
   try {
     const store = new sqlite3.Database(dbPath);
     store.configure('busyTimeout', 5000);
     try {
+      assert.strictEqual((await countMarker(store)).n, 1, 'the marker of migration 15 is in place before the start');
       await exec(store, 'ALTER TABLE working_memory DROP COLUMN updated_at');
-      assert.strictEqual((await countColumn(store)).n, 0, 'the column is gone before the start');
+      await exec(store, 'DROP INDEX idx_decisions_record_id');
+      await exec(store, 'ALTER TABLE decisions DROP COLUMN record_id');
+      assert.strictEqual((await countUpdatedAt(store)).n, 0, 'updated_at is gone before the start');
+      assert.strictEqual((await countRecordId(store)).n, 0, 'record_id is gone before the start');
+      assert.strictEqual((await countRecordIndex(store)).n, 0, 'the index of record_id is gone before the start');
     } finally {
       await close(store);
     }
@@ -390,9 +400,10 @@ async function recordColumnsCase(home) {
     const after = new sqlite3.Database(dbPath);
     after.configure('busyTimeout', 5000);
     try {
-      assert.strictEqual((await countColumn(after)).n, 1, 'the column is back after the start');
-      const marker = await get(after, 'SELECT COUNT(*) AS n FROM schema_migrations WHERE version = 15');
-      assert.strictEqual(marker.n, 1, 'the marker of migration 15 stays');
+      assert.strictEqual((await countUpdatedAt(after)).n, 1, 'updated_at is back after the start');
+      assert.strictEqual((await countRecordId(after)).n, 1, 'record_id is back after the start');
+      assert.strictEqual((await countRecordIndex(after)).n, 1, 'the index of record_id is back after the start, so the rest of the migration ran again');
+      assert.strictEqual((await countMarker(after)).n, 1, 'the marker of migration 15 is written again');
     } finally {
       await close(after);
     }
@@ -457,20 +468,23 @@ async function main() {
     // migrations that add one taken away: the shape a start leaves when it
     // added a column and was refused at the marker. The next start, which
     // the wait above is, has to find the columns and add nothing twice.
+    let resumedFailed = 0;
     if (firstFailed === 0) {
       ran += 1;
-      failed += await resumedMigrationCase(home);
+      resumedFailed = await resumedMigrationCase(home);
+      failed += resumedFailed;
     } else {
       skipped += 1;
       console.log('  SKIP the resumed migration case: it needs the store the first case makes');
     }
-    // The same store, one column of the records taken away under its marker.
-    if (firstFailed === 0) {
+    // The same store, two columns of the records and an index taken away
+    // under their marker; it needs the store as the earlier cases left it.
+    if (firstFailed === 0 && resumedFailed === 0) {
       ran += 1;
       failed += await recordColumnsCase(home);
     } else {
       skipped += 1;
-      console.log('  SKIP the record columns case: it needs the store the first case makes');
+      console.log('  SKIP the record columns case: it needs a clean store from the earlier migration cases');
     }
   } finally {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

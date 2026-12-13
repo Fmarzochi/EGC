@@ -208,10 +208,12 @@ const RECORD_COLUMNS: readonly ColumnSpec[] = [
 
 // A column added once: a start cut short before the marker of its migration
 // finds the columns it added already, and a table created with them finds
-// nothing to add.
-async function addColumnIfMissing(db: Database, spec: ColumnSpec): Promise<void> {
+// nothing to add. What beforeAdd does runs once, right before a column is
+// added, and not at all for a column in place.
+async function addColumnIfMissing(db: Database, spec: ColumnSpec, beforeAdd?: () => Promise<void>): Promise<void> {
   const columns = await db.all<{ name: string }[]>(`PRAGMA table_info(${spec.table})`); // NOSONAR: the table is one of three fixed names
   if (columns.some(column => column.name === spec.column)) return;
+  if (beforeAdd) await beforeAdd();
   await db.exec(`ALTER TABLE ${spec.table} ADD COLUMN ${spec.column} ${spec.definition}`); // NOSONAR: names and definitions from the fixed list above
 }
 
@@ -220,8 +222,18 @@ async function addColumnIfMissing(db: Database, spec: ColumnSpec): Promise<void>
 // marker while one of them was still missing (a build of the branch that
 // added them, before the list grew) never got it, and every push of the sync
 // failed on it. Eight reads of a table description at each start pay for it.
+// A column found missing takes the marker of migration 15 away first, so the
+// rest of that migration (the record ids, their index, the project keys)
+// runs again after the columns and the marker is written only once it held;
+// a start cut short between the two leaves the marker away for the next.
 async function ensureRecordColumns(db: Database): Promise<void> {
-  await RECORD_COLUMNS.reduce((chain, spec) => chain.then(() => addColumnIfMissing(db, spec)), Promise.resolve());
+  let markerCleared = false;
+  const clearMarker = async () => {
+    if (markerCleared) return;
+    await db.run('DELETE FROM schema_migrations WHERE version = ?', [15]);
+    markerCleared = true;
+  };
+  await RECORD_COLUMNS.reduce((chain, spec) => chain.then(() => addColumnIfMissing(db, spec, clearMarker)), Promise.resolve());
 }
 
 // Migration 15: the records the team sync carries (lessons, decisions,
