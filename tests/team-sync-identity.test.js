@@ -353,10 +353,10 @@ async function runTests() {
         const probes = branchState.memoizedProbes();
         const link = path.join(dir, 'link');
         fs.symlinkSync(path.join(repoA, 'src'), link);
-        const throughLink = path.join(link, '..');
+        const throughLink = `${link}${path.sep}..`;
         assert.deepStrictEqual(branchState.projectIdentity(throughLink, probes), branchState.projectIdentity(throughLink), 'the identity through the link is the one of the live probes');
         assert.strictEqual(probes.realpath(throughLink), fs.realpathSync.native(repoA), 'the canonical form follows the link before the .., as the filesystem does, not the lexical parent');
-        const readme = path.join(link, '..', 'README.md');
+        const readme = `${link}${path.sep}..${path.sep}README.md`;
         assert.strictEqual(probes.exists(readme), branchState.LIVE_PROBES.exists(readme), 'existence through the link and the .. is the one of the filesystem');
         assert.strictEqual(probes.exists(readme), true, 'the README of the repository is found through the link');
         assert.strictEqual(probes.realpath(readme), branchState.LIVE_PROBES.realpath(readme), 'the canonical form is the one of the filesystem');
