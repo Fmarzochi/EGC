@@ -370,6 +370,38 @@ async function runTests() {
         assert.strictEqual(probes.realpath(fileAsDirectory), null, 'a file asked as a directory has no canonical form');
         const directoryWithSeparator = `${repoA}${path.sep}`;
         assert.strictEqual(probes.realpath(directoryWithSeparator), branchState.LIVE_PROBES.realpath(directoryWithSeparator), 'a directory asked with a trailing separator keeps its canonical form');
+        for (const oddName of ['odd\\', 'odd\\.']) {
+          const oddFile = path.join(repoA, oddName);
+          fs.writeFileSync(oddFile, 'a file whose name ends with a backslash\n');
+          assert.strictEqual(probes.presence(oddFile), branchState.LIVE_PROBES.presence(oddFile), `${oddName} is a name on this system, not a directory asked with a separator`);
+          assert.strictEqual(probes.exists(oddFile), true, `${oddName} exists`);
+          assert.strictEqual(probes.realpath(oddFile), branchState.LIVE_PROBES.realpath(oddFile), `${oddName} keeps the canonical form of the filesystem`);
+        }
+      });
+
+      run('a link that leaves a checkout outside the home and the temp directory does not take the remote of the root already met', () => {
+        const outsideRepo = makeCheckout(dir, path.join('elsewhere', 'app'), 'https://example.com/Elsewhere/App.git');
+        const escaped = path.join(outsideRepo, 'escaped-link');
+        fs.symlinkSync(path.join(dir, 'home'), escaped);
+        const fakeHome = path.join(dir, 'other-home');
+        const fakeTmp = path.join(dir, 'other-tmp');
+        fs.mkdirSync(fakeHome, { recursive: true });
+        fs.mkdirSync(fakeTmp, { recursive: true });
+        const realHomedir = os.homedir;
+        const realTmpdir = os.tmpdir;
+        os.homedir = () => fakeHome;
+        os.tmpdir = () => fakeTmp;
+        try {
+          const probes = branchState.memoizedProbes();
+          assert.strictEqual(branchState.projectIdentity(outsideRepo, probes).kind, 'remote', 'the checkout outside the home and the temp directory is still named by its remote, since the repository holds the path');
+          const live = branchState.projectIdentity(escaped);
+          const memoized = branchState.projectIdentity(escaped, probes);
+          assert.deepStrictEqual(memoized, live, 'the memo gives the answer of the live probes');
+          assert.strictEqual(memoized.kind, 'path', 'the link that leaves the checkout keeps the slug of its path, since the repository does not hold where it points');
+        } finally {
+          os.homedir = realHomedir;
+          os.tmpdir = realTmpdir;
+        }
       });
     }
 

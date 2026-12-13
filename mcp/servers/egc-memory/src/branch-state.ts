@@ -224,11 +224,12 @@ export const LIVE_PROBES: PathProbes = {
 
 // A path with a `..` segment is asked as it is: the kernel resolves a link
 // before the `..` and path.resolve does not, so no parent is inferred for it.
-const DOT_DOT_SEGMENT = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+// A backslash separates on Windows only; on POSIX it is a character of a name.
+const DOT_DOT_SEGMENT = process.platform === 'win32' ? /(?:^|[\\/])\.\.(?:[\\/]|$)/ : /(?:^|\/)\.\.(?:\/|$)/;
 
 // A trailing separator, or a trailing dot after one, asks for a directory:
 // a file answers ENOTDIR to it, and path.resolve would drop the question.
-const TRAILING_DIRECTORY = /[\\/]\.?$/;
+const TRAILING_DIRECTORY = process.platform === 'win32' ? /[\\/]\.?$/ : /\/\.?$/;
 
 export function memoizedProbes(base: PathProbes = LIVE_PROBES): PathProbes {
   const presences = new Map<string, PathPresence>();
@@ -634,7 +635,8 @@ export function projectIdentity(projectPath: string, probes: PathProbes = LIVE_P
   if (remembered) return remembered;
   // A path inside a repository already met takes the identity of its root
   // once the same checks that read the repository accept the path (a link
-  // that leaves the checkout does not pass them): the remote names the
+  // that leaves a checkout outside the home and the temp directory does not
+  // pass them; under those two every .git is trusted): the remote names the
   // repository, not the directory within it, so the git config is read once
   // per repository and not once per document.
   const gitDir = identities ? findGitDir(projectPath, probes) : null;
