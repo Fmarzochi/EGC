@@ -58,6 +58,10 @@ for (const dir of SERVERS) {
   const required = server.dependencies || {};
   const optional = server.optionalDependencies || {};
 
+  tally(test(`${dir}: the server declares the Node floor of the root, since one install serves both`, () => {
+    assert.strictEqual(server.engines && server.engines.node, root.engines.node, `the server says ${server.engines && server.engines.node}, the root ${root.engines.node}`);
+  }));
+
   tally(test(`${dir}: every dependency of the server is declared at the root with the same range, required or optional as the server has it`, () => {
     const wrong = [];
     for (const [name, range] of Object.entries(required)) {
