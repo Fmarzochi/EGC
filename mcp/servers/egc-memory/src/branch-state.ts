@@ -228,19 +228,32 @@ const DOT_DOT_SEGMENT = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 export function memoizedProbes(base: PathProbes = LIVE_PROBES): PathProbes {
   const presences = new Map<string, PathPresence>();
   const canonical = new Map<string, string | null>();
-  const keyOf = (target: string): string => (DOT_DOT_SEGMENT.test(target) ? target : path.resolve(target));
-  const presence = (target: string): PathPresence => {
-    const key = keyOf(target);
-    const known = presences.get(key);
-    if (known !== undefined) return known;
-    const parent = path.dirname(key);
-    const inferred = DOT_DOT_SEGMENT.test(target) || parent === key ? false : presence(parent) === 'missing';
-    const answer = inferred ? 'missing' : base.presence(key);
+  const remember = (key: string, answer: PathPresence): PathPresence => {
     presences.set(key, answer);
     return answer;
   };
+  const presence = (target: string): PathPresence => {
+    if (!target || isForeignOsPath(target)) return 'missing';
+    if (DOT_DOT_SEGMENT.test(target)) return presences.get(target) ?? remember(target, base.presence(target));
+    const resolved = path.resolve(target);
+    // The ancestors not yet known, from the path up to the first known one or
+    // the root, answered top down: a loop, not a recursion, since a document
+    // of another machine may name a path of thousands of segments.
+    const pending: string[] = [];
+    for (let key = resolved; !presences.has(key); key = path.dirname(key)) {
+      pending.push(key);
+      if (path.dirname(key) === key) break;
+    }
+    for (let index = pending.length - 1; index >= 0; index -= 1) {
+      const key = pending[index];
+      const parent = path.dirname(key);
+      remember(key, parent !== key && presences.get(parent) === 'missing' ? 'missing' : base.presence(key));
+    }
+    return presences.get(resolved) ?? 'unknown';
+  };
   const realpath = (target: string): string | null => {
-    const key = keyOf(target);
+    if (!target || isForeignOsPath(target)) return null;
+    const key = DOT_DOT_SEGMENT.test(target) ? target : path.resolve(target);
     const known = canonical.get(key);
     if (known !== undefined) return known;
     const answer = presence(target) === 'missing' ? null : base.realpath(key);

@@ -277,6 +277,13 @@ async function runTests() {
       };
       return { counted, probes: branchState.memoizedProbes(base) };
     };
+    const ancestorsOf = target => {
+      let count = 0;
+      for (let current = path.resolve(target); ; current = path.dirname(current)) {
+        count += 1;
+        if (path.dirname(current) === current) return count;
+      }
+    };
 
     run('the memoized probes ask the filesystem once per path, nothing under a directory the machine does not have, and change no identity', () => {
       const { counted, probes } = countingProbes();
@@ -287,8 +294,8 @@ async function runTests() {
       for (const projectPath of foreign) {
         assert.deepStrictEqual(branchState.projectIdentity(projectPath, probes), branchState.projectIdentity(projectPath), `the identity of ${projectPath} is the same with the memo`);
       }
-      const lookups = counted.presence + counted.exists;
-      assert.ok(lookups <= 12, `three hundred paths under a directory that is not there cost a lookup per existing ancestor and its .git, not ${lookups}`);
+      assert.strictEqual(counted.presence, 2 * ancestorsOf(fakeHome) + 1, `three hundred paths under a directory that is not there cost one lookup per existing ancestor, one for its .git and one for the missing directory, not ${counted.presence}`);
+      assert.strictEqual(counted.exists, 0, 'existence is answered from the presence already asked');
       assert.strictEqual(counted.realpath, 0, 'no canonical form is asked for a path that is not there');
       const inside = path.join(repoA, 'src', 'deep');
       fs.mkdirSync(inside, { recursive: true });
@@ -296,14 +303,16 @@ async function runTests() {
       for (const projectPath of known) {
         assert.deepStrictEqual(branchState.projectIdentity(projectPath, probes), branchState.projectIdentity(projectPath), `the identity of ${projectPath} is the same with the memo`);
       }
-      assert.strictEqual(branchState.projectIdentity(repoA, probes).kind, 'remote', 'a repository of this machine is still named by its remote');
+      const first = branchState.projectIdentity(repoA, probes);
+      assert.strictEqual(first.kind, 'remote', 'a repository of this machine is still named by its remote');
       assert.strictEqual(counted.realpath, 1, 'the root of the repository is canonicalized once for the checkout and its subdirectory');
       const before = { ...counted };
       for (const projectPath of [...known, ...foreign.slice(0, 20)]) branchState.projectIdentity(projectPath, probes);
       assert.deepStrictEqual(counted, before, 'a path asked again costs no lookup');
+      assert.strictEqual(branchState.projectIdentity(repoA, probes), first, 'the identity of a project asked again is the one remembered, not computed again');
     });
 
-    run('a path written on another operating system is not asked of this filesystem at all and keeps the identity of its slug', () => {
+    run('a path written on another operating system, or an empty one, is not asked of this filesystem at all and keeps the identity of its slug', () => {
       const { counted, probes } = countingProbes();
       const foreign = process.platform === 'win32'
         ? Array.from({ length: 50 }, (_, i) => `/home/ana/Projects/project-${i}`)
@@ -312,24 +321,56 @@ async function runTests() {
         const identity = branchState.projectIdentity(projectPath, probes);
         assert.deepStrictEqual(identity, { key: branchState.projectSlug(projectPath), kind: 'path', remote: null }, `${projectPath} keeps the identity of its slug`);
         assert.deepStrictEqual(branchState.projectIdentity(projectPath), identity, 'the live probes agree');
+        assert.strictEqual(probes.presence(projectPath), 'missing', 'asked directly, the path is not there');
+        assert.strictEqual(probes.exists(projectPath), false, 'asked directly, the path does not exist');
+        assert.strictEqual(probes.realpath(projectPath), null, 'asked directly, the path has no canonical form');
       }
-      assert.deepStrictEqual(counted, { presence: 0, exists: 0, realpath: 0 }, 'no lookup for a path of another operating system');
+      assert.strictEqual(probes.exists(''), branchState.LIVE_PROBES.exists(''), 'an empty path is not the working directory');
+      assert.deepStrictEqual(counted, { presence: 0, exists: 0, realpath: 0 }, 'no lookup for a path of another operating system or an empty one');
     });
 
     run('a directory this account may not read is not taken as missing, so a repository under it keeps its identity', () => {
-      const unknownAbove = path.join(dir, 'sealed');
-      const base = {
-        exists: target => branchState.LIVE_PROBES.exists(target),
-        realpath: target => branchState.LIVE_PROBES.realpath(target),
-        presence: target => (path.resolve(target) === unknownAbove ? 'unknown' : branchState.LIVE_PROBES.presence(target)),
-      };
+      const sealed = path.join(dir, 'sealed');
       const repo = makeCheckout(dir, path.join('sealed', 'team', 'app'), 'https://example.com/Sealed/App.git');
-      const probes = branchState.memoizedProbes(base);
-      assert.deepStrictEqual(branchState.projectIdentity(repo, probes), branchState.projectIdentity(repo), 'the identity is the one of the live probes');
-      assert.strictEqual(branchState.projectIdentity(repo, probes).kind, 'remote', 'the repository under the unreadable directory is still named by its remote');
+      const live = branchState.projectIdentity(repo);
+      const realStat = fs.statSync;
+      fs.statSync = function (target, ...rest) {
+        if (path.resolve(String(target)) === sealed) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        return realStat.call(fs, target, ...rest);
+      };
+      let memoized;
+      try {
+        memoized = branchState.projectIdentity(repo, branchState.memoizedProbes());
+      } finally {
+        fs.statSync = realStat;
+      }
+      assert.deepStrictEqual(memoized, live, 'the identity is the one of the live probes');
+      assert.strictEqual(memoized.kind, 'remote', 'the repository under the unreadable directory is still named by its remote');
+    });
+
+    if (process.platform !== 'win32') {
+      run('a path with a .. segment is asked as it is, so a link before the .. resolves as the kernel resolves it', () => {
+        const probes = branchState.memoizedProbes();
+        const link = path.join(dir, 'link');
+        fs.symlinkSync(path.join(repoA, 'src'), link);
+        const throughLink = path.join(link, '..');
+        assert.deepStrictEqual(branchState.projectIdentity(throughLink, probes), branchState.projectIdentity(throughLink), 'the identity through the link is the one of the live probes');
+        assert.strictEqual(probes.realpath(throughLink), fs.realpathSync.native(repoA), 'the canonical form follows the link before the .., as the filesystem does, not the lexical parent');
+        const readme = path.join(link, '..', 'README.md');
+        assert.strictEqual(probes.exists(readme), branchState.LIVE_PROBES.exists(readme), 'existence through the link and the .. is the one of the filesystem');
+        assert.strictEqual(probes.exists(readme), true, 'the README of the repository is found through the link');
+        assert.strictEqual(probes.realpath(readme), branchState.LIVE_PROBES.realpath(readme), 'the canonical form is the one of the filesystem');
+      });
+    }
+
+    run('a path of thousands of segments in a document of another machine does not overflow the memo', () => {
+      const probes = branchState.memoizedProbes();
+      const deep = path.join(dir, 'home', ...Array.from({ length: 9000 }, () => 'a'));
+      assert.deepStrictEqual(branchState.projectIdentity(deep, probes), { key: branchState.projectSlug(deep), kind: 'path', remote: null }, 'a path that deep keeps the identity of its slug');
     });
 
     run('the staging and the merge of two hundred legacy documents of another machine cost a handful of lookups, not a walk per document', () => {
+      fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
       const stateC = path.join(dir, 'home-c', '.egc', 'state');
       const nowhere = path.join(dir, 'home', `nowhere-${crypto.randomBytes(4).toString('hex')}`);
       const elsewhere = path.join(nowhere, 'ana', 'Projects');
@@ -337,15 +378,18 @@ async function runTests() {
         const projectPath = path.join(elsewhere, `project-${i}`);
         writeSealed(encryption, path.join(stateC, `${branchState.projectSlug(projectPath)}.md`), doc(projectPath, '2026-12-01T08:00:00.000Z', `document ${i} of another machine`), keyA);
       }
-      const realExists = fs.existsSync;
-      const realStat = fs.statSync;
+      const real = { existsSync: fs.existsSync, statSync: fs.statSync, lstatSync: fs.lstatSync, realpathSync: fs.realpathSync };
       let lookups = 0;
-      const counting = real => function (target, ...rest) {
+      const counting = fn => function (target, ...rest) {
         if (String(target).startsWith(nowhere)) lookups += 1;
-        return real.call(fs, target, ...rest);
+        return fn.call(fs, target, ...rest);
       };
-      fs.existsSync = counting(realExists);
-      fs.statSync = counting(realStat);
+      const realpathCounting = counting(real.realpathSync);
+      realpathCounting.native = counting(real.realpathSync.native);
+      fs.existsSync = counting(real.existsSync);
+      fs.statSync = counting(real.statSync);
+      fs.lstatSync = counting(real.lstatSync);
+      fs.realpathSync = realpathCounting;
       let staged;
       let merged;
       let afterStaging;
@@ -354,12 +398,14 @@ async function runTests() {
         afterStaging = lookups;
         merged = teamSync.mergeTeamStateFrom(path.join(dir, 'sync-c', 'state'), stateC, teamKey, keyA);
       } finally {
-        fs.existsSync = realExists;
-        fs.statSync = realStat;
+        fs.existsSync = real.existsSync;
+        fs.statSync = real.statSync;
+        fs.lstatSync = real.lstatSync;
+        fs.realpathSync = real.realpathSync;
       }
       assert.strictEqual(staged, 200, 'every document is staged as it is');
-      assert.ok(afterStaging <= 4, `the staging asked about the tree that is not there ${afterStaging} times; the walk per document asked more than a thousand`);
-      assert.ok(lookups - afterStaging <= 4, `the merge asked about the tree that is not there ${lookups - afterStaging} times`);
+      assert.ok(afterStaging >= 1 && afterStaging <= 4, `the staging asked about the tree that is not there ${afterStaging} times; the walk per document asked more than a thousand`);
+      assert.ok(lookups - afterStaging >= 1 && lookups - afterStaging <= 4, `the merge asked about the tree that is not there ${lookups - afterStaging} times`);
       assert.deepStrictEqual([merged.rejected, merged.unopened], [[], []], 'the merge reads the two hundred documents back without a refusal');
     });
   } finally {
