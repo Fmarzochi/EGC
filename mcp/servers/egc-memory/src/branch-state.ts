@@ -164,59 +164,96 @@ export function trustedGitPath(p: string, trust: GitTrust = {}): string | null {
   return project === repoRoot || project.startsWith(withTrailingSeparator(repoRoot)) ? canonical : null;
 }
 
-// The two questions the identity of a project asks the filesystem: whether a
-// path is there and what its canonical form is. The live probes ask every
-// time. The memoized ones serve a pass over many documents: each path is
-// asked once, and a directory found missing answers for everything under it,
-// so the answers are the ones of the live probes at a fraction of the
-// lookups. On a machine where the paths of another machine fall under an
-// automounted directory (macOS mounts /home that way) each lookup costs some
-// milliseconds, and a sync of a thousand documents walked up from every one
-// of them twice: ninety seconds inside the server, against two on the
-// machine the paths belong to.
+// The questions the identity of a project asks the filesystem: whether a path
+// is there, with the reason when it is not, and what its canonical form is.
+// The live probes ask every time. The memoized ones serve a pass over many
+// documents: each path is asked once, a directory that is not there answers
+// for everything under it, and the identity of a project is kept for the
+// next document of the same project, so the answers are the ones of the live
+// probes at a fraction of the lookups. On a machine where the paths of
+// another machine fall under an automounted directory (macOS mounts /home
+// that way) each lookup costs some milliseconds, and a sync of a thousand
+// documents walked up from every one of them twice: ninety seconds inside
+// the server, against two on the machine the paths belong to.
+export type PathPresence = 'present' | 'missing' | 'unknown';
+
 export interface PathProbes {
   exists(target: string): boolean;
   realpath(target: string): string | null;
+  // Present, not there (ENOENT, ENOTDIR), or not to be told: a directory this
+  // account may traverse but not read, a sandbox that refuses stat above the
+  // workspace. Only a path that is not there answers for what lies under it.
+  presence(target: string): PathPresence;
+  // The identities computed with these probes, for a pass that meets the
+  // same project in document after document; the live probes keep none.
+  identities?: Map<string, ProjectIdentity>;
+}
+
+// A path written on another operating system (a drive letter or a UNC share
+// read on POSIX, a POSIX root read on Windows) is not on this machine, and is
+// never resolved against the working directory, where a walk up would reach
+// the .git of whatever checkout the server runs in.
+export function isForeignOsPath(target: string): boolean {
+  return process.platform === 'win32' ? /^\/(?!\/)/.test(target) : /^[A-Za-z]:[\\/]|^\\\\/.test(target);
+}
+
+function livePresence(target: string): PathPresence {
+  if (isForeignOsPath(target)) return 'missing';
+  try {
+    fs.statSync(target);
+    return 'present';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unknown';
+  }
 }
 
 export const LIVE_PROBES: PathProbes = {
-  exists: target => fs.existsSync(target),
+  exists: target => !isForeignOsPath(target) && fs.existsSync(target),
   realpath: target => {
+    if (isForeignOsPath(target)) return null;
     try {
       return fs.realpathSync.native(target);
     } catch {
       return null;
     }
   },
+  presence: livePresence,
 };
 
+// A path with a `..` segment is asked as it is: the kernel resolves a link
+// before the `..` and path.resolve does not, so no parent is inferred for it.
+const DOT_DOT_SEGMENT = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+
 export function memoizedProbes(base: PathProbes = LIVE_PROBES): PathProbes {
-  const present = new Map<string, boolean>();
+  const presences = new Map<string, PathPresence>();
   const canonical = new Map<string, string | null>();
-  const exists = (target: string): boolean => {
-    const resolved = path.resolve(target);
-    const known = present.get(resolved);
+  const keyOf = (target: string): string => (DOT_DOT_SEGMENT.test(target) ? target : path.resolve(target));
+  const presence = (target: string): PathPresence => {
+    const key = keyOf(target);
+    const known = presences.get(key);
     if (known !== undefined) return known;
-    const parent = path.dirname(resolved);
-    // Nothing is under a directory that is not there.
-    const answer = parent !== resolved && !exists(parent) ? false : base.exists(resolved);
-    present.set(resolved, answer);
+    const parent = path.dirname(key);
+    const inferred = DOT_DOT_SEGMENT.test(target) || parent === key ? false : presence(parent) === 'missing';
+    const answer = inferred ? 'missing' : base.presence(key);
+    presences.set(key, answer);
     return answer;
   };
   const realpath = (target: string): string | null => {
-    const resolved = path.resolve(target);
-    const known = canonical.get(resolved);
+    const key = keyOf(target);
+    const known = canonical.get(key);
     if (known !== undefined) return known;
-    const answer = exists(resolved) ? base.realpath(resolved) : null;
-    canonical.set(resolved, answer);
+    const answer = presence(target) === 'missing' ? null : base.realpath(key);
+    canonical.set(key, answer);
     return answer;
   };
-  return { exists, realpath };
+  return { exists: target => presence(target) === 'present', realpath, presence, identities: new Map() };
 }
 
 // Branch detection reads .git/HEAD instead of spawning git: no PATH
 // lookup and it works on machines without git installed.
 function findGitDir(startPath: string, probes: PathProbes = LIVE_PROBES): string | null {
+  if (isForeignOsPath(startPath)) return null;
   let current = path.resolve(startPath);
   for (;;) {
     const candidate = path.join(current, '.git');
@@ -563,12 +600,21 @@ function remoteKey(identity: string): string {
 // subdirectory of the checkout, or through a link to it, yields the same
 // identity; the path itself outside a repository.
 function repositoryRoot(projectPath: string, probes: PathProbes = LIVE_PROBES): string {
+  if (isForeignOsPath(projectPath)) return projectPath;
   const gitDir = findGitDir(projectPath, probes);
   const root = gitDir ? path.dirname(gitDir) : projectPath;
   return probes.realpath(root) ?? root;
 }
 
 export function projectIdentity(projectPath: string, probes: PathProbes = LIVE_PROBES): ProjectIdentity {
+  const remembered = probes.identities?.get(projectPath);
+  if (remembered) return remembered;
+  const identity = freshIdentity(projectPath, probes);
+  probes.identities?.set(projectPath, identity);
+  return identity;
+}
+
+function freshIdentity(projectPath: string, probes: PathProbes): ProjectIdentity {
   const root = repositoryRoot(projectPath, probes);
   const urls = detectRemoteUrls(projectPath, probes);
   const upstream = normalizeRemoteUrl(urls.upstream || '', root);
