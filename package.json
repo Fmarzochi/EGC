@@ -95,17 +95,17 @@
   ],
   "dependencies": {
     "@iarna/toml": "^2.2.5",
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@nats-io/transport-node": "~3.4.0",
     "ajv": "^8.12.0",
     "argparse": "^3.0.3",
     "bonjour-service": "^1.4.4",
     "js-yaml": "^5.5.0",
-    "simple-git": "^4.0.2",
+    "simple-git": "^4.2.0",
     "sql.js": "^1.15.1",
     "sqlite": "^5.1.1",
     "tar": "^8.0.2",
-    "ws": "^8.22.0",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
@@ -155,7 +155,8 @@
     "smol-toml": "^1.9.0",
     "re2js": "^2.8.7",
     "minimatch": "^11.0.1",
-    "tar": "^8.0.2"
+    "tar": "^8.0.2",
+    "@nats-io/nuid": "3.1.0"
   },
   "pnpm": {
     "overrides": {
@@ -170,7 +171,8 @@
       "smol-toml": "^1.9.0",
       "re2js": "^2.8.7",
       "minimatch": "^11.0.1",
-      "tar": "^8.0.2"
+      "tar": "^8.0.2",
+      "@nats-io/nuid": "3.1.0"
     }
   }
 }

@@ -8,8 +8,10 @@
 // install: the mesh of 1.1.25 died that way on `Cannot find module
 // 'bonjour-service'` at `egc mesh serve`, `egc mesh find`, `egc team invite`
 // and `egc team join`, while every suite passed from the checkout. Each
-// dependency of a server has to be in the root manifest, required or optional
-// as the server has it, and resolved in the root lockfile.
+// dependency of a server has to be in the root manifest with the same range
+// (one version is installed for both, so the ranges have to agree), required
+// or optional as the server has it, and resolved in the root lockfile as a
+// regular install of the package brings it.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -40,23 +42,49 @@ const tally = (ok) => { if (ok) passed++; else failed++; };
 
 const root = readJson('package.json');
 const rootLock = readJson('package-lock.json');
-const rootRequired = Object.keys(root.dependencies || {});
-const rootOptional = Object.keys(root.optionalDependencies || {});
+const rootRequired = root.dependencies || {};
+const rootOptional = root.optionalDependencies || {};
+const lockPackages = rootLock.packages || {};
+const lockRoot = lockPackages[''] || {};
+const has = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
+
+tally(test('the root lockfile records the dependencies of the root manifest as they are', () => {
+  assert.deepStrictEqual(lockRoot.dependencies || {}, rootRequired, 'the dependencies of the lockfile root follow the manifest');
+  assert.deepStrictEqual(lockRoot.optionalDependencies || {}, rootOptional, 'the optional dependencies of the lockfile root follow the manifest');
+}));
 
 for (const dir of SERVERS) {
   const server = readJson(path.join(dir, 'package.json'));
-  const required = Object.keys(server.dependencies || {});
-  const optional = Object.keys(server.optionalDependencies || {});
-  tally(test(`${dir}: every dependency of the server is declared at the root, required or optional as the server has it`, () => {
-    const wrong = [
-      ...required.filter(name => !rootRequired.includes(name)).map(name => `${name} is required by the server and not required at the root`),
-      ...optional.filter(name => !rootOptional.includes(name)).map(name => `${name} is optional in the server and not optional at the root`),
-    ];
+  const required = server.dependencies || {};
+  const optional = server.optionalDependencies || {};
+
+  tally(test(`${dir}: every dependency of the server is declared at the root with the same range, required or optional as the server has it`, () => {
+    const wrong = [];
+    for (const [name, range] of Object.entries(required)) {
+      if (!has(rootRequired, name)) wrong.push(`${name} is required by the server and not required at the root`);
+      else if (rootRequired[name] !== range) wrong.push(`${name}: the server requires ${range}, the root ${rootRequired[name]}`);
+      if (has(rootOptional, name)) wrong.push(`${name} is required by the server and optional at the root, which npm takes as optional`);
+    }
+    for (const [name, range] of Object.entries(optional)) {
+      if (!has(rootOptional, name)) wrong.push(`${name} is optional in the server and not optional at the root`);
+      else if (rootOptional[name] !== range) wrong.push(`${name}: the server has optional ${range}, the root ${rootOptional[name]}`);
+    }
     assert.deepStrictEqual(wrong, [], wrong.join('; '));
   }));
-  tally(test(`${dir}: every dependency of the server is resolved in the root lockfile, so an install ships it`, () => {
-    const unresolved = [...required, ...optional].filter(name => !rootLock.packages[`node_modules/${name}`]);
-    assert.deepStrictEqual(unresolved, [], `not in the root lockfile: ${unresolved.join(', ')}`);
+
+  tally(test(`${dir}: every dependency of the server is resolved in the root lockfile as an install of the package brings it`, () => {
+    const wrong = [];
+    for (const name of Object.keys(required)) {
+      const entry = lockPackages[`node_modules/${name}`];
+      if (!entry || !entry.version) wrong.push(`${name} is not resolved at node_modules/${name} in the root lockfile`);
+      else if (entry.dev || entry.optional || entry.devOptional) wrong.push(`${name} is resolved as dev or optional in the root lockfile, so a plain install may leave it out`);
+    }
+    for (const name of Object.keys(optional)) {
+      const entry = lockPackages[`node_modules/${name}`];
+      if (!entry || !entry.version) wrong.push(`${name} is not resolved at node_modules/${name} in the root lockfile`);
+      else if (entry.dev) wrong.push(`${name} is resolved as a dev dependency in the root lockfile`);
+    }
+    assert.deepStrictEqual(wrong, [], wrong.join('; '));
   }));
 }
 
