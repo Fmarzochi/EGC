@@ -1550,6 +1550,14 @@ function runTests() {
       'a path with a space must be quoted or cmd.exe splits it into two arguments'
     );
     assert.strictEqual(quoteForCmdShell('has"quote'), '"has""quote"', 'embedded quotes double, the cmd convention');
+    assert.strictEqual(quoteForCmdShell(''), '""', 'an empty argument stays an argument on the line');
+    assert.strictEqual(
+      quoteForCmdShell('C:\\Program Files\\egc\\'),
+      '"C:\\Program Files\\egc\\\\"',
+      'a trailing backslash is doubled, or it escapes the closing quote'
+    );
+    assert.strictEqual(quoteForCmdShell('C:\\no space\\'), '"C:\\no space\\\\"');
+    assert.strictEqual(quoteForCmdShell('plain\\'), 'plain\\', 'no quoting, no doubling');
     assert.strictEqual(quoteForCmdShell('C:\\Program Files\\nodejs\\npm.cmd'), '"C:\\Program Files\\nodejs\\npm.cmd"');
     assert.strictEqual(
       quoteForCmdShell('C:\\pct%path%\\index.js'),

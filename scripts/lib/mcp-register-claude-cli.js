@@ -5,6 +5,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+// The arguments of a spawn through cmd.exe are quoted by the shared helper,
+// the same one egc verify uses for the command it runs on Windows.
+const { quoteForCmdShell } = require('./cmd-shell-quote');
+
 // Claude Code's user-scope MCP list lives inside ~/.claude.json, a large
 // live state file the CLI rewrites while running - merging into it directly
 // risks clobbering whatever the app writes next. The CLI's own `mcp` verbs
@@ -21,18 +25,6 @@ function resolveClaudeCli() {
   const candidates = probe.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   return candidates.find(c => process.platform !== 'win32' || /\.(exe|com|cmd|bat)$/i.test(c)) || null;
 }
-
-/**
- * Registers egc-guardian / egc-memory in Claude Code's user scope via
- * `claude mcp add -s user`. `claude mcp get <name>` exiting 0 means the
- * server is already registered (idempotent no-op for that entry). Returns
- * true if any server was newly added, false if both were already present.
- * Throws when the CLI cannot run or refuses an add, so registerTarget
- * surfaces it as a warning instead of a false success.
- */
-// The arguments of a spawn through cmd.exe are quoted by the shared helper,
-// the same one egc verify uses for the command it runs on Windows.
-const { quoteForCmdShell } = require('./cmd-shell-quote');
 
 // npm puts a global package's command on Windows as a .cmd shim beside its
 // node_modules, and that shim only runs the package's own script with node:
@@ -84,6 +76,14 @@ function addClaudeServer(runCli, viaCmd, name, bin) {
   return 'added';
 }
 
+/**
+ * Registers egc-guardian / egc-memory in Claude Code's user scope via
+ * `claude mcp add -s user`. `claude mcp get <name>` exiting 0 means the
+ * server is already registered (idempotent no-op for that entry). Returns
+ * true if any server was newly added, false if both were already present.
+ * Throws when the CLI cannot run or refuses an add, so registerTarget
+ * surfaces it as a warning instead of a false success.
+ */
 function registerClaudeCli(_targetPath, bins) {
   const { guardianBin, memoryBin } = bins;
   const cli = resolveClaudeCli();
