@@ -1,32 +1,19 @@
 version: 2
 updates:
+  # The package ships the builds of the two MCP servers without their own
+  # node_modules, so every dependency a server declares is declared at the
+  # root with the same range (tests/ci/server-dependencies-at-root.test.js).
+  # One entry over the three directories moves them together: a bump of a
+  # shared dependency arrives as one pull request with every manifest in step,
+  # instead of one per directory that each fail that test.
   - package-ecosystem: "npm"
-    directory: "/"
+    directories:
+      - "/"
+      - "/mcp/servers/egc-guardian"
+      - "/mcp/servers/egc-memory"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
-    labels:
-      - "dependencies"
-    groups:
-      minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
-  - package-ecosystem: "npm"
-    directory: "/mcp/servers/egc-guardian"
-    schedule:
-      interval: "weekly"
-    labels:
-      - "dependencies"
-    groups:
-      minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
-  - package-ecosystem: "npm"
-    directory: "/mcp/servers/egc-memory"
-    schedule:
-      interval: "weekly"
     labels:
       - "dependencies"
     groups:

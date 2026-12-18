@@ -39,3 +39,7 @@ jobs:
           stale-pr-message: 'This PR is stale due to inactivity.'
           days-before-stale: 30
           days-before-close: 7
+          # An issue placed in a milestone or labelled expert is open by decision,
+          # not by inactivity: the sweep leaves it alone.
+          exempt-all-milestones: true
+          exempt-issue-labels: 'expert'
