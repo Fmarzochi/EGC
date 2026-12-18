@@ -3,22 +3,30 @@
 <!-- LANGUAGE-SELECTOR-END -->
 
 <div align="center">
-<img src="assets/images/hero.png" alt="EGC - Extended Global Context" width="100%" />
+<img src="assets/images/hero.png" alt="EGC: give every AI agent the same brain" width="100%" />
 </div>
 
 <div align="center">
 
 # EGC - Give Every AI Agent the Same Brain
 
-**One local engine that gives every AI coding tool on your machine the same memory, the same guardrails and the same context, in every session.**
+**One local engine that gives the 29 AI coding tools on your machine the same memory, the same guardrails and the same context, in every session.**
+
+[Install](#install) · [How it works](#how-it-works) · [Prompt Library](#prompt-library-optional) · [Docs](#documentation)
 
 </div>
 
 ---
 
-EGC is a local-first runtime for AI coding tools. Install it once and Cursor, Claude Code, Codex, Copilot, Aider and the rest of the 29 AI coding tools it supports share one encrypted memory of your projects, one filter that keeps noisy output away from the model, and one live bus that lets your open sessions see each other. Most of them also get a safety layer in front of every command; a few, like Auggie, expose no hook surface for it yet, and [the integration tiers](docs/spec/integration-tiers.md) say exactly which. Works natively with Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere, and Vertex AI, plus OpenRouter for Qwen3, Llama 4, and more.
+Every AI coding tool starts from zero. Cursor does not know what you decided in Claude Code an hour ago. A second terminal does not know what the first one is editing. Each tool runs whatever command it writes, and reads every line of noise a build prints.
 
-EGC keeps its memory on your machine: it lives in `~/.egc`, encrypted with AES-256-GCM and kept per project and branch, and it is never committed to your project's git repository. It leaves the machine only if you turn on the Team Brain, which syncs sealed project state to a private git remote of your own.
+EGC fixes the four with one install. It keeps one encrypted memory of your projects that every supported tool reads and writes, a safety check in front of the commands your tools run, a filter that compresses noisy output before it reaches the model, and a live bus that lets your open sessions see each other.
+
+Everything stays on your machine: `~/.egc`, encrypted with AES-256-GCM, kept per project and per branch, never committed to your repository. It leaves the machine only if you turn on the Team Brain, and then only to a git remote of your own.
+
+<div align="center">
+  <img src="assets/gifs/sharedbrain.gif" alt="A decision saved in Cursor is restored in Claude Code" width="900" />
+</div>
 
 ---
 
@@ -28,66 +36,86 @@ EGC keeps its memory on your machine: it lives in `~/.egc`, encrypted with AES-2
 npm install -g @egchq/egc && egc install
 ```
 
-That is the whole engine. `egc install` detects the tools you have, registers the two local MCP servers in each of them, writes the memory protocol every agent reads, and sets up the Token Crusher. It asks one question, whether you also want the optional prompt library, and the default is no.
+`egc install` detects the tools you have, builds the two local MCP servers, writes the memory protocol every agent reads, registers the two local MCP servers in each of them and installs the Token Crusher. At an interactive terminal it asks one question, whether you also want the optional [Prompt Library](#prompt-library-optional); the default is no.
 
 <div align="center">
-  <img src="assets/gifs/install.gif" alt="One command installs EGC across 29 AI coding tools" width="800" />
+  <img src="assets/gifs/install.gif" alt="egc install on a Windows machine" width="800" />
 </div>
 
-[Full installation guide](docs/installation.md)
+Then open any of your tools and work as usual: "remember this decision", "what did we decide about auth?", in any language. There is no command to learn. A local dashboard with activity, tokens and costs starts with the install.
+
+[Full installation guide](docs/installation.md) · [Which tools get what](docs/spec/integration-tiers.md)
 
 ---
 
-## The Engine: How EGC Works
+## How it works
 
-EGC is one brain with four faculties. Each one is on from the first install, in every supported tool, with no command to learn.
+### Shared Memory
+
+Decisions, project context, working memory and learned lessons are captured as you work and come back in any other tool, terminal or IDE you open on the same project. The memory is scoped per project and per branch, and a repository checked out under two folders is one project.
+
+[Memory interchange spec](docs/spec/agent-memory-interchange.md)
+
+### Session Mesh
+
+Two Cursor tabs, a Claude Code terminal and a Codex session share one live bus. They announce what they work on, claim the files they edit, hand work to each other and wake when an event lands. Tools with a turn hook (Claude Code, Antigravity, Codex, Trae, Amp, Kiro, Droid, Pi, OpenCode) get the notice at their next turn; the others read the bus through the session tools.
 
 <div align="center">
-  <img src="assets/gifs/sharedbrain.gif" alt="A decision made in Cursor is already known in Claude Code" width="900" />
+  <img src="assets/gifs/mesh.gif" alt="Three sessions announce, claim a file and see each other on the session bus" width="900" />
 </div>
 
-### Memory: What One Agent Learns, Every Agent Knows
+[Session Mesh in the Team Brain guide](docs/TEAM-BRAIN.md#your-machines-in-real-time-the-mesh-first-steps)
 
-Decisions, session context, working memory and learned lessons are captured as you work and are available in any other terminal, IDE or agent you open. You speak naturally, in any language: "save this session", "what did we decide about auth?", "remember this decision". EGC understands the intent and stores or recalls the context. There is no command to memorize.
+### Guardian
 
-#### Team Brain: Your Memory on Every Machine
+Guardian checks a command before it runs, refuses the destructive ones, gates risky writes and keeps context from overflowing, in the background. Coverage follows each tool's hook support: most tools give Guardian a hook in front of every command, a few expose none yet, and the [integration tiers](docs/spec/integration-tiers.md) say which.
 
-To keep your project state in step across your own machines, point EGC at a private git remote you control. The state is sealed with a team key before it leaves the machine; no EGC server is involved and the memory database no longer travels (a remote used with an earlier version may still hold it in its history, see [what travels](docs/TEAM-BRAIN.md#what-travels-and-what-stays)). A key that opens none of the state files already on the remote pushes nothing, so a wrong key cannot damage the shared state, while a first sync into an empty remote pushes as before; the [Team Brain guide](docs/TEAM-BRAIN.md#rejected-sync-file-not-a-verified-team-envelope-for-its-path) says how to read a sync result.
+<div align="center">
+  <img src="assets/gifs/guardian.gif" alt="Guardian refuses a destructive command and the agent finds a safe one" width="900" />
+</div>
+
+[Security assessment](docs/security/SECURITY-ASSESSMENT.md)
+
+### Token Crusher
+
+Before shell output reaches the model, the Token Crusher compresses git logs, test runs, install noise and large JSON by up to 90 percent and keeps every error and warning. `egc gain` reads the saving from your local ledger.
+
+<div align="center">
+  <img src="assets/gifs/crusher.gif" alt="The same test run with and without the Token Crusher" width="900" />
+</div>
+
+[Token optimization](docs/token-optimization.md)
+
+### Team Brain (optional)
+
+To keep the memory in step across your own machines, point EGC at a git remote you control: a repository on a git host, or a machine at home where `egc team host` makes the vault in one step. State is sealed with a team key before it leaves the machine, no server of ours is involved, and a wrong key pushes nothing. With `egc mesh serve` on one machine, the session bus crosses to the others too.
 
 ```bash
-egc team init --backend git --remote https://github.com/you/egc-memory.git
-egc team invite   # on that machine when another of yours joins; on the new one, on the same network: egc team join. The same six digits on both screens, you confirm on both, no key to copy
-egc team init --backend git --remote https://github.com/you/egc-memory.git --key   # on a machine on another network: asks for the key and does not show it (nothing in the process list or the shell history); with --key <team key> on the line, the key shows in both
-egc team sync   # by hand; the sessions also sync by themselves on a machine whose init ran with this version (a team.json from before keeps its own switch: egc team autosync on turns it on, egc team autosync off turns it off)
+egc team host                 # on the machine that keeps the vault
+egc team invite               # there, when another machine of yours joins; on it: egc team join
+egc team sync                 # by hand; sessions also sync by themselves
 ```
 
-A GitHub remote is one place for the vault, not the only one. The guide walks through [five setups](docs/TEAM-BRAIN.md#where-the-central-runs-and-how-the-machines-reach-it-five-setups) for where the vault and the real-time central can live: your own computer (`egc team host` makes the vault there in one step, and `egc mesh serve --install` keeps the central back at every login), a device that stays on such as a Raspberry Pi or a NAS, a server of yours, a private GitHub, GitLab or Gitea repository as the vault with the central at home or on that server, and the machine away from home, whose memory keeps syncing through the vault (on a git host, or on a machine of yours wherever it is reachable) and whose real time needs only a central it can reach: a server of yours, or a port of your router forwarded to the machine at home, behind `wss://` where the path is not trusted (a VPN you already have does the same; none is required). A NATS server you already run takes the place of the central (`egc mesh connect nats://<host>:4222`). Without a central or a NATS server the state still syncs through the git remote, and the machines only miss the real time; with one of them, `egc mesh status` and `egc doctor` show the central (or the NATS server), the bridge and the other machines online.
-
-### Session Mesh: Your Open Sessions See Each Other
-
-Two Cursor tabs, a Claude Code terminal and an Antigravity session share one live bus. They announce what they are working on, claim the files they edit, hand work to each other and pick up events: a session parked in `session_wait` wakes the moment one lands, the tools with a turn hook that can inject context (Claude Code, Antigravity, Codex, Trae, Amp, Kiro, Droid, Pi and OpenCode 2) get the notice at their next turn, and Cursor or Copilot read the bus through the session tools. Parallel sessions cooperate instead of colliding. With `egc mesh serve` on one of your machines, or a NATS server you already run, the bus crosses to your other machines too, with no server of ours: what is said is sealed end to end and a box moved, replayed or forged is dropped, while whoever watches the path still sees which machine talks to which, when and how much, so use a `wss://` address (`tls://` for a NATS server) or a VPN across a network you do not trust. The [Team Brain guide](docs/TEAM-BRAIN.md#your-machines-in-real-time-the-mesh-first-steps) shows five setups for the central.
-
-### Guardian: A Safety Layer in Front of Every Command
-
-Guardian validates commands before they run, gates risky writes and keeps context from overflowing, in the background, without you invoking anything. Coverage depends on each tool's own hook support; the [Security Assessment](docs/security/SECURITY-ASSESSMENT.md#known-limitations) documents the exception. When a task starts, `orchestrate_task` also returns the code the task is about, found through a local graph of your project; see [Token Optimization](docs/token-optimization.md).
-
-### Token Crusher: Noise Never Reaches the Model
-
-Before shell output reaches the model, the Token Crusher compresses git logs, test spam, install noise and giant JSON by up to 90 percent while keeping every error and warning. Ask "how much did I save?" in any language and the answer comes straight from your local ledger.
+[Team Brain guide](docs/TEAM-BRAIN.md)
 
 ---
 
-## Quick Start
+## Prompt Library (optional)
 
-There is no step two. Open any of your AI tools and just talk: "hi", "let's continue", "remember this decision", in any language. Sessions connect, memory loads, and every open tab already knows what the others are doing.
+Separate from the engine and off by default: 61 agents, 232 skills, 77 commands and 109 rules written from real engineering sessions. Reviewers that read your code on their own, guides per language and situation, shortcuts that run a sequence of tasks, and style rules that keep code consistent. Add it to every detected tool with `egc install --prompt-library`, or to one tool with `egc install --target <tool> --profile full`. Without it the engine works exactly the same.
 
-A live dashboard with agent activity, tokens and costs starts right after installation. Prefer explicit control? Every command is documented in the [installation guide](docs/installation.md): you will probably never need to type one.
+[Prompt Library in the installation guide](docs/installation.md#3-full-profile)
 
 ---
 
-## Prompt Library (Optional)
+## Documentation
 
-Separate from the engine, and off by default, EGC also ships a library written from real engineering sessions: you get access to 61 agents, 232 skills, and 77 commands, plus 109 rules. Specialists that review your code on their own, best-practice guides for every language and situation, shortcuts that run a whole sequence of tasks, and style rules that keep your code consistent. Add it to every detected tool with `egc install --prompt-library`, or to one tool with `egc install --target <tool> --profile full`. Skip it and the engine works exactly the same.
+- [Installation](docs/installation.md)
+- [Integration tiers: what each of the 29 tools gets](docs/spec/integration-tiers.md)
+- [Team Brain: memory and real time across your machines](docs/TEAM-BRAIN.md)
+- [Security assessment](docs/security/SECURITY-ASSESSMENT.md)
+- [Token optimization](docs/token-optimization.md)
+- [Vision and roadmap](docs/VISION.md) · [Changelog](CHANGELOG.md)
 
 ---
 
