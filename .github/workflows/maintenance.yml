@@ -41,5 +41,5 @@ jobs:
           days-before-close: 7
           # An issue placed in a milestone or labelled expert is open by decision,
           # not by inactivity: the sweep leaves it alone.
-          exempt-all-milestones: true
+          exempt-all-issue-milestones: true
           exempt-issue-labels: 'expert'

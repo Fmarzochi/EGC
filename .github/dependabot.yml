@@ -16,6 +16,12 @@ updates:
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
+    ignore:
+      # @nats-io/transport-node 3.5.0 asks for Node 22 and the floor of the
+      # package is Node 20 (engines and scripts/preinstall.js): the 3.5 line
+      # waits for the floor to move.
+      - dependency-name: "@nats-io/transport-node"
+        versions: [">=3.5.0"]
     groups:
       minor-and-patch:
         update-types:
