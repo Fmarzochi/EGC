@@ -22,7 +22,7 @@ Every AI coding tool starts from zero. Cursor does not know what you decided in 
 
 EGC fixes the four with one install. It keeps one encrypted memory of your projects that every supported tool reads and writes, a safety check in front of the commands your tools run, a filter that compresses noisy output before it reaches the model, and a live bus that lets your open sessions see each other.
 
-Everything stays on your machine: `~/.egc`, encrypted with AES-256-GCM, kept per project and per branch, never committed to your repository. It leaves the machine only if you turn on the Team Brain, and then only to a git remote of your own.
+Everything stays on your machine: `~/.egc`, encrypted with AES-256-GCM, kept per project and per branch, never committed to your repository. It leaves the machine only if you turn that on: the Team Brain seals the state with your team key before it reaches a git remote of your own, and the Session Mesh across machines seals what it carries end to end on its way to a central of yours ([what travels and what stays](docs/TEAM-BRAIN.md#what-travels-and-what-stays)).
 
 <div align="center">
   <img src="assets/gifs/sharedbrain.gif" alt="A decision saved in Cursor is restored in Claude Code" width="900" />
@@ -36,7 +36,7 @@ Everything stays on your machine: `~/.egc`, encrypted with AES-256-GCM, kept per
 npm install -g @egchq/egc && egc install
 ```
 
-`egc install` detects the tools you have, builds the two local MCP servers, writes the memory protocol every agent reads, registers the two local MCP servers in each of them and installs the Token Crusher. At an interactive terminal it asks one question, whether you also want the optional [Prompt Library](#prompt-library-optional); the default is no.
+`egc install` detects the tools you have, prepares the two local MCP servers, writes the memory protocol every agent reads, registers the two local MCP servers in each of them and installs the Token Crusher. At an interactive terminal it asks one question, whether you also want the optional [Prompt Library](#prompt-library-optional); the default is no.
 
 <div align="center">
   <img src="assets/gifs/install.gif" alt="egc install on a Windows machine" width="800" />
@@ -52,13 +52,13 @@ Then open any of your tools and work as usual: "remember this decision", "what d
 
 ### Shared Memory
 
-Decisions, project context, working memory and learned lessons are captured as you work and come back in any other tool, terminal or IDE you open on the same project. The memory is scoped per project and per branch, and a repository checked out under two folders is one project.
+Decisions, project context, working memory and learned lessons are captured as you work and come back in any other tool, terminal or IDE you open on the same project. The memory is scoped per project and per branch, and two checkouts of a repository that name the same remote are one project.
 
 [Memory interchange spec](docs/spec/agent-memory-interchange.md)
 
 ### Session Mesh
 
-Two Cursor tabs, a Claude Code terminal and a Codex session share one live bus. They announce what they work on, claim the files they edit, hand work to each other and wake when an event lands. Tools with a turn hook (Claude Code, Antigravity, Codex, Trae, Amp, Kiro, Droid, Pi, OpenCode) get the notice at their next turn; the others read the bus through the session tools.
+Two Cursor tabs, a Claude Code terminal and a Codex session share one live bus. They announce what they work on, claim the files they edit and hand work to each other; a session parked in `session_wait` wakes the moment an event lands. Tools with a turn hook (Claude Code, Antigravity, Codex, Trae, Amp, Kiro, Droid, Pi and OpenCode 2) get the notice at their next turn; the others read the bus through the session tools where their MCP support allows, and the [integration tiers](docs/spec/integration-tiers.md) say which.
 
 <div align="center">
   <img src="assets/gifs/mesh.gif" alt="Three sessions announce, claim a file and see each other on the session bus" width="900" />
@@ -88,7 +88,7 @@ Before shell output reaches the model, the Token Crusher compresses git logs, te
 
 ### Team Brain (optional)
 
-To keep the memory in step across your own machines, point EGC at a git remote you control: a repository on a git host, or a machine at home where `egc team host` makes the vault in one step. State is sealed with a team key before it leaves the machine, no server of ours is involved, and a wrong key pushes nothing. With `egc mesh serve` on one machine, the session bus crosses to the others too.
+To keep the memory in step across your own machines, point EGC at a git remote you control: a repository on a git host, or a machine at home where `egc team host` makes the vault in one step. State is sealed with a team key before it leaves the machine, no server of ours is involved, and a key that opens none of the state files already on the remote pushes nothing (an empty remote takes the first key). With `egc mesh serve` on one machine, the session bus crosses to the others too.
 
 ```bash
 egc team host                 # on the machine that keeps the vault
