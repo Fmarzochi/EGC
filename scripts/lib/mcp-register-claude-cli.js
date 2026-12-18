@@ -30,20 +30,9 @@ function resolveClaudeCli() {
  * Throws when the CLI cannot run or refuses an add, so registerTarget
  * surfaces it as a warning instead of a false success.
  */
-// When spawnSync runs through the Windows shell, the args array is joined
-// onto the command line verbatim (windowsVerbatimArguments): no quoting at
-// all, so an install path with a space (C:\Users\First Last\..., Program
-// Files) splits into two arguments and the add silently registers garbage.
-// Quote what double quotes actually neutralize in cmd.exe: whitespace,
-// quotes, and shell metacharacters. Deliberately NOT % or !: cmd expands
-// %var% (and !var! under delayed expansion) even inside double quotes, so
-// including them would only pretend a safety this quoting cannot provide.
-// Embedded quotes double, the cmd convention. POSIX callers never hit this
-// path (shell stays false there).
-function quoteForCmdShell(arg) {
-  if (!/[\s"^&|<>()]/.test(arg)) return arg;
-  return '"' + arg.replaceAll('"', '""') + '"';
-}
+// The arguments of a spawn through cmd.exe are quoted by the shared helper,
+// the same one egc verify uses for the command it runs on Windows.
+const { quoteForCmdShell } = require('./cmd-shell-quote');
 
 // npm puts a global package's command on Windows as a .cmd shim beside its
 // node_modules, and that shim only runs the package's own script with node:

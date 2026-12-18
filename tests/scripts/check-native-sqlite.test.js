@@ -38,18 +38,23 @@ function runTests() {
   })) passed++; else failed++;
 
   if (test('reports the load failure on stderr with exit 1 when the binary is unusable', () => {
-    // NODE_PATH cannot hide sqlite3 from a checkout that has it, so the
-    // failure branch is exercised by pointing the probe at a copy of the
-    // script placed where sqlite3 does not resolve.
+    // A copy of the probe next to a sqlite3 that throws on load, the shape of
+    // a module whose native binding does not load: the resolution finds this
+    // one first, wherever the checkout or the home keeps a sqlite3 that works
+    // (a Windows profile often has a node_modules above the temp directory).
     const os = require('os');
     const fs = require('fs');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-native-sqlite-'));
     try {
       const copy = path.join(dir, 'check-native-sqlite.js');
       fs.copyFileSync(SCRIPT, copy);
-      const result = spawnSync(process.execPath, [copy], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' }, timeout: CLI_TIMEOUT_MS });
-      assert.strictEqual(result.status, 1);
-      assert.ok(result.stderr.includes("Cannot find module 'sqlite3'"), result.stderr);
+      const stub = path.join(dir, 'node_modules', 'sqlite3');
+      fs.mkdirSync(stub, { recursive: true });
+      fs.writeFileSync(path.join(stub, 'package.json'), JSON.stringify({ name: 'sqlite3', version: '0.0.0-stub', main: 'index.js' }));
+      fs.writeFileSync(path.join(stub, 'index.js'), "throw new Error('node_sqlite3.node: the native binding does not load (test stub)\\nsecond line of the error');\n");
+      const result = spawnSync(process.execPath, [copy], { encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
+      assert.strictEqual(result.status, 1, result.stderr);
+      assert.strictEqual(result.stderr.trim(), 'node_sqlite3.node: the native binding does not load (test stub)');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
