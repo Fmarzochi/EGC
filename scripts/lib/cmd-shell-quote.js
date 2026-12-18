@@ -8,19 +8,28 @@
 // quotes, and shell metacharacters. Deliberately NOT % or !: cmd expands
 // %var% (and !var! under delayed expansion) even inside double quotes, so
 // including them would only pretend a safety this quoting cannot provide.
-// Embedded quotes double, the cmd convention. An empty argument is kept as
-// an empty pair of quotes, since an empty token on the line is no argument
-// at all; a run of backslashes at the end is doubled before the closing
-// quote, since a backslash right before a quote escapes it and the argument
-// would swallow the quote and run into the next. POSIX callers never hit
+// Embedded quotes double, the cmd convention, which the C runtime of the
+// program reads back as one quote while cmd.exe stays inside the quoted
+// region. An empty argument is kept as an empty pair of quotes, since an
+// empty token on the line is no argument at all. A run of backslashes right
+// before a quote, embedded or closing, is doubled: the runtime reads a
+// backslash before a quote as an escape, so an undoubled run would eat the
+// quote and the argument would run into the next. POSIX callers never hit
 // this path (shell stays false there).
 function quoteForCmdShell(arg) {
   if (arg === '') return '""';
   if (!/[\s"^&|<>()]/.test(arg)) return arg;
-  let end = arg.length;
-  while (end > 0 && arg[end - 1] === '\\') end--;
-  const tail = '\\'.repeat((arg.length - end) * 2);
-  return '"' + arg.slice(0, end).replaceAll('"', '""') + tail + '"';
+  let out = '';
+  let backslashes = 0;
+  for (const ch of arg) {
+    if (ch === '\\') {
+      backslashes++;
+      continue;
+    }
+    out += ch === '"' ? '\\'.repeat(backslashes * 2) + '""' : '\\'.repeat(backslashes) + ch;
+    backslashes = 0;
+  }
+  return '"' + out + '\\'.repeat(backslashes * 2) + '"';
 }
 
 module.exports = { quoteForCmdShell };

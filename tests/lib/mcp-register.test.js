@@ -1558,6 +1558,13 @@ function runTests() {
     );
     assert.strictEqual(quoteForCmdShell('C:\\no space\\'), '"C:\\no space\\\\"');
     assert.strictEqual(quoteForCmdShell('plain\\'), 'plain\\', 'no quoting, no doubling');
+    assert.strictEqual(
+      quoteForCmdShell('a\\"b'),
+      '"a\\\\""b"',
+      'a backslash before an embedded quote is doubled, or the runtime eats the quote'
+    );
+    assert.strictEqual(quoteForCmdShell('a\\\\"b c'), '"a\\\\\\\\""b c"', 'every backslash of the run before the quote doubles');
+    assert.strictEqual(quoteForCmdShell('a\\b c'), '"a\\b c"', 'a backslash before an ordinary character stays single');
     assert.strictEqual(quoteForCmdShell('C:\\Program Files\\nodejs\\npm.cmd'), '"C:\\Program Files\\nodejs\\npm.cmd"');
     assert.strictEqual(
       quoteForCmdShell('C:\\pct%path%\\index.js'),
