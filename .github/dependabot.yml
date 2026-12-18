@@ -3,9 +3,11 @@ updates:
   # The package ships the builds of the two MCP servers without their own
   # node_modules, so every dependency a server declares is declared at the
   # root with the same range (tests/ci/server-dependencies-at-root.test.js).
-  # One entry over the three directories moves them together: a bump of a
-  # shared dependency arrives as one pull request with every manifest in step,
-  # instead of one per directory that each fail that test.
+  # One entry over the three directories, grouped by dependency name, moves
+  # them together: a bump of a shared dependency arrives as one pull request
+  # for that dependency with every manifest in step, instead of one pull
+  # request per directory that each fail that test (without group-by,
+  # Dependabot still opens one per directory).
   - package-ecosystem: "npm"
     directories:
       - "/"
@@ -24,6 +26,7 @@ updates:
         versions: [">=3.5.0"]
     groups:
       minor-and-patch:
+        group-by: dependency-name
         update-types:
           - "minor"
           - "patch"
