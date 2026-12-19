@@ -53,22 +53,25 @@ const PANE_SILENT = path.join(ROOT, 'pane-silent');
 const PANE_COUNT = path.join(ROOT, 'pane-count');
 const originalPath = process.env.PATH;
 
-// The git of this machine by its full path, the first executable named git
-// in the directories of the PATH, so the suite names what it starts; the
-// module under test finds its own git and the stand-in tmux on the PATH.
+// The git of this machine by its full path: the fixed places first (a shim
+// of a version manager on the PATH would need the rest of the PATH, which
+// the last case takes away), then the first executable named git in the
+// directories of the PATH. The suite names what it starts; the module under
+// test finds its own git and the stand-in tmux on the PATH.
 function findGit() {
-  for (const dir of (originalPath || '').split(path.delimiter).filter(Boolean)) {
-    const candidate = path.join(dir, 'git');
+  const fixed = ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'];
+  const onPath = (originalPath || '').split(path.delimiter).filter(Boolean).map(dir => path.resolve(dir, 'git'));
+  for (const candidate of [...fixed, ...onPath]) {
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
+      if (fs.statSync(candidate).isFile()) return candidate;
     } catch {
       // not here
     }
   }
-  throw new Error('git was not found in the PATH');
+  throw new Error('git was not found');
 }
-const GIT = findGit();
+let GIT;
 
 function git(...args) {
   return execFileSync(GIT, args, { cwd: REPO, encoding: 'utf8' }).trim();
@@ -140,6 +143,7 @@ function worktreePaths() {
 }
 
 try {
+  GIT = findGit();
   fs.mkdirSync(path.join(REPO, 'notes'), { recursive: true });
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 'test@example.com');
@@ -185,28 +189,35 @@ try {
   test('a session that already exists stops the plan before anything is made, unless the plan replaces what exists', () => {
     resetTmuxLog();
     fs.writeFileSync(SESSION_EXISTS, '');
-    const before = worktreePaths().length;
-    assert.throws(() => executePlan(planFor({ sessionName: 'Other Proof' })), /tmux session already exists: other-proof/);
-    assert.strictEqual(worktreePaths().length, before, 'no worktree was added');
-    assert.ok(!tmuxCalls().some(call => call.startsWith('new-session')), 'no session was created');
+    try {
+      const before = worktreePaths().length;
+      assert.throws(() => executePlan(planFor({ sessionName: 'Other Proof' })), /tmux session already exists: other-proof/);
+      assert.strictEqual(worktreePaths().length, before, 'no worktree was added');
+      assert.ok(!tmuxCalls().some(call => call.startsWith('new-session')), 'no session was created');
+    } finally {
+      fs.rmSync(SESSION_EXISTS, { force: true });
+    }
   });
 
   test('replaceExisting kills the session and removes the worktrees and branches of the plan before making them again', () => {
     resetTmuxLog();
     fs.writeFileSync(SESSION_EXISTS, '');
     const plan = planFor({ replaceExisting: true });
-    const worktreesBefore = plan.workerPlans.map(worker => fs.statSync(worker.worktreePath).ino);
+    // A file of this run in each worktree: gone when the worktree was made
+    // again from the branch point.
+    for (const worker of plan.workerPlans) fs.writeFileSync(path.join(worker.worktreePath, 'of-the-first-run.txt'), 'first run\n');
     const result = executePlan(plan);
     assert.strictEqual(result.workerCount, 2);
     const calls = tmuxCalls();
     assert.strictEqual(calls[1], 'has-session -t run-proof');
-    assert.strictEqual(calls[2], 'kill-session -t run-proof', 'the session is killed before the worktrees are touched');
+    assert.strictEqual(calls[2], 'kill-session -t run-proof', 'the session is killed right after it is found, before the session is made again');
     assert.strictEqual(fs.existsSync(SESSION_EXISTS), false, 'the stand-in forgot the session it killed, as tmux does');
     assert.strictEqual(calls.filter(call => call.startsWith('new-session')).length, 1, 'the session is made again once');
-    plan.workerPlans.forEach((worker, index) => {
-      assert.notStrictEqual(fs.statSync(worker.worktreePath).ino, worktreesBefore[index], `the worktree of ${worker.workerSlug} is a new directory`);
+    for (const worker of plan.workerPlans) {
+      assert.strictEqual(fs.existsSync(path.join(worker.worktreePath, 'of-the-first-run.txt')), false, `the worktree of ${worker.workerSlug} was made again`);
+      assert.ok(fs.existsSync(path.join(worker.worktreePath, 'README.md')), `the worktree of ${worker.workerSlug} stands`);
       assert.strictEqual(git('show-ref', '--verify', '--quiet', `refs/heads/${worker.branchName}`), '', `the branch of ${worker.workerSlug} exists again`);
-    });
+    }
     assert.strictEqual(worktreePaths().length, 3, 'the repository and the two worktrees, nothing left over');
   });
 
@@ -221,7 +232,7 @@ try {
     }
     for (const worker of plan.workerPlans) {
       assert.strictEqual(fs.existsSync(worker.worktreePath), false, `the worktree of ${worker.workerSlug} is gone`);
-      assert.throws(() => git('show-ref', '--verify', '--quiet', `refs/heads/${worker.branchName}`), `the branch of ${worker.workerSlug} is gone`);
+      assert.strictEqual(spawnSync(GIT, ['show-ref', '--verify', '--quiet', `refs/heads/${worker.branchName}`], { cwd: REPO }).status, 1, `the branch of ${worker.workerSlug} is gone`);
     }
     assert.strictEqual(fs.existsSync(plan.coordinationDir), false, 'the coordination directory the run made is gone');
     assert.ok(tmuxCalls().includes('kill-session -t rolled-back'), 'the session the run made is killed');
@@ -272,12 +283,19 @@ try {
     const [first] = plan.workerPlans;
     fs.mkdirSync(first.worktreePath, { recursive: true });
     fs.writeFileSync(path.join(first.worktreePath, 'left.txt'), 'left behind\n');
-    const result = executePlan(plan);
-    assert.strictEqual(result.workerCount, 2);
-    assert.strictEqual(fs.existsSync(path.join(first.worktreePath, 'left.txt')), false, 'the stray directory was removed before the worktree was made there');
-    assert.ok(fs.existsSync(path.join(first.worktreePath, 'README.md')), 'the worktree stands at the path now');
-    for (const worker of plan.workerPlans) execFileSync(GIT, ['worktree', 'remove', '--force', worker.worktreePath], { cwd: REPO, encoding: 'utf8' });
-    for (const worker of plan.workerPlans) execFileSync(GIT, ['branch', '-D', worker.branchName], { cwd: REPO, encoding: 'utf8' });
+    try {
+      const result = executePlan(plan);
+      assert.strictEqual(result.workerCount, 2);
+      assert.strictEqual(fs.existsSync(path.join(first.worktreePath, 'left.txt')), false, 'the stray directory was removed before the worktree was made there');
+      assert.ok(fs.existsSync(path.join(first.worktreePath, 'README.md')), 'the worktree stands at the path now');
+    } finally {
+      for (const worker of plan.workerPlans) {
+        if (fs.existsSync(worker.worktreePath)) execFileSync(GIT, ['worktree', 'remove', '--force', worker.worktreePath], { cwd: REPO, encoding: 'utf8' });
+        if (spawnSync(GIT, ['show-ref', '--verify', '--quiet', `refs/heads/${worker.branchName}`], { cwd: REPO }).status === 0) {
+          execFileSync(GIT, ['branch', '-D', worker.branchName], { cwd: REPO, encoding: 'utf8' });
+        }
+      }
+    }
   });
 
   test('rollbackCreatedResources with nothing of its own made removes nothing and keeps the coordination directory it did not make', () => {
@@ -304,9 +322,14 @@ try {
   test('a repository root that is not a repository and a tmux that is not on the PATH are reported as the commands that failed', () => {
     const outside = fs.mkdtempSync(path.join(ROOT, 'outside-'));
     assert.throws(() => executePlan(planFor({ repoRoot: outside, sessionName: 'Outside' })), /git rev-parse --is-inside-work-tree failed/);
-    process.env.PATH = originalPath.split(path.delimiter).filter(dir => !fs.existsSync(path.join(dir, 'tmux'))).join(path.delimiter);
+    // A PATH with git alone: a directory that holds only a link to git, so
+    // tmux is not there whatever the machine has installed.
+    const gitOnly = path.join(ROOT, 'git-only');
+    fs.mkdirSync(gitOnly, { recursive: true });
+    fs.symlinkSync(GIT, path.join(gitOnly, 'git'));
+    process.env.PATH = gitOnly;
     try {
-      assert.throws(() => executePlan(planFor({ sessionName: 'No Tmux' })), /ENOENT/, 'a program that is not there is the spawn error itself');
+      assert.throws(() => executePlan(planFor({ sessionName: 'No Tmux' })), /spawnSync tmux ENOENT/, 'the program that is not there is named by the spawn error itself');
     } finally {
       process.env.PATH = `${BIN}${path.delimiter}${originalPath}`;
     }
