@@ -21,13 +21,19 @@ const ROOT = path.join(__dirname, '..');
 const CLI = path.join(ROOT, 'scripts', 'claw.js');
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-claw-home-'));
 const WORK = path.join(HOME, 'work');
-fs.mkdirSync(path.join(WORK, 'skills', 'demo'), { recursive: true });
-fs.writeFileSync(path.join(WORK, 'skills', 'demo', 'SKILL.md'), '# Demo skill\nAnswer briefly.\n');
-process.env.HOME = HOME;
-process.env.USERPROFILE = HOME;
-process.chdir(WORK);
+let claw;
 
-const claw = require(CLI);
+// A skill in the working directory, the scratch home in the environment and
+// the module under test: set up inside the try, so the home goes even when
+// this throws.
+function setUp() {
+  fs.mkdirSync(path.join(WORK, 'skills', 'demo'), { recursive: true });
+  fs.writeFileSync(path.join(WORK, 'skills', 'demo', 'SKILL.md'), '# Demo skill\nAnswer briefly.\n');
+  process.env.HOME = HOME;
+  process.env.USERPROFILE = HOME;
+  process.chdir(WORK);
+  claw = require(CLI);
+}
 
 let passed = 0;
 let failed = 0;
@@ -72,12 +78,15 @@ function repl(lines, env = {}) {
     input: `${lines.join('\n')}\n`,
     env: { ...process.env, HOME, USERPROFILE: HOME, ...env },
   });
+  if (result.error) throw result.error;
   return { code: result.status, out: `${result.stdout}${result.stderr}` };
 }
 
 console.log('\n=== Testing the NanoClaw REPL ===\n');
 
 try {
+  setUp();
+
   test('a session name is letters, digits and hyphens, never empty and never starting with a hyphen', () => {
     for (const good of ['default', 'my-session', 'a1', 'A']) assert.strictEqual(claw.isValidSessionName(good), true, good);
     for (const bad of ['', '-x', 'a b', 'a/b', 'a.b', 42, null, undefined]) assert.strictEqual(claw.isValidSessionName(bad), false, String(bad));
@@ -222,6 +231,15 @@ try {
     assert.strictEqual(closed.code, 0, 'a REPL whose input ends closes without error');
   });
 
+  test('a command is its word alone or followed by a space, never a word that only starts with it', () => {
+    assert.strictEqual(claw.isCommand('/load', '/load'), true);
+    assert.strictEqual(claw.isCommand('/load demo', '/load'), true);
+    assert.strictEqual(claw.isCommand('/loader', '/load'), false, 'a word that only starts with a command is a message to the model');
+    assert.strictEqual(claw.isCommand('/model', '/model'), true);
+    assert.strictEqual(claw.isCommand('/models', '/model'), false);
+    assert.strictEqual(claw.isCommand('load', '/load'), false);
+  });
+
   test('the REPL answers every command typed into it and quits on exit, without a message to the backend', () => {
     sessionWithTurns('repl', 22);
     // A phrase no other session of this run holds, for the search.
@@ -230,7 +248,7 @@ try {
       '/help', '', '/model', '/model gemini-test', '/load', '/load no-such-skill', '/load demo',
       '/sessions', '/metrics', '/search zebra crossed', '/search nothing-here', '/search', '/compact', '/compact',
       '/export', '/export yaml', '/export json', '/branch', '/branch bad name', '/branch repl-branch', '/metrics',
-      '/history', '/clear', '/history', '/loader', 'exit', '/help',
+      '/history', '/clear', '/history', 'exit', '/help',
     ], { CLAW_SESSION: 'repl', CLAW_SKILLS: 'demo,no-such-skill', CLAW_MODEL: 'gemini-model-under-test' });
     assert.strictEqual(code, 0, out);
     assert.match(out, /NanoClaw v2: Session: repl\nModel: gemini-model-under-test\nLoaded 1 skill\(s\) as context\.\nType \/help for commands, exit to quit\./);
@@ -240,13 +258,13 @@ try {
     assert.match(out, /Usage: \/load <skill-name>/, 'a command typed alone prints its usage instead of going to the backend');
     assert.match(out, /Skill not found: no-such-skill/);
     assert.match(out, /Usage: \/export <md\|json\|txt> \[path\]/);
-    assert.match(out, /Invalid branch session name: $/m, 'a branch asked without a name is refused');
+    assert.match(out, /Usage: \/branch <session-name>/, 'a branch asked without a name prints the usage');
     assert.match(out, /Loaded skill: demo/);
     assert.match(out, /Sessions:\n(.*\n)*? {2}- repl\n/);
     assert.match(out, /Session: repl\nModel: gemini-test\nTurns: 23 \(user 12, assistant 11\)/);
     assert.match(out, /Found 1 match\(es\):\n- repl: .*zebra crossed/);
-    assert.strictEqual((out.match(/\(no matches\)/g) || []).length, 2, 'a search of nothing and a search that finds nothing both say so');
-    assert.match(out, /\[Error: egc exited with code|\n\n[^\n]*\n\nclaw> /, 'the word that only starts with a command (/loader) is a message, which the backend answers or refuses');
+    assert.match(out, /Usage: \/search <text>/, 'a search asked without text prints the usage');
+    assert.strictEqual((out.match(/\(no matches\)/g) || []).length, 1, 'a search that finds nothing says so');
     assert.match(out, /Session compacted\./);
     assert.match(out, /No compaction needed\./);
     assert.match(out, /Unsupported export format: yaml/);
@@ -258,7 +276,7 @@ try {
     assert.ok(!out.includes('message 3\n---'), 'the turns before the last twenty are gone');
     assert.match(out, /Session cleared\.\n(claw> )?\(no history\)/);
     assert.match(out, /Goodbye\./);
-    assert.ok(!out.includes('Goodbye.\nclaw> NanoClaw REPL Commands'), 'nothing is read after exit');
+    assert.strictEqual((out.match(/NanoClaw REPL Commands:/g) || []).length, 1, 'the /help typed after exit is never read');
     assert.strictEqual(fs.existsSync(claw.getSessionPath('repl-branch')), true);
   });
 } finally {

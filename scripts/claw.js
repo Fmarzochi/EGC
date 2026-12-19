@@ -309,6 +309,10 @@ function handleLoadCommand(line, state) {
 
 function handleBranchCommand(line, state) {
   const target = line.replace('/branch', '').trim();
+  if (!target) {
+    console.log('Usage: /branch <session-name>');
+    return;
+  }
   const result = branchSession(state.sessionPath, target);
   if (!result.ok) {
     console.log(result.message);
@@ -322,6 +326,10 @@ function handleBranchCommand(line, state) {
 
 function handleSearchCommand(line) {
   const query = line.replace('/search', '').trim();
+  if (!query) {
+    console.log('Usage: /search <text>');
+    return;
+  }
   const matches = searchSessions(query);
   if (matches.length === 0) {
     console.log('(no matches)');
@@ -386,7 +394,7 @@ function handleReplCommand(line, state, rl) {
     handleSessions();
     return 'prompt';
   }
-  if (line.startsWith('/model')) {
+  if (isCommand(line, '/model')) {
     handleModelCommand(line, state);
     return 'prompt';
   }
@@ -497,6 +505,7 @@ module.exports = {
   loadEGCContext,
   buildPrompt,
   askGemini,
+  isCommand,
   isValidSessionName,
   handleClear,
   handleHistory,
