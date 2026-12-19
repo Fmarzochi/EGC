@@ -155,7 +155,7 @@
     "smol-toml": "^1.9.0",
     "re2js": "^2.8.7",
     "minimatch": "^11.0.1",
-    "tar": "^8.0.2"
+    "tar": "$tar"
   },
   "pnpm": {
     "overrides": {
@@ -170,7 +170,7 @@
       "smol-toml": "^1.9.0",
       "re2js": "^2.8.7",
       "minimatch": "^11.0.1",
-      "tar": "^8.0.2"
+      "tar": "$tar"
     }
   }
 }
