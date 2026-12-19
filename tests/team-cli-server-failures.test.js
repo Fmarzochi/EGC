@@ -40,6 +40,7 @@ function makeTree(base) {
   const copies = [
     ['scripts/team.js', 'scripts/team.js'],
     ['scripts/lib/team-mcp-client.js', 'scripts/lib/team-mcp-client.js'],
+    ['scripts/lib/team-remote-address.js', 'scripts/lib/team-remote-address.js'],
     ['scripts/lib/team-config.js', 'scripts/lib/team-config.js'],
     ['scripts/lib/team-autosync.js', 'scripts/lib/team-autosync.js'],
     ['scripts/lib/relay-module.js', 'scripts/lib/relay-module.js'],
