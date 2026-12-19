@@ -672,13 +672,23 @@ function overlapsRelative(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+// A lock of another machine is matched without regard to case: a machine
+// on Windows or on a default macOS disk keeps its key in one case (the
+// disk names one file in any case) and a Linux machine keeps the case the
+// path has, so README.md here and readme.md there are the same file of the
+// same repository. Two files that differ only by case on Linux are refused
+// across machines too: the safe side, and the refusal names the holder.
+function overlapsRelativeAcrossMachines(a: string, b: string): boolean {
+  return overlapsRelative(a.toLowerCase(), b.toLowerCase());
+}
+
 // The lock a session of another machine holds on this path (or on a path
 // above or below it) in the same repository, or null.
 async function remoteLockOn(db: BusDb, project: string, key: string, nowMs: number): Promise<{ session_id: string; machine_label: string; territory?: string } | null> {
   const projectKey = projectKeyOf(project || null);
   const relative = relativeLockPath(project, key);
   if (!projectKey || relative === null) return null;
-  const match = (await liveRemoteLocks(db, nowMs)).find(lock => lock.project_key === projectKey && overlapsRelative(lock.relative_path, relative));
+  const match = (await liveRemoteLocks(db, nowMs)).find(lock => lock.project_key === projectKey && overlapsRelativeAcrossMachines(lock.relative_path, relative));
   if (!match) return null;
   const session = (await listRemoteSessions(db, undefined, nowMs)).find(row => row.id === match.session_id && row.machine_id === match.machine_id);
   return { session_id: match.session_id, machine_label: match.machine_label, territory: session?.territory ? rowText(session.territory) : undefined };

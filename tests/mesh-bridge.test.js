@@ -198,6 +198,26 @@ async function runTests() {
       await bus.releasePath(a.db, { sessionId: 'tab-on-a', path: 'src/lexer.ts' });
     });
 
+    await test('a path another machine holds in another case is the same file: refused here too, as a Mac or a Windows machine keeps its locks in one case', async () => {
+      // Machine B keeps its key in lower case, as a machine on Windows or on
+      // a default macOS disk does; A asks for the path as the repository
+      // spells it.
+      const claimedOnB = await bus.claimPath(b.db, { sessionId: 'tab-on-b', path: 'docs/readme.md' });
+      assert.strictEqual(claimedOnB.ok, true);
+      await until(async () => (await bus.listLocks(a.db)).some(lock => lock.machine_id === b.identity.id && lock.path.endsWith('readme.md')), 'the lock of B to reach A');
+      const refusedOnA = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' });
+      assert.strictEqual(refusedOnA.ok, false, 'README.md on A is the readme.md B holds');
+      assert.strictEqual(refusedOnA.holder, 'tab-on-b');
+      const below = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'Docs/README.md/part' });
+      assert.strictEqual(below.ok, false, 'a path below it, in any case, is refused too');
+      const sibling = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.rst' });
+      assert.strictEqual(sibling.ok, true, 'another file of the folder is free');
+      assert.strictEqual(await bus.releasePath(b.db, { sessionId: 'tab-on-b', path: 'docs/readme.md' }), true);
+      await until(async () => (await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' })).ok, 'the path to be free on A after B released it');
+      await bus.releasePath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' });
+      await bus.releasePath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.rst' });
+    });
+
     await test('a box sent to one machine reaches it opened, and the status file says who is online', async () => {
       const received = [];
       const bridgeC = bridgeFor(await machine('home-c'), { onMessage: (from, message) => received.push({ from, message }) });
