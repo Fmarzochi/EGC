@@ -55,13 +55,14 @@ function makeRepo() {
   git('config', 'user.email', 'test@example.com');
   git('config', 'user.name', 'Test');
   git('config', 'core.autocrlf', 'false');
-  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-  fs.copyFileSync(SCRIPT, path.join(dir, 'scripts', 'check-state-leak.js'));
   return { dir, git };
 }
 
+// The script of the repository, run inside the scratch repository, so the
+// run counts for the coverage of the real file; the filter cases below
+// point git at a copy of their own.
 function runScript(dir, ...args) {
-  return spawnSync('node', [path.join(dir, 'scripts', 'check-state-leak.js'), ...args], {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: dir,
     encoding: 'utf8',
   });
@@ -228,8 +229,6 @@ run('packaged-tree still scans what only a glob negation would exclude', () => {
 run('packaged-tree skips with a notice outside a git checkout', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-leak-nogit-'));
   try {
-    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-    fs.copyFileSync(SCRIPT, path.join(dir, 'scripts', 'check-state-leak.js'));
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 't', version: '0.0.0', files: ['.trae/'] }, null, 2));
     const res = runScript(dir, '--packaged-tree');
     assert.strictEqual(res.status, 0, res.stderr);
