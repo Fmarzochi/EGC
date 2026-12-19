@@ -123,8 +123,9 @@ test('the target is an object with an id, a root and a state path, an optional n
     '/target/target must be non-empty string',
   ]);
   assert.deepStrictEqual(errorsOf({ ...validState(), target: { ...validState().target, target: null } }), ['/target/target must be non-empty string'], 'a null name is refused, as the schema refuses it');
-  const { target: _name, ...unnamed } = validState().target;
-  assert.deepStrictEqual(errorsOf({ ...validState(), target: { ...unnamed, kind: 'project' } }), [], 'a target without a name and the project kind are accepted');
+  const unnamed = { ...validState().target, kind: 'project' };
+  delete unnamed.target;
+  assert.deepStrictEqual(errorsOf({ ...validState(), target: unnamed }), [], 'a target without a name and the project kind are accepted');
 });
 
 test('the request has a profile (or null), four lists of non-empty strings and a legacy flag', () => {

@@ -42,6 +42,24 @@ function test(name, fn) {
   }
 }
 
+// The git of this machine by its full path: the first executable named git
+// in the directories of the PATH, so the suite names what it starts.
+function gitBinary() {
+  const names = process.platform === 'win32' ? ['git.exe', 'git.cmd', 'git'] : ['git'];
+  for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch {
+        // not here
+      }
+    }
+  }
+  throw new Error('git was not found in the PATH');
+}
+
 // The environment of a process the suite starts, without the variables that
 // make the hook step aside.
 function hookEnv(extra = {}) {
@@ -156,8 +174,9 @@ try {
   test('installed as the prepare-commit-msg hook of a repository, the hook scrubs the message of a commit git makes', () => {
     const dir = path.join(TMP, 'repo');
     fs.mkdirSync(dir);
+    const GIT = gitBinary();
     const git = (...args) => {
-      const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env: hookEnv() });
+      const result = spawnSync(GIT, args, { cwd: dir, encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env: hookEnv() });
       if (result.error) throw result.error;
       assert.strictEqual(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
       return result.stdout;
@@ -170,7 +189,7 @@ try {
     // to node, with the paths in forward slashes for the sh of every system.
     const hook = path.join(dir, '.git', 'hooks', 'prepare-commit-msg');
     fs.writeFileSync(hook, `#!/bin/sh\nexec "${process.execPath.replaceAll('\\', '/')}" "${HOOK.replaceAll('\\', '/')}" "$@"\n`);
-    fs.chmodSync(hook, 0o755);
+    fs.chmodSync(hook, 0o700);
     fs.writeFileSync(path.join(dir, 'note.md'), 'a line\n');
     git('add', 'note.md');
     const message = messageFile('for-git.txt', WITH_AI);
