@@ -31,6 +31,23 @@ function describeFollowed(remotes: RemoteWithRefs[], origin: RemoteWithRefs | un
   return `${origin.refs.fetch} and pushes to ${origin.refs.push}`;
 }
 
+// Whether git refused a push because the remote moved on since the pull:
+// another machine pushed first. Git says so in its own words.
+export function isPushRace(error: unknown): boolean {
+  return /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(error instanceof Error ? error.message : String(error));
+}
+
+// A push another machine won: not a failure of this machine, the next pull
+// takes what it pushed and the documents of this machine are staged again.
+export class PushRaceError extends Error {
+  readonly code = 'EPUSHRACE';
+
+  constructor(cause: unknown) {
+    super('Push rejected: another machine pushed first; the next sync pulls its state and carries the documents of this machine again', { cause });
+    this.name = 'PushRaceError';
+  }
+}
+
 export class GitBackend extends SyncBackend {
   private git: SimpleGit;
   private config: SyncConfig | null = null;
@@ -92,8 +109,7 @@ export class GitBackend extends SyncBackend {
     // instead of becoming a sync that reports nothing moved. The pull made
     // here is the pull of the sync that follows: pull() hands it over once
     // instead of asking the remote again.
-    await this.discardLeftovers();
-    this.pulled = (await this.remoteHasBranch(config)) ? await this.pullBranch(config) : [];
+    this.pulled = await this.pullOrDiscard(config);
   }
 
   // An existing checkout was made for one remote and one branch. A config
@@ -165,15 +181,20 @@ export class GitBackend extends SyncBackend {
       return files;
     }
 
-    await this.discardLeftovers();
-    // A remote that cannot be read is an error the caller reports; a remote
-    // without the branch yet has nothing to pull.
-    if (!(await this.remoteHasBranch(this.config))) return [];
-    return this.pullBranch(this.config);
+    return this.pullOrDiscard(this.config);
   }
 
-  // Uncommitted leftovers of an interrupted sync are discarded before the
-  // remote is read.
+  // The pull of the branch, which sets the checkout to the remote and so
+  // discards the leftovers of an interrupted sync with it; a remote without
+  // the branch yet has nothing to pull, and only the leftovers are discarded.
+  // A remote that cannot be read is an error the caller reports.
+  private async pullOrDiscard(config: SyncConfig): Promise<string[]> {
+    if (await this.remoteHasBranch(config)) return this.pullBranch(config);
+    await this.discardLeftovers();
+    return [];
+  }
+
+  // Uncommitted leftovers of an interrupted sync are discarded.
   private async discardLeftovers(): Promise<void> {
     try {
       await this.git.reset(['--hard']);
@@ -185,9 +206,17 @@ export class GitBackend extends SyncBackend {
   // The branch pulled into the checkout; answers the files the pull changed,
   // read from the commits themselves: the summary git prints is cut to the
   // width of a terminal and says nothing for a pull into an empty checkout.
+  // The remote is the shared history and the checkout its transport: every
+  // document here comes from the local state and the records of this
+  // machine at each sync. A commit here that never reached the remote (a
+  // push another machine won first, a network that dropped) is not merged
+  // with the remote, which git cannot do for sealed documents and would stop
+  // every sync after it with a conflict: the checkout is set to the remote,
+  // and the staging that follows carries the documents of this machine again.
   private async pullBranch(config: SyncConfig): Promise<string[]> {
     const before = await this.headCommit();
-    await this.git.pull('origin', config.branch, ['--allow-unrelated-histories', '--no-rebase']);
+    await this.git.fetch('origin', config.branch);
+    await this.git.reset(['--hard', 'FETCH_HEAD']);
     const after = await this.headCommit();
     if (after === null || after === before) return [];
     // Paths as they are: without this, git quotes a path with a letter
@@ -239,11 +268,13 @@ export class GitBackend extends SyncBackend {
     await this.git.commit(`sync: team memory update from ${author}`);
     try {
       await this.git.push('origin', this.config.branch);
-    } catch {
+    } catch (error) {
+      if (isPushRace(error)) throw new PushRaceError(error);
       // Push failed, maybe no upstream. Try setting upstream.
       try {
         await this.git.push(['--set-upstream', 'origin', this.config.branch]);
       } catch (error_) {
+        if (isPushRace(error_)) throw new PushRaceError(error_);
         throw new Error(`Push failed after setting upstream: ${String(error_)}`, { cause: error_ });
       }
     }

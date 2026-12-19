@@ -220,61 +220,74 @@ async function runTeamSync(): Promise<SyncResult> {
       return result;
     }
 
-    // Step 1: Pull remote changes.
-    try {
-      const changedFiles = await instance.pull();
-      result.pulledCount = changedFiles.length;
-      result.conflictCount = 0; // Git handles merge tracking
-    } catch (err) {
-      // Nothing is merged or pushed over a pull that failed: the sync is an
-      // offline no-op with the error reported.
-      result.errors.push(`Pull failed: ${String(err)}`);
-      return result;
+    // The pull, the merge and the push, once; a push another machine won
+    // between this pull and this push is pulled, merged and pushed again,
+    // once more, so the two machines syncing within the same half minute
+    // both end with everything on the remote.
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const step = await pullMergePush(instance, config, teamKey, personalKey, result);
+      if (step !== 'raced') break;
+      if (attempt === 1) result.warnings.push('Another machine pushed first: its state was pulled and this machine pushed again.');
+      else result.errors.push('Push failed: another machine pushed first twice in a row; the next sync carries the documents of this machine.');
     }
-
-    // The marker of the team key, before anything is merged, written locally
-    // or pushed: a key that is not the team's stops here, a damaged marker
-    // (the key opens the state files the marker disowns) is said and
-    // rewritten with the push below, a repository without one keeps the rule
-    // of the opened files.
-    const judged = judgeTeamKey(SYNC_CHECKOUT_DIR, SYNC_TREE_DIRS, teamKey, config.remote);
-    if (judged.verdict === 'wrong') {
-      result.errors.push(judged.message);
-      return result;
-    }
-    if (judged.verdict === 'damaged') result.warnings.push(judged.message);
-
-    // Step 2: Merge into local state; only verified team envelopes count.
-    const integrityKey = loadOrCreateIntegrityKey();
-    const merges: TreeMerge[] = SYNC_TREES.map(tree => ({ tree, outcome: mergeTeamStateFrom(tree.sync, tree.local, teamKey, personalKey, integrityKey) }));
-    const merge = combineMerges(merges);
-    const refused = [...merge.rejected, ...merge.unopened];
-    result.rejectedCount = refused.length;
-    for (const rejected of refused) {
-      result.errors.push(`Rejected sync file (not a verified team envelope for its path): ${rejected}`);
-    }
-    for (const unreadable of merge.unreadable) {
-      result.errors.push(`Local state file could not be decrypted and was left untouched: ${unreadable}`);
-    }
-    const expiredRecords = await mergeTeamRecords(teamKey, result);
-    // Step 3: Stage local state as sealed envelopes and push. A key that
-    // opened none of the files on the remote is not shown to be the team's
-    // key, and a push with it would put envelopes the teammates cannot open
-    // over theirs, so nothing leaves until the key is right.
-    if (keyNotProven(merge)) {
-      result.errors.push(keyNotProvenMessage(merge.unopened.length));
-    } else {
-      await pushSealedState(instance, teamKey, personalKey, merges, result, expiredRecords);
-    }
-
-    // A pull that met a conflict failed above and returned, and a push
-    // leaves the checkout clean, so the count of conflicts is the zero of
-    // the pull: no status is read for it (#2214, the cost of a sync).
   } finally {
     await instance.destroy();
   }
 
   return result;
+}
+
+// One pass of a sync: the pull, the merge into the local state and the push
+// of the sealed state. 'stopped' when the pull failed or the key is not the
+// team's (the reason is in the result), 'raced' when another machine pushed
+// between the pull and the push, 'done' otherwise.
+async function pullMergePush(instance: SyncBackend, config: SyncConfig, teamKey: Buffer, personalKey: Buffer, result: SyncResult): Promise<'done' | 'raced' | 'stopped'> {
+  // Step 1: Pull remote changes.
+  try {
+    const changedFiles = await instance.pull();
+    result.pulledCount = changedFiles.length;
+    result.conflictCount = 0; // the pull sets the checkout to the remote, so nothing is left in conflict
+  } catch (err) {
+    // Nothing is merged or pushed over a pull that failed: the sync is an
+    // offline no-op with the error reported.
+    result.errors.push(`Pull failed: ${String(err)}`);
+    return 'stopped';
+  }
+
+  // The marker of the team key, before anything is merged, written locally
+  // or pushed: a key that is not the team's stops here, a damaged marker
+  // (the key opens the state files the marker disowns) is said and
+  // rewritten with the push below, a repository without one keeps the rule
+  // of the opened files.
+  const judged = judgeTeamKey(SYNC_CHECKOUT_DIR, SYNC_TREE_DIRS, teamKey, config.remote);
+  if (judged.verdict === 'wrong') {
+    result.errors.push(judged.message);
+    return 'stopped';
+  }
+  if (judged.verdict === 'damaged') result.warnings.push(judged.message);
+
+  // Step 2: Merge into local state; only verified team envelopes count.
+  const integrityKey = loadOrCreateIntegrityKey();
+  const merges: TreeMerge[] = SYNC_TREES.map(tree => ({ tree, outcome: mergeTeamStateFrom(tree.sync, tree.local, teamKey, personalKey, integrityKey) }));
+  const merge = combineMerges(merges);
+  const refused = [...merge.rejected, ...merge.unopened];
+  result.rejectedCount = refused.length;
+  for (const rejected of refused) {
+    result.errors.push(`Rejected sync file (not a verified team envelope for its path): ${rejected}`);
+  }
+  for (const unreadable of merge.unreadable) {
+    result.errors.push(`Local state file could not be decrypted and was left untouched: ${unreadable}`);
+  }
+  const expiredRecords = await mergeTeamRecords(teamKey, result);
+  // Step 3: Stage local state as sealed envelopes and push. A key that
+  // opened none of the files on the remote is not shown to be the team's
+  // key, and a push with it would put envelopes the teammates cannot open
+  // over theirs, so nothing leaves until the key is right.
+  if (keyNotProven(merge)) {
+    result.errors.push(keyNotProvenMessage(merge.unopened.length));
+    return 'done';
+  }
+  return pushSealedState(instance, teamKey, personalKey, merges, result, expiredRecords);
 }
 
 export async function teamStatus(): Promise<SyncStatus> {
@@ -503,7 +516,7 @@ function keyNotProvenMessage(count: number): string {
   return `This team key opened none of the remote state (${files}), so nothing was pushed and the shared state was left as it was. If the key is wrong, run egc team init again with the key of the team; if the key is right, the files on the remote are damaged and have to be removed from the repository by hand.`;
 }
 
-async function pushSealedState(instance: SyncBackend, teamKey: Buffer, personalKey: Buffer, merges: readonly TreeMerge[], result: SyncResult, expiredRecords: readonly string[] = []): Promise<void> {
+async function pushSealedState(instance: SyncBackend, teamKey: Buffer, personalKey: Buffer, merges: readonly TreeMerge[], result: SyncResult, expiredRecords: readonly string[] = []): Promise<'done' | 'raced'> {
   try {
     // One push carries every tree, so the cap of a push is shared by them.
     const ledger: StagingLedger = { stagedBytes: 0 };
@@ -535,8 +548,12 @@ async function pushSealedState(instance: SyncBackend, teamKey: Buffer, personalK
     if (readMarkerState(SYNC_CHECKOUT_DIR, teamKey) !== 'match') writeTeamMarker(SYNC_CHECKOUT_DIR, teamKey);
     if (await instance.push()) result.pushedCount = 1;
   } catch (err) {
+    // A push another machine won is the caller's to repeat; any other
+    // failure is reported here.
+    if ((err as { code?: string } | null)?.code === 'EPUSHRACE') return 'raced';
     result.errors.push(`Push failed: ${String(err)}`);
   }
+  return 'done';
 }
 
 export interface TeamMergeOutcome {
