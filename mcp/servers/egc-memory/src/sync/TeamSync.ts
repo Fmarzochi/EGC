@@ -224,11 +224,11 @@ async function runTeamSync(): Promise<SyncResult> {
     // between this pull and this push is pulled, merged and pushed again,
     // once more, so the two machines syncing within the same half minute
     // both end with everything on the remote.
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      const step = await pullMergePush(instance, config, teamKey, personalKey, result);
-      if (step !== 'raced') break;
-      if (attempt === 1) result.warnings.push('Another machine pushed first: its state was pulled and this machine pushed again.');
-      else result.errors.push('Push failed: another machine pushed first twice in a row; the next sync carries the documents of this machine.');
+    if (await pullMergePush(instance, config, teamKey, personalKey, result) === 'raced') {
+      result.warnings.push('Another machine pushed first: its state was pulled and this machine pushed again.');
+      if (await pullMergePush(instance, config, teamKey, personalKey, result) === 'raced') {
+        result.errors.push('Push failed: another machine pushed first twice in a row; the next sync carries the documents of this machine.');
+      }
     }
   } finally {
     await instance.destroy();

@@ -181,7 +181,7 @@ export class GitBackend extends SyncBackend {
       return files;
     }
 
-    return this.pullOrDiscard(this.config);
+    return await this.pullOrDiscard(this.config);
   }
 
   // The pull of the branch, which sets the checkout to the remote and so
