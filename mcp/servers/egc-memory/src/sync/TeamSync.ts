@@ -225,15 +225,24 @@ async function runTeamSync(): Promise<SyncResult> {
     // once more, so the two machines syncing within the same half minute
     // both end with everything on the remote.
     if (await pullMergePush(instance, config, teamKey, personalKey, result) === 'raced') {
-      result.warnings.push('Another machine pushed first: its state was pulled and this machine pushed again.');
-      // The second pass pulls and merges on top of the first: the counts add
-      // up, and a diagnostic the two passes both gave is said once.
-      const firstPass = { pulled: result.pulledCount, recordsMerged: result.recordsMerged ?? 0 };
-      if (await pullMergePush(instance, config, teamKey, personalKey, result) === 'raced') {
+      // The second pass pulls and merges on top of the first: the counts of
+      // the first are kept aside and added to what the second counts (a
+      // second pass stopped before its pull counts nothing of its own), and
+      // a diagnostic the two passes both gave is said once.
+      const firstPass = { pulled: result.pulledCount, recordsMerged: result.recordsMerged };
+      result.pulledCount = 0;
+      result.recordsMerged = undefined;
+      const secondPass = await pullMergePush(instance, config, teamKey, personalKey, result);
+      result.warnings.push(secondPass === 'stopped'
+        ? 'Another machine pushed first: its state was pulled, and the sync run again stopped before pushing (the reason is among the errors).'
+        : 'Another machine pushed first: its state was pulled and the sync ran again.');
+      if (secondPass === 'raced') {
         result.errors.push('Push failed: another machine pushed first twice in a row; the next sync carries the documents of this machine.');
       }
       result.pulledCount += firstPass.pulled;
-      if (result.recordsMerged !== undefined) result.recordsMerged += firstPass.recordsMerged;
+      if (firstPass.recordsMerged !== undefined || result.recordsMerged !== undefined) {
+        result.recordsMerged = (result.recordsMerged ?? 0) + (firstPass.recordsMerged ?? 0);
+      }
       result.errors = [...new Set(result.errors)];
       result.warnings = [...new Set(result.warnings)];
     }

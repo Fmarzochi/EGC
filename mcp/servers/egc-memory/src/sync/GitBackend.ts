@@ -32,9 +32,11 @@ function describeFollowed(remotes: RemoteWithRefs[], origin: RemoteWithRefs | un
 }
 
 // Whether git refused a push because the remote moved on since the pull:
-// another machine pushed first. Git says so in its own words.
+// another machine pushed first. Git says so in its own words; the rejected
+// mark alone is not read, since it also stands for refusals that are no
+// race (a reference git cannot lock, a shallow update).
 export function isPushRace(error: unknown): boolean {
-  return /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(error instanceof Error ? error.message : String(error));
+  return /non-fast-forward|fetch first|stale info/i.test(error instanceof Error ? error.message : String(error));
 }
 
 // A push another machine won: not a failure of this machine, the next pull
@@ -215,14 +217,19 @@ export class GitBackend extends SyncBackend {
   // every sync after it with a conflict: the checkout is set to the remote,
   // and the staging that follows carries the documents of this machine
   // again. The files the pull changed are those the remote changed since
-  // the last pull, read from the remote branch before and after the fetch,
-  // so a commit of this checkout that never left does not count as pulled.
+  // the last pull: read from the last commit the checkout and the remote
+  // shared to the commit the fetch brought, so a commit of this checkout
+  // that never left does not count as pulled, and a fetch cut short before
+  // its pull (the remote branch of the checkout moved, the checkout not
+  // yet) counts what it brought.
   private async pullBranch(config: SyncConfig): Promise<string[]> {
-    const before = await this.remoteBranchCommit(config);
+    const head = await this.headCommit();
     await this.git.fetch('origin', config.branch);
     await this.git.reset(['--hard', 'FETCH_HEAD']);
     const after = await this.headCommit();
-    if (after === null || after === before) return [];
+    if (after === null) return [];
+    const before = head === null ? null : await this.sharedCommit(head, after);
+    if (after === before) return [];
     // Paths as they are: without this, git quotes a path with a letter
     // outside ASCII and writes its bytes as octal escapes.
     const listing = before === null
@@ -240,8 +247,14 @@ export class GitBackend extends SyncBackend {
 
   // The commit of the remote branch as the last fetch left it, or null
   // before the first fetch.
-  private remoteBranchCommit(config: SyncConfig): Promise<string | null> {
-    return this.commitOf(`refs/remotes/origin/${config.branch}`);
+  // The last commit two commits share, or null when their histories have
+  // none (a remote made again from nothing).
+  private async sharedCommit(one: string, other: string): Promise<string | null> {
+    try {
+      return (await this.git.raw(['merge-base', one, other])).trim() || null;
+    } catch {
+      return null;
+    }
   }
 
   private async commitOf(ref: string): Promise<string | null> {

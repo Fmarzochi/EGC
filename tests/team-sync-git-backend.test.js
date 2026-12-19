@@ -143,12 +143,13 @@ async function runTests() {
       await b.destroy();
     });
 
-    await run('a first pull cut short (objects fetched, no commit yet, two lines in FETCH_HEAD) is finished by the next pull, not refused', async () => {
+    await run('a first pull cut short (objects fetched, the remote branch of the checkout moved, no commit yet) is finished by the next pull, which counts what it brought', async () => {
       // A sync killed by its caller mid-pull on a slow link leaves the
-      // checkout with what the fetch brought and no HEAD; git refuses to
-      // merge "multiple branches into empty head" there, and every sync
-      // after would fail the same way. Setting the checkout to the remote
-      // finishes it instead.
+      // checkout with what the fetch brought (the remote branch of the
+      // checkout already moved) and no commit of its own; the next sync
+      // sets the checkout to the remote and counts the files that arrived,
+      // read from no shared commit rather than from the remote branch the
+      // cut fetch had moved already.
       const remote = path.join(tempBase, 'cut-remote.git');
       git(['init', '--bare', remote], tempBase);
       git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
@@ -165,11 +166,11 @@ async function runTests() {
       git(['remote', 'add', 'origin', remote], repoB);
       git(['fetch', 'origin', 'main'], repoB);
       const tip = git(['rev-parse', 'FETCH_HEAD'], repoB);
-      fs.writeFileSync(path.join(repoB, '.git', 'FETCH_HEAD'), `${tip}\t\tbranch 'main' of ${remote}\n${tip}\tnot-for-merge\tbranch 'main' of ${remote}\n`);
+      assert.strictEqual(git(['rev-parse', 'refs/remotes/origin/main'], repoB), tip, 'the cut fetch had moved the remote branch of the checkout');
       const b = new GitBackend(repoB);
       await b.init({ backend: 'git', remote, branch: 'main' });
       const pulled = await b.pull();
-      assert.deepStrictEqual(pulled, [], 'the remote did not move since the fetch that was cut short');
+      assert.deepStrictEqual(pulled, ['state/proj/main.md'], 'the pull counts the files the cut fetch had brought');
       assert.strictEqual(git(['rev-parse', 'HEAD'], repoB), tip, 'the checkout is at the remote');
       assert.strictEqual(fs.readFileSync(path.join(repoB, 'state', 'proj', 'main.md'), 'utf8').replaceAll('\r\n', '\n'), '{"egcTeamEnvelope":2,"from":"a"}\n');
       await b.destroy();
@@ -487,7 +488,7 @@ async function runTests() {
     // which git on Windows is not started through: the count holds there
     // too, proved here on the other platforms.
     if (process.platform !== 'win32') {
-      await run('a sync round against a remote that has the branch runs git twelve times at most, the remote asked once', async () => {
+      await run('a sync round against a remote that has the branch runs git thirteen times at most, the remote asked once', async () => {
         const shimDir = path.join(tempBase, 'git-shim');
         fs.mkdirSync(shimDir, { recursive: true });
         const log = path.join(tempBase, 'git-shim.log');
@@ -513,7 +514,8 @@ async function runTests() {
         const listing = commands.join('\n');
         const verb = line => line.split(' ').find(word => word !== '-c' && !word.includes('='));
         const count = word => commands.filter(line => verb(line) === word).length;
-        assert.ok(commands.length <= 12, `at most twelve git commands for the round, got ${commands.length}:\n${listing}`);
+        assert.ok(commands.length <= 13, `at most thirteen git commands for the round, got ${commands.length}:\n${listing}`);
+        assert.strictEqual(count('merge-base'), 1, `the commit the checkout and the remote last shared is asked once:\n${listing}`);
         assert.strictEqual(count('ls-remote'), 1, `the remote is asked once whether it has the branch:\n${listing}`);
         assert.strictEqual(count('fetch'), 1, `one fetch per round:\n${listing}`);
         assert.strictEqual(count('reset'), 1, `the checkout is set to the remote once per round, which discards the leftovers too:\n${listing}`);
