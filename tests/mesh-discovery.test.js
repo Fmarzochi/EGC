@@ -166,6 +166,8 @@ async function runTests() {
         assert.ok(central.questions >= 3 && central.questions <= 6, `a question at once and one more every 400 ms for 1.3 s; seen: ${central.questions}`);
         const flood = await questionsSentDuring('egc-mesh', () => discoverCentrals({ teamKey, timeoutMs: 1300, askAgainMs: 1 }));
         assert.ok(flood.questions <= 3, `an interval below the floor is the default of a second, not a flood; seen: ${flood.questions}`);
+        const overflow = await questionsSentDuring('egc-mesh', () => discoverCentrals({ teamKey, timeoutMs: 1300, askAgainMs: 2 ** 31 }));
+        assert.ok(overflow.questions <= 3, `an interval past what a timer holds is the default too, not a flood; seen: ${overflow.questions}`);
         const invitation = await questionsSentDuring('egc-pair', () => discoverInvitations(1300, 400));
         assert.ok(invitation.questions >= 3 && invitation.questions <= 6, `the invitation is asked for at once and every 400 ms for 1.3 s; seen: ${invitation.questions}`);
         assert.strictEqual(invitation.late, 0, 'no question after the search ended');

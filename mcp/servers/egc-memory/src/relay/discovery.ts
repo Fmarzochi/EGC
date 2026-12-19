@@ -21,14 +21,18 @@ export const DISCOVERY_TIMEOUT_MS = 3000;
 // questions over a few seconds, not a query kept open, so the interval
 // stays the same.
 export const ASK_AGAIN_MS = 1000;
-// The shortest interval a caller may ask for: anything below, or no number
-// at all, is the default, so a mistaken option never floods the network.
+// The interval a caller may ask for: anything below a tenth of a second,
+// above what a timer of Node holds (2^31 - 1 ms, past which setInterval
+// fires every millisecond), or no number at all, is the default, so a
+// mistaken option never floods the network.
 const ASK_AGAIN_FLOOR_MS = 100;
+const ASK_AGAIN_CEILING_MS = 2_147_483_647;
 
 // The interval between the questions of a search, as a caller gave it or
-// the default, never below the floor.
+// the default, never outside the floor and the ceiling.
 export function askAgainInterval(requested: number | undefined): number {
-  return Number.isFinite(requested) && (requested as number) >= ASK_AGAIN_FLOOR_MS ? (requested as number) : ASK_AGAIN_MS;
+  if (typeof requested !== 'number' || !Number.isFinite(requested)) return ASK_AGAIN_MS;
+  return requested >= ASK_AGAIN_FLOOR_MS && requested <= ASK_AGAIN_CEILING_MS ? requested : ASK_AGAIN_MS;
 }
 
 // Asks the question of a browser again every interval until stopped; a
