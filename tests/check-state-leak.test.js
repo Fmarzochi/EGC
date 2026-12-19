@@ -59,8 +59,8 @@ function makeRepo() {
 }
 
 // The script of the repository, run inside the scratch repository, so the
-// run counts for the coverage of the real file; the filter cases below
-// point git at a copy of their own.
+// run counts for the coverage of the real file. The filter cases point git
+// at the same script; the one that removes the script copies it first.
 function runScript(dir, ...args) {
   return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: dir,
@@ -167,6 +167,10 @@ run('packaged-tree passes when only unpackaged files are populated', () => {
 run('a clean packaged tree keeps stdout empty so npm pack --json can parse its output', () => {
   const { dir, git } = makeRepo();
   try {
+    // A shipped markdown file with the managed structure and no memory in
+    // it: the guard scans it and finds nothing to say.
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', 'README.md'), '# Scripts\n\n<!-- egc:start -->\n## EGC Project Memory\n<!-- egc:end -->\n');
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 't', version: '0.0.0', files: ['scripts/'] }, null, 2));
     git('add', '.');
     git('commit', '-q', '-m', 'init');
