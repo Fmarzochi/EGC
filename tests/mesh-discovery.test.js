@@ -28,11 +28,31 @@ if (!fs.existsSync(path.join(BUILD, 'relay', 'discovery.js'))) {
 
 let passed = 0;
 let failed = 0;
-// The mDNS module the discovery uses, where the memory server has it, or
-// hoisted to the root of the repository.
+// The mDNS socket module the discovery uses, resolved the way the discovery
+// reaches it: from the memory server to bonjour-service, and from there to
+// its own dependency, whatever the layout of the installation.
 function mdnsModule() {
-  const candidates = [path.join(ROOT, 'mcp', 'servers', 'egc-memory', 'node_modules', 'multicast-dns'), 'multicast-dns'];
-  return candidates.find(candidate => { try { require.resolve(candidate); return true; } catch { return false; } }) ?? 'multicast-dns';
+  const bonjour = require.resolve('bonjour-service/package.json', { paths: [path.join(ROOT, 'mcp', 'servers', 'egc-memory')] });
+  return require.resolve('multicast-dns', { paths: [path.dirname(bonjour)] });
+}
+
+// The questions a search of this machine sends for a service type, counted
+// by a listener in the same multicast group: only those from an address of
+// this machine, so a search of another machine on the network is not counted.
+async function questionsSentDuring(serviceType, search) {
+  const mine = new Set(['127.0.0.1', '::1', ...Object.values(os.networkInterfaces()).flat().map(entry => entry.address)]);
+  const mdns = require(mdnsModule())();
+  let questions = 0;
+  mdns.on('query', (packet, rinfo) => {
+    if (!mine.has(rinfo.address.replace(/^::ffff:/i, ''))) return;
+    questions += packet.questions.filter(question => question.type === 'PTR' && question.name === `_${serviceType}._tcp.local`).length;
+  });
+  try {
+    await search();
+  } finally {
+    mdns.destroy();
+  }
+  return questions;
 }
 
 async function test(name, fn) {
@@ -123,18 +143,15 @@ async function runTests() {
         assert.match(entry.address, new RegExp(`^(\\d{1,3}(?:\\.\\d{1,3}){3}|\\[[0-9a-f:%.]+\\]):${PORT}$`, 'i'), entry.address);
       });
 
-      await test('the search asks again every second, so a question or an answer lost on the way is covered by the next one', async () => {
-        // A listener in the same multicast group counts the questions of the
-        // search as any responder on the network sees them.
-        const mdns = require(mdnsModule())();
-        let questions = 0;
-        mdns.on('query', packet => { questions += packet.questions.filter(question => question.type === 'PTR' && question.name === '_egc-mesh._tcp.local').length; });
-        try {
-          await discoverCentrals({ teamKey, timeoutMs: 2500 });
-        } finally {
-          mdns.destroy();
-        }
+      await test('the search for the central asks again every second, so a question or an answer lost on the way is covered by the next one', async () => {
+        const questions = await questionsSentDuring('egc-mesh', () => discoverCentrals({ teamKey, timeoutMs: 2500 }));
         assert.ok(questions >= 3, `three questions in two and a half seconds, the first at once and one more each second; seen: ${questions}`);
+      });
+
+      await test('the search for an invitation asks again too, at the interval it is given', async () => {
+        const { discoverInvitations } = await import(pathToFileURL(path.join(BUILD, 'relay', 'pairing.js')).href);
+        const questions = await questionsSentDuring('egc-pair', () => discoverInvitations(1300, 400));
+        assert.ok(questions >= 3, `a question at once and one more every 400 ms for 1.3 s; seen: ${questions}`);
       });
 
       await test('a machine of another team does not see it', async () => {

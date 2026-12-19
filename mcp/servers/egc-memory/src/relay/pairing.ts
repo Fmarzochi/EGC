@@ -395,7 +395,7 @@ function announceInvitation(port: number, name?: string): { stop(): Promise<void
 }
 
 // The invitations on the local network, by address.
-export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS): Promise<FoundInvitation[]> {
+export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS, askAgainMs: number = ASK_AGAIN_MS): Promise<FoundInvitation[]> {
   const bonjour = new Bonjour({}, () => undefined);
   const found = new Map<string, FoundInvitation>();
   const browser = bonjour.find({ type: PAIR_SERVICE_TYPE, protocol: 'tcp' }, (service: Service) => {
@@ -409,7 +409,7 @@ export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS)
   });
   // Asked again every second, as the search for the central is: a question
   // or its answer dropped on Wi-Fi does not hide the invitation.
-  const again = setInterval(() => browser.update(), ASK_AGAIN_MS);
+  const again = setInterval(() => browser.update(), askAgainMs);
   await new Promise(resolve => setTimeout(resolve, timeoutMs));
   clearInterval(again);
   browser.stop();
