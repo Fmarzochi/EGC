@@ -60,10 +60,10 @@ async function openBusDb(dbPath) {
   return db;
 }
 
-function compileProductionBus(tempDir, ts) {
-  const source = fs.readFileSync(SESSION_BUS_SOURCE, 'utf8');
+function transpileProductionSource(sourcePath, ts) {
+  const source = fs.readFileSync(sourcePath, 'utf8');
   const result = ts.transpileModule(source, {
-    fileName: SESSION_BUS_SOURCE,
+    fileName: sourcePath,
     reportDiagnostics: true,
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -74,10 +74,18 @@ function compileProductionBus(tempDir, ts) {
   const errors = (result.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error);
   if (errors.length > 0) {
     const text = errors.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')).join('\n');
-    throw new Error(`failed to transpile production session-bus.ts:\n${text}`);
+    throw new Error(`failed to transpile ${path.basename(sourcePath)}:\n${text}`);
   }
+  return result.outputText;
+}
+
+// The production bus compiled alone, with the sibling module it reads
+// (session-bus-shapes) beside it under the name the compiled bus requires.
+function compileProductionBus(tempDir, ts) {
+  const shapesSource = path.join(path.dirname(SESSION_BUS_SOURCE), 'session-bus-shapes.ts');
+  fs.writeFileSync(path.join(tempDir, 'session-bus-shapes.js'), transpileProductionSource(shapesSource, ts), 'utf8');
   const output = path.join(tempDir, 'session-bus.production.cjs');
-  fs.writeFileSync(output, result.outputText, 'utf8');
+  fs.writeFileSync(output, transpileProductionSource(SESSION_BUS_SOURCE, ts), 'utf8');
   return output;
 }
 
