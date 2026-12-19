@@ -342,6 +342,10 @@ async function runTests() {
       await until(() => url.out.exited, 'invite to end');
       assert.strictEqual(url.out.code, 1);
       assert.match(url.out.text, /not with a vault here/);
+      const missing = cliProcess(['invite', '--host', '127.0.0.1', '--no-announce', '--vault-address'], homeWithVault('home-missing-a', path.join(root, 'vault-missing.git')));
+      await until(() => missing.out.exited, 'invite to end');
+      assert.strictEqual(missing.out.code, 1, 'a --vault-address with no value is refused, not taken as absent');
+      assert.match(missing.out.text, /--vault-address needs a value/);
     });
 
     await test('egc team join refuses to run over a team this machine already has, and egc team invite needs one', async () => {

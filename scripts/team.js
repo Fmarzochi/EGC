@@ -582,16 +582,16 @@ async function handleInvite(args) {
   // SSH address of it, the way `egc team host` prints it for the others, by
   // the address it reached this machine on, or by the one given with
   // --vault-address when it comes through a forwarded port or a VPN.
-  const vaultAddress = optionValue(args, '--vault-address', '');
-  if (vaultAddress && !isVaultAddress(vaultAddress)) {
-    console.error('Error: --vault-address takes a host name or address, with a port after a colon when SSH is not on 22 (an IPv6 address in brackets before the port)');
+  const vaultAddress = optionWithValue(args, '--vault-address').value;
+  if (vaultAddress !== null && !isVaultAddress(vaultAddress)) {
+    console.error('Error: --vault-address takes a host name or address, with a port from 1 to 65535 after a colon when SSH is not on 22 (an IPv6 address in brackets before the port)');
     process.exit(1);
   }
   if (vaultAddress && !isVaultOnThisMachine(team.remote)) {
     console.error(`Error: --vault-address names where the other machines reach a vault on this machine, and the team of this machine syncs with ${displayRemote(team.remote)}, not with a vault here`);
     process.exit(1);
   }
-  const remoteForJoiner = isVaultOnThisMachine(team.remote) ? address => remoteForOthers(team.remote, vaultAddress || address).remote : undefined;
+  const remoteForJoiner = isVaultOnThisMachine(team.remote) ? address => remoteForOthers(team.remote, vaultAddress ?? address).remote : undefined;
   const outcome = await pairing.invite({
     team,
     central,

@@ -4,6 +4,7 @@
 // of the team reach it: the SSH URL `egc team host` prints and `egc team
 // invite` hands to a new machine, and the checks on what an address is.
 
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -51,14 +52,36 @@ function isVaultOnThisMachine(remote) {
   return !isNetworkShare(remote) && path.isAbsolute(remote);
 }
 
-// An address the other machines reach this one by, as --vault-address takes
-// it: a host name or address, with a port after a colon when SSH is not on
-// 22; nothing else (no path, no account, no spaces).
+// The host and the port of an address as --vault-address takes it: an IPv6
+// address in brackets with a port after them or alone, a bare IPv6 address
+// (which carries no port), or a name or IPv4 address with a port after a
+// colon; nothing else (no path, no account, no spaces). A port is a number
+// from 1 to 65535; a host that is none of those forms is null.
+function splitVaultAddress(value) {
+  const bracketed = /^(\[[^\]\s]+\])(?::(\d{1,5}))?$/.exec(value);
+  if (bracketed) return { host: bracketed[1], port: bracketed[2] === undefined ? null : Number(bracketed[2]) };
+  if (value.split(':').length > 2) return { host: value, port: null };
+  const plain = /^([^\s/@[\]:]+)(?::(\d{1,5}))?$/.exec(value);
+  return plain ? { host: plain[1], port: plain[2] === undefined ? null : Number(plain[2]) } : { host: null, port: null };
+}
+
+// A label of a host name: letters, digits and hyphens, neither first nor
+// last a hyphen, at most 63 characters.
+function isHostLabel(label) {
+  return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(label);
+}
+
+// Whether a value is an address the other machines reach this one by: a host
+// name (labels joined by dots) or an IPv4 address, with a port from 1 to
+// 65535 when given; an IPv6 address in brackets, with or without a port;
+// or a bare IPv6 address.
 function isVaultAddress(value) {
-  const bracketedIpv6 = /^\[[0-9a-f:.]+\](:\d{1,5})?$/i;
-  const bareAddress = /^[0-9a-f:.]+$/i;
-  const nameWithPort = /^[^\s/@[\]:-][^\s/@[\]:]*(:\d{1,5})?$/;
-  return bracketedIpv6.test(value) || bareAddress.test(value) || nameWithPort.test(value);
+  const { host, port } = splitVaultAddress(value);
+  if (host === null) return false;
+  if (port !== null && (port < 1 || port > 65535)) return false;
+  if (host.startsWith('[')) return net.isIPv6(host.slice(1, -1));
+  if (host.includes(':')) return net.isIPv6(host);
+  return net.isIPv4(host) || host.split('.').every(isHostLabel);
 }
 
 // The account of this session, or a placeholder when the system cannot tell

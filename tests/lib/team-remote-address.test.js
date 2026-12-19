@@ -77,11 +77,11 @@ test('a vault on this machine is an absolute path of this platform; a URL, a sha
   }
 });
 
-test('a vault address is a host, with a port when given, and nothing else', () => {
+test('a vault address is a host name, an IPv4 address or an IPv6 one, with a port from 1 to 65535 when given, and nothing else', () => {
   for (const good of ['desk', 'home.example.net', 'home.example.net:2222', '192.0.2.10', '192.0.2.10:22', '2001:db8::7', '[2001:db8::7]', '[2001:db8::7]:2222']) {
     assert.strictEqual(isVaultAddress(good), true, good);
   }
-  for (const bad of ['', 'home.example.net/vault', 'me@home.example.net', '-host', 'home example', 'home:', 'home:abc', '[2001:db8::7]:', 'host:1:2']) {
+  for (const bad of ['', 'home.example.net/vault', 'me@home.example.net', '-host', 'home-', 'home..net', 'home example', 'home:', 'home:abc', 'host:0', 'host:65536', 'host:99999', '[2001:db8::7]:', '[2001:db8::7]:0', '[not-an-address]', ':::', '2001:db8::zz', 'host:1:2']) {
     assert.strictEqual(isVaultAddress(bad), false, bad);
   }
 });
