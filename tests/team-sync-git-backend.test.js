@@ -127,13 +127,18 @@ async function runTests() {
       // with the document of A, and the commit that never left is gone.
       const pulled = await b.pull();
       assert.ok(pulled.includes('state/proj/main.md'), `the document of A is among the files the pull changed: ${pulled.join(', ')}`);
+      assert.ok(!pulled.includes('state/proj/other.md'), `a document of the commit that never left is not counted as pulled: ${pulled.join(', ')}`);
       assert.strictEqual(fs.readFileSync(path.join(repoB, 'state', 'proj', 'main.md'), 'utf8'), '{"egcTeamEnvelope":2,"from":"a"}\n', 'the version on the remote is the one in the checkout');
       assert.ok(!fs.existsSync(path.join(repoB, 'state', 'proj', 'other.md')), 'the document of the commit that never left is gone from the checkout: the sync stages it again from the local state');
       assert.strictEqual(git(['status', '--porcelain'], repoB), '', 'the checkout is clean, nothing left in conflict');
-      // Staged again, as the sync does from the local state, B pushes.
+      // Staged again, as the sync does from the local state (the document
+      // both wrote merged with what A pushed, the other as it was), B pushes.
+      fs.writeFileSync(path.join(repoB, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"from":"a and b"}\n');
       fs.writeFileSync(path.join(repoB, 'state', 'proj', 'other.md'), '{"egcTeamEnvelope":2,"from":"b"}\n');
       assert.strictEqual(await b.push(), true, 'B pushes once the checkout follows the remote');
       assert.deepStrictEqual(remoteTree(remote, 'main').sort(), ['state/proj/main.md', 'state/proj/other.md']);
+      assert.strictEqual(git(['show', 'main:state/proj/main.md'], remote), '{"egcTeamEnvelope":2,"from":"a and b"}', 'the remote carries the document B staged after the pull');
+      assert.strictEqual(git(['show', 'main:state/proj/other.md'], remote), '{"egcTeamEnvelope":2,"from":"b"}');
       await a.destroy();
       await b.destroy();
     });

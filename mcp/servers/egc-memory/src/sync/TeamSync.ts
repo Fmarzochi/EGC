@@ -226,9 +226,16 @@ async function runTeamSync(): Promise<SyncResult> {
     // both end with everything on the remote.
     if (await pullMergePush(instance, config, teamKey, personalKey, result) === 'raced') {
       result.warnings.push('Another machine pushed first: its state was pulled and this machine pushed again.');
+      // The second pass pulls and merges on top of the first: the counts add
+      // up, and a diagnostic the two passes both gave is said once.
+      const firstPass = { pulled: result.pulledCount, recordsMerged: result.recordsMerged ?? 0 };
       if (await pullMergePush(instance, config, teamKey, personalKey, result) === 'raced') {
         result.errors.push('Push failed: another machine pushed first twice in a row; the next sync carries the documents of this machine.');
       }
+      result.pulledCount += firstPass.pulled;
+      if (result.recordsMerged !== undefined) result.recordsMerged += firstPass.recordsMerged;
+      result.errors = [...new Set(result.errors)];
+      result.warnings = [...new Set(result.warnings)];
     }
   } finally {
     await instance.destroy();

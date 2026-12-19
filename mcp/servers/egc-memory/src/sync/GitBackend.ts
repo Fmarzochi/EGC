@@ -206,15 +206,19 @@ export class GitBackend extends SyncBackend {
   // The branch pulled into the checkout; answers the files the pull changed,
   // read from the commits themselves: the summary git prints is cut to the
   // width of a terminal and says nothing for a pull into an empty checkout.
-  // The remote is the shared history and the checkout its transport: every
-  // document here comes from the local state and the records of this
-  // machine at each sync. A commit here that never reached the remote (a
-  // push another machine won first, a network that dropped) is not merged
-  // with the remote, which git cannot do for sealed documents and would stop
+  // The remote is the shared history and the checkout its transport: the
+  // documents of this machine in it come from its local state and its
+  // records at each sync, and the sealed documents of the other machines
+  // stay as they came. A commit here that never reached the remote (a push
+  // another machine won first, a network that dropped) is not merged with
+  // the remote, which git cannot do for sealed documents and would stop
   // every sync after it with a conflict: the checkout is set to the remote,
-  // and the staging that follows carries the documents of this machine again.
+  // and the staging that follows carries the documents of this machine
+  // again. The files the pull changed are those the remote changed since
+  // the last pull, read from the remote branch before and after the fetch,
+  // so a commit of this checkout that never left does not count as pulled.
   private async pullBranch(config: SyncConfig): Promise<string[]> {
-    const before = await this.headCommit();
+    const before = await this.remoteBranchCommit(config);
     await this.git.fetch('origin', config.branch);
     await this.git.reset(['--hard', 'FETCH_HEAD']);
     const after = await this.headCommit();
@@ -230,9 +234,19 @@ export class GitBackend extends SyncBackend {
   // The commit the checkout is at, or null before the first one: with
   // --quiet git says nothing for a HEAD without a commit, so a failure with
   // a reason is another kind of failure and is thrown.
-  private async headCommit(): Promise<string | null> {
+  private headCommit(): Promise<string | null> {
+    return this.commitOf('HEAD');
+  }
+
+  // The commit of the remote branch as the last fetch left it, or null
+  // before the first fetch.
+  private remoteBranchCommit(config: SyncConfig): Promise<string | null> {
+    return this.commitOf(`refs/remotes/origin/${config.branch}`);
+  }
+
+  private async commitOf(ref: string): Promise<string | null> {
     try {
-      return (await this.git.raw(['rev-parse', '--verify', '--quiet', 'HEAD'])).trim() || null;
+      return (await this.git.raw(['rev-parse', '--verify', '--quiet', ref])).trim() || null;
     } catch (error) {
       if (gitReason(error) === 'unknown error') return null;
       throw error;
