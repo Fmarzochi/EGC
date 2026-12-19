@@ -91,7 +91,7 @@ function isLiveStatus(status, now = Date.now()) {
 function describeBridge(status, live, central) {
   if (!live) return 'not running (starts with the next memory server)';
   const pid = `pid ${status.pid}`;
-  if (status.central !== central) return `moving to the new central (pid ${status.pid}, still on ${status.central}; the change takes up to half a minute)`;
+  if (status.central !== central) return `moving to the new central (pid ${status.pid}, still on ${status.central}; the change takes up to a minute)`;
   return status.connected === true ? `connected (${pid})` : `reconnecting (${pid})`;
 }
 
