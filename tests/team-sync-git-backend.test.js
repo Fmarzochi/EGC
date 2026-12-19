@@ -104,6 +104,78 @@ async function runTests() {
   const tempBase = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-gitbackend-test-'));
 
   try {
+    await run('a push another machine won first is a race, not a conflict: the next pull takes the remote and the next push carries this machine too', async () => {
+      const remote = path.join(tempBase, 'race-remote.git');
+      git(['init', '--bare', remote], tempBase);
+      git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+      const repoA = path.join(tempBase, 'race-a');
+      const repoB = path.join(tempBase, 'race-b');
+      const a = new GitBackend(repoA);
+      await a.init({ backend: 'git', remote, branch: 'main' });
+      const b = new GitBackend(repoB);
+      await b.init({ backend: 'git', remote, branch: 'main' });
+      // Both pulled an empty remote; A pushes a document, then B pushes the
+      // same path with its own version and one more document: git refuses B.
+      fs.mkdirSync(path.join(repoA, 'state', 'proj'), { recursive: true });
+      fs.writeFileSync(path.join(repoA, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"from":"a"}\n');
+      assert.strictEqual(await a.push(), true, 'A pushes first');
+      fs.mkdirSync(path.join(repoB, 'state', 'proj'), { recursive: true });
+      fs.writeFileSync(path.join(repoB, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"from":"b"}\n');
+      fs.writeFileSync(path.join(repoB, 'state', 'proj', 'other.md'), '{"egcTeamEnvelope":2,"from":"b"}\n');
+      await assert.rejects(() => b.push(), error => error.code === 'EPUSHRACE' && /another machine pushed first/.test(error.message), 'the refusal is named a race, with what happens next');
+      // The next pull of B is no conflict: the checkout follows the remote,
+      // with the document of A, and the commit that never left is gone.
+      const pulled = await b.pull();
+      assert.ok(pulled.includes('state/proj/main.md'), `the document of A is among the files the pull changed: ${pulled.join(', ')}`);
+      assert.ok(!pulled.includes('state/proj/other.md'), `a document of the commit that never left is not counted as pulled: ${pulled.join(', ')}`);
+      assert.strictEqual(fs.readFileSync(path.join(repoB, 'state', 'proj', 'main.md'), 'utf8').replaceAll('\r\n', '\n'), '{"egcTeamEnvelope":2,"from":"a"}\n', 'the version on the remote is the one in the checkout (line endings as the checkout writes them)');
+      assert.ok(!fs.existsSync(path.join(repoB, 'state', 'proj', 'other.md')), 'the document of the commit that never left is gone from the checkout: the sync stages it again from the local state');
+      assert.strictEqual(git(['status', '--porcelain'], repoB), '', 'the checkout is clean, nothing left in conflict');
+      // Staged again, as the sync does from the local state (the document
+      // both wrote merged with what A pushed, the other as it was), B pushes.
+      fs.writeFileSync(path.join(repoB, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"from":"a and b"}\n');
+      fs.writeFileSync(path.join(repoB, 'state', 'proj', 'other.md'), '{"egcTeamEnvelope":2,"from":"b"}\n');
+      assert.strictEqual(await b.push(), true, 'B pushes once the checkout follows the remote');
+      assert.deepStrictEqual(remoteTree(remote, 'main').sort(), ['state/proj/main.md', 'state/proj/other.md']);
+      assert.strictEqual(git(['show', 'main:state/proj/main.md'], remote), '{"egcTeamEnvelope":2,"from":"a and b"}', 'the remote carries the document B staged after the pull');
+      assert.strictEqual(git(['show', 'main:state/proj/other.md'], remote), '{"egcTeamEnvelope":2,"from":"b"}');
+      await a.destroy();
+      await b.destroy();
+    });
+
+    await run('a first pull cut short (objects fetched, the remote branch of the checkout moved, no commit yet) is finished by the next pull, which counts what it brought', async () => {
+      // A sync killed by its caller mid-pull on a slow link leaves the
+      // checkout with what the fetch brought (the remote branch of the
+      // checkout already moved) and no commit of its own; the next sync
+      // sets the checkout to the remote and counts the files that arrived,
+      // read from no shared commit rather than from the remote branch the
+      // cut fetch had moved already.
+      const remote = path.join(tempBase, 'cut-remote.git');
+      git(['init', '--bare', remote], tempBase);
+      git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+      const repoA = path.join(tempBase, 'cut-a');
+      const a = new GitBackend(repoA);
+      await a.init({ backend: 'git', remote, branch: 'main' });
+      fs.mkdirSync(path.join(repoA, 'state', 'proj'), { recursive: true });
+      fs.writeFileSync(path.join(repoA, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"from":"a"}\n');
+      assert.strictEqual(await a.push(), true);
+      await a.destroy();
+      const repoB = path.join(tempBase, 'cut-b');
+      fs.mkdirSync(repoB, { recursive: true });
+      git(['init', '-b', 'main'], repoB);
+      git(['remote', 'add', 'origin', remote], repoB);
+      git(['fetch', 'origin', 'main'], repoB);
+      const tip = git(['rev-parse', 'FETCH_HEAD'], repoB);
+      assert.strictEqual(git(['rev-parse', 'refs/remotes/origin/main'], repoB), tip, 'the cut fetch had moved the remote branch of the checkout');
+      const b = new GitBackend(repoB);
+      await b.init({ backend: 'git', remote, branch: 'main' });
+      const pulled = await b.pull();
+      assert.deepStrictEqual(pulled, ['state/proj/main.md'], 'the pull counts the files the cut fetch had brought');
+      assert.strictEqual(git(['rev-parse', 'HEAD'], repoB), tip, 'the checkout is at the remote');
+      assert.strictEqual(fs.readFileSync(path.join(repoB, 'state', 'proj', 'main.md'), 'utf8').replaceAll('\r\n', '\n'), '{"egcTeamEnvelope":2,"from":"a"}\n');
+      await b.destroy();
+    });
+
     await run('push never ships the memory database: ~/.egc/memory stays out of the shared repository', async () => {
       const memoryDir = path.join(HOME, '.egc', 'memory');
       fs.mkdirSync(memoryDir, { recursive: true });
@@ -416,7 +488,7 @@ async function runTests() {
     // which git on Windows is not started through: the count holds there
     // too, proved here on the other platforms.
     if (process.platform !== 'win32') {
-      await run('a sync round against a remote that has the branch runs git twelve times at most, the remote asked once', async () => {
+      await run('a sync round against a remote that has the branch runs git thirteen times at most, the remote asked once', async () => {
         const shimDir = path.join(tempBase, 'git-shim');
         fs.mkdirSync(shimDir, { recursive: true });
         const log = path.join(tempBase, 'git-shim.log');
@@ -442,9 +514,12 @@ async function runTests() {
         const listing = commands.join('\n');
         const verb = line => line.split(' ').find(word => word !== '-c' && !word.includes('='));
         const count = word => commands.filter(line => verb(line) === word).length;
-        assert.ok(commands.length <= 12, `at most twelve git commands for the round, got ${commands.length}:\n${listing}`);
+        assert.ok(commands.length <= 13, `at most thirteen git commands for the round, got ${commands.length}:\n${listing}`);
+        assert.strictEqual(count('merge-base'), 1, `the commit the checkout and the remote last shared is asked once:\n${listing}`);
         assert.strictEqual(count('ls-remote'), 1, `the remote is asked once whether it has the branch:\n${listing}`);
-        assert.strictEqual(count('pull'), 1, `one pull per round:\n${listing}`);
+        assert.strictEqual(count('fetch'), 1, `one fetch per round:\n${listing}`);
+        assert.strictEqual(count('reset'), 1, `the checkout is set to the remote once per round, which discards the leftovers too:\n${listing}`);
+        assert.strictEqual(count('pull'), 0, `no merge of the remote into the checkout, which git cannot do for sealed documents:\n${listing}`);
         assert.strictEqual(count('remote'), 1, `the remotes are read once:\n${listing}`);
         assert.strictEqual(count('status'), 0, `no status is read by the round:\n${listing}`);
         const identityWrites = commands.filter(line => verb(line) === 'config' && /user\.(name|email)/.test(line) && !line.includes('--get'));
