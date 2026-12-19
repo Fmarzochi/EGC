@@ -50,7 +50,7 @@ async function questionsSentDuring(serviceType, search) {
   let searching = true;
   const failed = new Promise((_, reject) => mdns.on('error', reject));
   mdns.on('query', (packet, rinfo) => {
-    if (!mine.has(rinfo.address.replace(/^::ffff:/i, '').replace(/%.*$/, ''))) return;
+    if (!mine.has(rinfo.address.replace(/^::ffff:/i, '').split('%')[0])) return;
     const asked = packet.questions.filter(question => question.type === 'PTR' && question.name === `_${serviceType}._tcp.local`).length;
     if (searching) questions += asked;
     else late += asked;
