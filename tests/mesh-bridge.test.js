@@ -225,6 +225,15 @@ async function runTests() {
       const greek = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: finalSigma });
       assert.strictEqual(greek.ok, false, 'the final sigma meets the capital one: the same file');
       assert.strictEqual(await bus.releasePath(b.db, { sessionId: 'tab-on-b', path: upperGreek }), true);
+      // A letter composed on one side (é as one code point) and decomposed
+      // on the other (E and a combining acute), as a disk may hand it.
+      const composed = 'docs/r\u00e9union.md';
+      const decomposedUpper = 'docs/RE\u0301UNION.md';
+      assert.strictEqual((await bus.claimPath(b.db, { sessionId: 'tab-on-b', path: composed })).ok, true);
+      await until(async () => (await bus.listLocks(a.db)).some(lock => lock.machine_id === b.identity.id && lock.path.normalize('NFC').endsWith('union.md')), 'the composed lock of B to reach A');
+      const decomposed = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: decomposedUpper });
+      assert.strictEqual(decomposed.ok, false, 'the decomposed capital meets the composed small letter: the same file');
+      assert.strictEqual(await bus.releasePath(b.db, { sessionId: 'tab-on-b', path: composed }), true);
     });
 
     await test('a box sent to one machine reaches it opened, and the status file says who is online', async () => {
