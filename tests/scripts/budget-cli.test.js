@@ -58,6 +58,13 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
+// A configuration written as the command would leave it, the directory
+// made first so the case does not lean on an earlier set.
+function writeConfig(config) {
+  fs.mkdirSync(path.dirname(CONFIG), { recursive: true });
+  fs.writeFileSync(CONFIG, JSON.stringify(config));
+}
+
 function writeUsage(usage) {
   fs.mkdirSync(path.dirname(USAGE), { recursive: true });
   fs.writeFileSync(USAGE, JSON.stringify({ tokens_used: 0, cost_usd: 0, tool_calls: 0, session_start: '2026-12-19T12:00:00.000Z', ...usage }));
@@ -135,7 +142,7 @@ try {
     const blockedOnWarning = budget('status');
     assert.strictEqual(blockedOnWarning.code, 0, blockedOnWarning.out);
     assert.match(blockedOnWarning.out, /Status: {5}BLOCKED: Budget warning: 80000\/100000 tokens used \(80%\)/, 'the action block turns the warning into a block');
-    fs.writeFileSync(CONFIG, JSON.stringify({ max_tokens: 100000, max_cost_usd: 2.5, warn_at_percent: 75, action: 'warn' }));
+    writeConfig({ max_tokens: 100000, max_cost_usd: 2.5, warn_at_percent: 75, action: 'warn' });
     const warned = budget('status');
     assert.strictEqual(warned.code, 0, warned.out);
     assert.match(warned.out, /Status: {5}WARNING: Budget warning: 80000\/100000 tokens used \(80%\)/);
@@ -147,7 +154,7 @@ try {
   });
 
   test('status with no limit on tokens and on cost says so for each and prints no status line', () => {
-    fs.writeFileSync(CONFIG, JSON.stringify({ max_tokens: null, max_cost_usd: null, warn_at_percent: 80, action: 'warn' }));
+    writeConfig({ max_tokens: null, max_cost_usd: null, warn_at_percent: 80, action: 'warn' });
     writeUsage({ tokens_used: 1500, cost_usd: 0.0123, tool_calls: 3 });
     const { code, out } = budget('status');
     assert.strictEqual(code, 0, out);
@@ -156,7 +163,7 @@ try {
   });
 
   test('status with a cost limit only measures the cost, and warns on it', () => {
-    fs.writeFileSync(CONFIG, JSON.stringify({ max_tokens: null, max_cost_usd: 2, warn_at_percent: 80, action: 'warn' }));
+    writeConfig({ max_tokens: null, max_cost_usd: 2, warn_at_percent: 80, action: 'warn' });
     writeUsage({ tokens_used: 1500, cost_usd: 1.7, tool_calls: 3 });
     const { code, out } = budget('status');
     assert.strictEqual(code, 0, out);
@@ -170,7 +177,8 @@ try {
     assert.match(out, /Session budget usage reset\.\n {2}Tokens: {5}0\n {2}Cost: {7}\$0\.00\n {2}Tool calls: 0/);
     const usage = readJson(USAGE);
     assert.deepStrictEqual([usage.tokens_used, usage.cost_usd, usage.tool_calls], [0, 0, 0]);
-    assert.ok(!Number.isNaN(Date.parse(usage.session_start)), 'the session starts anew');
+    assert.notStrictEqual(usage.session_start, '2026-12-19T12:00:00.000Z', 'the session starts anew, not at the seeded time');
+    assert.ok(Date.parse(usage.session_start) > Date.parse('2026-12-19T12:00:00.000Z'), 'the new session start is a later time');
   });
 } finally {
   fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
