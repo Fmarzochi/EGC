@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 
 const os = require('node:os');
+const { remoteForOthers, isVaultOnThisMachine, isVaultAddress } = require('./lib/team-remote-address');
 const readline = require('node:readline');
 const { execFileSync, spawnSync } = require('node:child_process');
 
@@ -75,7 +76,7 @@ EGC Team Memory: Sync state across teammates
 Usage:
   egc team host [--dir <path>] [--branch <branch>] [--no-init] [--no-autosync]
   egc team init --backend <backend> --remote <url> [--branch <branch>] [--key [<hex>]] [--no-autosync]
-  egc team invite [--port <n>] [--host <address>] [--no-announce]
+  egc team invite [--port <n>] [--host <address>] [--no-announce] [--vault-address <host[:port]>]
   egc team join [<host:port>]
   egc team sync
   egc team autosync on|off
@@ -374,35 +375,6 @@ function isBranchName(name) {
   return spawnSync(GIT_BIN, ['check-ref-format', `refs/heads/${name}`], { stdio: 'ignore' }).status === 0;
 }
 
-// The remote the other machines use for a vault on this one. A network share
-// on Windows (\\server\share\...) is opened by the machines as a path;
-// anything else is reached over SSH, with the account, the host name and the
-// absolute path (a Windows path keeps its drive after the slash, the way git
-// reads it), each part encoded for a URL.
-function remoteForOthers(dir) {
-  if (process.platform === 'win32' && dir.startsWith('\\\\')) {
-    return { remote: dir, note: 'The other machines open the share by that path, so it has to be reachable from each of them under the same name.' };
-  }
-  const account = accountName();
-  const host = os.hostname();
-  const posixPath = process.platform === 'win32' ? `/${dir.replaceAll('\\', '/')}` : dir;
-  const encodedPath = posixPath.split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
-  return {
-    remote: `ssh://${encodeURIComponent(account)}@${host}${encodedPath}`,
-    note: `The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for ${account}, and git installed here. Away from home, this machine has to be reachable: the SSH port forwarded on your router, with the address of your home in place of ${host} (an IPv6 address in brackets) and the forwarded port after it (:<port>) when it is not 22, or the address of a VPN you already have; a vault on a git host is reachable from anywhere with nothing to open.`,
-  };
-}
-
-// The account of this session, or a placeholder when the system cannot tell
-// (a container with an account number and no name).
-function accountName() {
-  try {
-    return os.userInfo().username;
-  } catch (_) {
-    return 'you';
-  }
-}
-
 // A value in a command line printed to be copied: quoted unless every
 // character is one the shell takes as it is, so a space, a quote or a
 // character the shell would act on (&, ;, |, $) stays part of the argument.
@@ -606,9 +578,26 @@ async function handleInvite(args) {
     process.exit(1);
   }
   const central = loadRelay('mesh-config')?.readMeshConfig()?.central ?? null;
+  // A vault on this machine is a path here: the new machine is handed the
+  // SSH address of it, the way `egc team host` prints it for the others, by
+  // the address it reached this machine on, or by the one given with
+  // --vault-address when it comes through a forwarded port or a VPN.
+  const vaultAddress = optionWithValue(args, '--vault-address').value;
+  if (vaultAddress !== null && !isVaultAddress(vaultAddress)) {
+    console.error('Error: --vault-address takes a host name or address, with a port from 1 to 65535 after a colon when SSH is not on 22 (an IPv6 address in brackets before the port)');
+    process.exit(1);
+  }
+  if (vaultAddress && !isVaultOnThisMachine(team.remote)) {
+    console.error(`Error: --vault-address names where the other machines reach a vault on this machine, and the team of this machine syncs with ${displayRemote(team.remote)}, not with a vault here`);
+    process.exit(1);
+  }
+  const remoteForJoiner = isVaultOnThisMachine(team.remote) ? address => remoteForOthers(team.remote, vaultAddress ?? address).remote : undefined;
+  // remoteForOthers names this machine when the address of the connection
+  // is empty, so the remote handed over never lacks a host.
   const outcome = await pairing.invite({
     team,
     central,
+    remoteForJoiner,
     port,
     host: optionValue(args, '--host', '0.0.0.0'),
     announce: !args.includes('--no-announce'),
