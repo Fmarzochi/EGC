@@ -223,29 +223,30 @@ try {
   });
 
   test('the REPL answers every command typed into it and quits on exit, without a message to the backend', () => {
-    // A command typed without its argument (/load, /export alone) reads as
-    // a message to the backend, since the REPL matches the word with a
-    // space after it, so those usage lines are not typed here.
     sessionWithTurns('repl', 22);
     // A phrase no other session of this run holds, for the search.
     claw.appendTurn(claw.getSessionPath('repl'), 'User', 'the zebra crossed the river', '2026-12-19T05:00:23.000Z');
     const { code, out } = repl([
-      '/help', '', '/model', '/model gemini-test', '/load no-such-skill', '/load demo',
-      '/sessions', '/metrics', '/search zebra crossed', '/search nothing-here', '/compact', '/compact',
-      '/export yaml', '/export json', '/branch bad name', '/branch repl-branch', '/metrics',
-      '/history', '/clear', '/history', 'exit', '/help',
+      '/help', '', '/model', '/model gemini-test', '/load', '/load no-such-skill', '/load demo',
+      '/sessions', '/metrics', '/search zebra crossed', '/search nothing-here', '/search', '/compact', '/compact',
+      '/export', '/export yaml', '/export json', '/branch', '/branch bad name', '/branch repl-branch', '/metrics',
+      '/history', '/clear', '/history', '/loader', 'exit', '/help',
     ], { CLAW_SESSION: 'repl', CLAW_SKILLS: 'demo,no-such-skill', CLAW_MODEL: 'gemini-model-under-test' });
     assert.strictEqual(code, 0, out);
     assert.match(out, /NanoClaw v2: Session: repl\nModel: gemini-model-under-test\nLoaded 1 skill\(s\) as context\.\nType \/help for commands, exit to quit\./);
     assert.match(out, /NanoClaw REPL Commands:/);
     assert.match(out, /Current model: gemini-model-under-test/);
     assert.match(out, /Model set to: gemini-test/);
+    assert.match(out, /Usage: \/load <skill-name>/, 'a command typed alone prints its usage instead of going to the backend');
     assert.match(out, /Skill not found: no-such-skill/);
+    assert.match(out, /Usage: \/export <md\|json\|txt> \[path\]/);
+    assert.match(out, /Invalid branch session name: $/m, 'a branch asked without a name is refused');
     assert.match(out, /Loaded skill: demo/);
     assert.match(out, /Sessions:\n(.*\n)*? {2}- repl\n/);
     assert.match(out, /Session: repl\nModel: gemini-test\nTurns: 23 \(user 12, assistant 11\)/);
     assert.match(out, /Found 1 match\(es\):\n- repl: .*zebra crossed/);
-    assert.match(out, /\(no matches\)/);
+    assert.strictEqual((out.match(/\(no matches\)/g) || []).length, 2, 'a search of nothing and a search that finds nothing both say so');
+    assert.match(out, /\[Error: egc exited with code|\n\n[^\n]*\n\nclaw> /, 'the word that only starts with a command (/loader) is a message, which the backend answers or refuses');
     assert.match(out, /Session compacted\./);
     assert.match(out, /No compaction needed\./);
     assert.match(out, /Unsupported export format: yaml/);

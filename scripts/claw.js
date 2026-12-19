@@ -358,6 +358,12 @@ function handleMetricsCommand(state) {
   console.log(`Estimated tokens: ${m.tokenEstimate}`);
 }
 
+// A command typed alone or with its arguments after a space; a word that
+// only starts with the command (/loader) is a message.
+function isCommand(line, command) {
+  return line === command || line.startsWith(`${command} `);
+}
+
 function handleReplCommand(line, state, rl) {
   if (line === 'exit') {
     console.log('Goodbye.');
@@ -384,15 +390,15 @@ function handleReplCommand(line, state, rl) {
     handleModelCommand(line, state);
     return 'prompt';
   }
-  if (line.startsWith('/load ')) {
+  if (isCommand(line, '/load')) {
     handleLoadCommand(line, state);
     return 'prompt';
   }
-  if (line.startsWith('/branch ')) {
+  if (isCommand(line, '/branch')) {
     handleBranchCommand(line, state);
     return 'prompt';
   }
-  if (line.startsWith('/search ')) {
+  if (isCommand(line, '/search')) {
     handleSearchCommand(line);
     return 'prompt';
   }
@@ -401,7 +407,7 @@ function handleReplCommand(line, state, rl) {
     console.log(changed ? 'Session compacted.' : 'No compaction needed.');
     return 'prompt';
   }
-  if (line.startsWith('/export ')) {
+  if (isCommand(line, '/export')) {
     handleExportCommand(line, state);
     return 'prompt';
   }
