@@ -59,8 +59,11 @@ jobs:
           node scripts/build-opencode.js
           test -f .opencode/dist/tools/git-summary.js
 
+      # The suite starts hundreds of child processes and c8 merges the
+      # coverage of every one of them: merged asynchronously, the merge does
+      # not hold them all in memory at once (the macOS runner ran out).
       - name: Run tests with coverage
-        run: npx c8 --reporter=lcov --reporter=text-summary node tests/run-all.js
+        run: npx c8 --merge-async --reporter=lcov --reporter=text-summary node tests/run-all.js
         env:
           GEMINI_CODE_PACKAGE_MANAGER: npm
           EGC_OPENCODE_BUILD: required
@@ -150,9 +153,14 @@ jobs:
           node scripts/build-opencode.js
           test -f .opencode/dist/tools/git-summary.js
 
+      # The tests run in the default shell of the runner, as the test matrix
+      # runs them: in the bash of Git on Windows the tar on the PATH is the
+      # GNU one, which reads a path with a drive letter as a remote host and
+      # fails the archive suites; the shell of the runner finds the tar of
+      # Windows. The merge of the coverage is asynchronous for the memory of
+      # the macOS runner, as above.
       - name: Run tests with coverage
-        shell: bash
-        run: npx c8 --reporter=lcov --reporter=text-summary node tests/run-all.js
+        run: npx c8 --merge-async --reporter=lcov --reporter=text-summary node tests/run-all.js
         env:
           GEMINI_CODE_PACKAGE_MANAGER: npm
           EGC_OPENCODE_BUILD: required
