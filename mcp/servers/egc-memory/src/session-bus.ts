@@ -489,9 +489,12 @@ export async function claimPath(
   // machine's presence, and the refusal names the machine.
   const remote = held ? null : await remoteLockOn(db, project, key, nowMs);
   if (remote) {
-    // The path as the other machine holds it, when it is not spelled as asked.
-    const asked = relativeLockPath(project, key);
-    const spelled = asked !== null && remote.relative_path !== asked ? ` as ${remote.relative_path}` : '';
+    // The path as the other machine holds it, when its name is not spelled
+    // as the caller typed it (the key of this machine may have folded the
+    // case already, so the typed path is what is compared).
+    const typedName = input.path.split(/[\\/]/).pop();
+    const heldName = remote.relative_path.split('/').pop();
+    const spelled = heldName !== typedName ? ` as ${remote.relative_path}` : '';
     return { ok: false, holder: remote.session_id, holderTerritory: remote.territory, reason: `held by ${remote.session_id} on ${remote.machine_label}${spelled}` };
   }
   const claimed = await claimExactPath(db, { ...input, path: key }, nowMs);

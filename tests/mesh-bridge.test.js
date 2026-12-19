@@ -208,7 +208,8 @@ async function runTests() {
       const refusedOnA = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' });
       assert.strictEqual(refusedOnA.ok, false, 'README.md on A is the readme.md B holds');
       assert.strictEqual(refusedOnA.holder, 'tab-on-b');
-      assert.ok(refusedOnA.reason.endsWith(' as docs/readme.md'), `the refusal names the path as B holds it: ${refusedOnA.reason}`);
+      if (process.platform === 'linux') assert.ok(refusedOnA.reason.endsWith(' as docs/readme.md'), `the refusal names the path as B holds it: ${refusedOnA.reason}`);
+      else assert.ok(!refusedOnA.reason.includes(' as '), `B spells it as A asked, in one case: ${refusedOnA.reason}`);
       const below = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'Docs/README.md/part' });
       assert.strictEqual(below.ok, false, 'a path below it, in any case, is refused too');
       const sibling = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.rst' });
@@ -221,13 +222,17 @@ async function runTests() {
       // in the name A asks for and capital (Σ) in the one B holds.
       const upperGreek = 'notes/\u039f\u0394\u0397\u0393\u039f\u03a3.md';
       const finalSigma = 'notes/\u03bf\u03b4\u03b7\u03b3\u03bf\u03c2.md';
+      // B keeps its key in one case on a Mac or on Windows, so the lock is
+      // looked for with its case folded on both sides.
+      const fold = text => text.normalize('NFC').toUpperCase().toLowerCase();
+      const holdsGreek = lock => lock.machine_id === b.identity.id && fold(lock.path).endsWith(fold(upperGreek.split('/').pop()));
       assert.strictEqual((await bus.claimPath(b.db, { sessionId: 'tab-on-b', path: upperGreek })).ok, true);
-      await until(async () => (await bus.listLocks(a.db)).some(lock => lock.machine_id === b.identity.id && lock.path.endsWith(upperGreek.split('/').pop())), 'the Greek lock of B to reach A');
+      await until(async () => (await bus.listLocks(a.db)).some(holdsGreek), 'the Greek lock of B to reach A');
       const greek = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: finalSigma });
       assert.strictEqual(greek.ok, false, 'the final sigma meets the capital one: the same file');
       assert.strictEqual(greek.holder, 'tab-on-b');
       assert.strictEqual(await bus.releasePath(b.db, { sessionId: 'tab-on-b', path: upperGreek }), true);
-      await until(async () => !(await bus.listLocks(a.db)).some(lock => lock.machine_id === b.identity.id && lock.path.endsWith(upperGreek.split('/').pop())), 'the Greek lock of B to leave A');
+      await until(async () => !(await bus.listLocks(a.db)).some(holdsGreek), 'the Greek lock of B to leave A');
       // A letter composed on one side (é as one code point) and decomposed
       // on the other (E and a combining acute), as a disk may hand it.
       const composed = 'docs/r\u00e9union.md';
