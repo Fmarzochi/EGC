@@ -38,21 +38,32 @@ function mdnsModule() {
 
 // The questions a search of this machine sends for a service type, counted
 // by a listener in the same multicast group: only those from an address of
-// this machine, so a search of another machine on the network is not counted.
+// this machine (an IPv4-mapped address unwrapped, a zone dropped), so a
+// search of another machine on the network is not counted. The listener is
+// bound before the search starts, and it listens on for a while after the
+// search ends, so a question sent after the end counts as late.
 async function questionsSentDuring(serviceType, search) {
   const mine = new Set(['127.0.0.1', '::1', ...Object.values(os.networkInterfaces()).flat().map(entry => entry.address)]);
   const mdns = require(mdnsModule())();
   let questions = 0;
+  let late = 0;
+  let searching = true;
+  const failed = new Promise((_, reject) => mdns.on('error', reject));
   mdns.on('query', (packet, rinfo) => {
-    if (!mine.has(rinfo.address.replace(/^::ffff:/i, ''))) return;
-    questions += packet.questions.filter(question => question.type === 'PTR' && question.name === `_${serviceType}._tcp.local`).length;
+    if (!mine.has(rinfo.address.replace(/^::ffff:/i, '').replace(/%.*$/, ''))) return;
+    const asked = packet.questions.filter(question => question.type === 'PTR' && question.name === `_${serviceType}._tcp.local`).length;
+    if (searching) questions += asked;
+    else late += asked;
   });
   try {
-    await search();
+    await Promise.race([new Promise(resolve => mdns.on('ready', resolve)), failed]);
+    await Promise.race([search(), failed]);
+    searching = false;
+    await Promise.race([new Promise(resolve => setTimeout(resolve, 1200)), failed]);
   } finally {
     mdns.destroy();
   }
-  return questions;
+  return { questions, late };
 }
 
 async function test(name, fn) {
@@ -143,15 +154,21 @@ async function runTests() {
         assert.match(entry.address, new RegExp(`^(\\d{1,3}(?:\\.\\d{1,3}){3}|\\[[0-9a-f:%.]+\\]):${PORT}$`, 'i'), entry.address);
       });
 
-      await test('the search for the central asks again every second, so a question or an answer lost on the way is covered by the next one', async () => {
-        const questions = await questionsSentDuring('egc-mesh', () => discoverCentrals({ teamKey, timeoutMs: 2500 }));
-        assert.ok(questions >= 3, `three questions in two and a half seconds, the first at once and one more each second; seen: ${questions}`);
+      await test('the search for the central asks again every second, so a question or an answer lost on the way is covered by the next one, and stops asking when it ends', async () => {
+        const { questions, late } = await questionsSentDuring('egc-mesh', () => discoverCentrals({ teamKey, timeoutMs: 2500 }));
+        assert.ok(questions >= 3 && questions <= 5, `three questions in two and a half seconds, the first at once and one more each second, never a flood; seen: ${questions}`);
+        assert.strictEqual(late, 0, 'no question after the search ended');
       });
 
-      await test('the search for an invitation asks again too, at the interval it is given', async () => {
+      await test('the interval of the repeated question is the one given, never below a tenth of a second, and the search for an invitation repeats too', async () => {
         const { discoverInvitations } = await import(pathToFileURL(path.join(BUILD, 'relay', 'pairing.js')).href);
-        const questions = await questionsSentDuring('egc-pair', () => discoverInvitations(1300, 400));
-        assert.ok(questions >= 3, `a question at once and one more every 400 ms for 1.3 s; seen: ${questions}`);
+        const central = await questionsSentDuring('egc-mesh', () => discoverCentrals({ teamKey, timeoutMs: 1300, askAgainMs: 400 }));
+        assert.ok(central.questions >= 3 && central.questions <= 6, `a question at once and one more every 400 ms for 1.3 s; seen: ${central.questions}`);
+        const flood = await questionsSentDuring('egc-mesh', () => discoverCentrals({ teamKey, timeoutMs: 1300, askAgainMs: 1 }));
+        assert.ok(flood.questions <= 3, `an interval below the floor is the default of a second, not a flood; seen: ${flood.questions}`);
+        const invitation = await questionsSentDuring('egc-pair', () => discoverInvitations(1300, 400));
+        assert.ok(invitation.questions >= 3 && invitation.questions <= 6, `the invitation is asked for at once and every 400 ms for 1.3 s; seen: ${invitation.questions}`);
+        assert.strictEqual(invitation.late, 0, 'no question after the search ended');
       });
 
       await test('a machine of another team does not see it', async () => {

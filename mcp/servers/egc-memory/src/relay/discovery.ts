@@ -21,6 +21,29 @@ export const DISCOVERY_TIMEOUT_MS = 3000;
 // questions over a few seconds, not a query kept open, so the interval
 // stays the same.
 export const ASK_AGAIN_MS = 1000;
+// The shortest interval a caller may ask for: anything below, or no number
+// at all, is the default, so a mistaken option never floods the network.
+const ASK_AGAIN_FLOOR_MS = 100;
+
+// The interval between the questions of a search, as a caller gave it or
+// the default, never below the floor.
+export function askAgainInterval(requested: number | undefined): number {
+  return Number.isFinite(requested) && (requested as number) >= ASK_AGAIN_FLOOR_MS ? (requested as number) : ASK_AGAIN_MS;
+}
+
+// Asks the question of a browser again every interval until stopped; a
+// question that fails to go out is reported to `onError` and the search
+// goes on, since the next one may go.
+export function askAgain(browser: { update(): void }, everyMs: number, onError: (error: Error) => void): () => void {
+  const timer = setInterval(() => {
+    try {
+      browser.update();
+    } catch (error) {
+      onError(asError(error));
+    }
+  }, everyMs);
+  return () => clearInterval(timer);
+}
 const TAG_LENGTH = 12;
 const MAX_SERVICE_NAME = 63;
 
@@ -105,9 +128,9 @@ export async function discoverCentrals(options: { teamKey: Buffer; timeoutMs?: n
     const address = `${host}:${service.port}`;
     found.set(address, { name: service.name, host: service.host, port: service.port, address });
   });
-  const again = setInterval(() => browser.update(), options.askAgainMs ?? ASK_AGAIN_MS);
+  const stopAsking = askAgain(browser, askAgainInterval(options.askAgainMs), error => { failure ??= error; });
   await new Promise(resolve => setTimeout(resolve, options.timeoutMs ?? DISCOVERY_TIMEOUT_MS));
-  clearInterval(again);
+  stopAsking();
   browser.stop();
   bonjour.destroy();
   if (found.size === 0 && failure) throw failure;
