@@ -143,6 +143,38 @@ async function runTests() {
       await b.destroy();
     });
 
+    await run('a first pull cut short (objects fetched, no commit yet, two lines in FETCH_HEAD) is finished by the next pull, not refused', async () => {
+      // A sync killed by its caller mid-pull on a slow link leaves the
+      // checkout with what the fetch brought and no HEAD; git refuses to
+      // merge "multiple branches into empty head" there, and every sync
+      // after would fail the same way. Setting the checkout to the remote
+      // finishes it instead.
+      const remote = path.join(tempBase, 'cut-remote.git');
+      git(['init', '--bare', remote], tempBase);
+      git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+      const repoA = path.join(tempBase, 'cut-a');
+      const a = new GitBackend(repoA);
+      await a.init({ backend: 'git', remote, branch: 'main' });
+      fs.mkdirSync(path.join(repoA, 'state', 'proj'), { recursive: true });
+      fs.writeFileSync(path.join(repoA, 'state', 'proj', 'main.md'), '{"egcTeamEnvelope":2,"from":"a"}\n');
+      assert.strictEqual(await a.push(), true);
+      await a.destroy();
+      const repoB = path.join(tempBase, 'cut-b');
+      fs.mkdirSync(repoB, { recursive: true });
+      git(['init', '-b', 'main'], repoB);
+      git(['remote', 'add', 'origin', remote], repoB);
+      git(['fetch', 'origin', 'main'], repoB);
+      const tip = git(['rev-parse', 'FETCH_HEAD'], repoB);
+      fs.writeFileSync(path.join(repoB, '.git', 'FETCH_HEAD'), `${tip}\t\tbranch 'main' of ${remote}\n${tip}\tnot-for-merge\tbranch 'main' of ${remote}\n`);
+      const b = new GitBackend(repoB);
+      await b.init({ backend: 'git', remote, branch: 'main' });
+      const pulled = await b.pull();
+      assert.deepStrictEqual(pulled, [], 'the remote did not move since the fetch that was cut short');
+      assert.strictEqual(git(['rev-parse', 'HEAD'], repoB), tip, 'the checkout is at the remote');
+      assert.strictEqual(fs.readFileSync(path.join(repoB, 'state', 'proj', 'main.md'), 'utf8').replaceAll('\r\n', '\n'), '{"egcTeamEnvelope":2,"from":"a"}\n');
+      await b.destroy();
+    });
+
     await run('push never ships the memory database: ~/.egc/memory stays out of the shared repository', async () => {
       const memoryDir = path.join(HOME, '.egc', 'memory');
       fs.mkdirSync(memoryDir, { recursive: true });
