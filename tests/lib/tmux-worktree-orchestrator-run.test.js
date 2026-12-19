@@ -50,6 +50,7 @@ const TMUX_LOG = path.join(ROOT, 'tmux.log');
 const SESSION_EXISTS = path.join(ROOT, 'session-exists');
 const SPLIT_FAILS = path.join(ROOT, 'split-fails');
 const PANE_SILENT = path.join(ROOT, 'pane-silent');
+const PANE_COUNT = path.join(ROOT, 'pane-count');
 const originalPath = process.env.PATH;
 
 // The git of this machine by its full path, the first executable named git
@@ -74,8 +75,10 @@ function git(...args) {
 }
 
 // The stand-in tmux: every call lands in the log as one line; has-session
-// answers by a marker file, split-window prints a pane id unless another
-// marker makes it fail, and -V prints a version.
+// answers by a marker file that kill-session removes, as tmux forgets a
+// session it killed; split-window prints a new pane id each time (%1, %2,
+// ...) unless a marker keeps it silent or another makes it fail; -V prints
+// a version.
 function installFakeTmux() {
   fs.mkdirSync(BIN, { recursive: true });
   const script = [
@@ -84,7 +87,8 @@ function installFakeTmux() {
     'case "$1" in',
     '  -V) echo "tmux 3.4"; exit 0 ;;',
     `  has-session) [ -e "${SESSION_EXISTS}" ] && exit 0 || exit 1 ;;`,
-    `  split-window) if [ -e "${SPLIT_FAILS}" ]; then echo "split refused" >&2; exit 1; fi; [ -e "${PANE_SILENT}" ] || echo "%7"; exit 0 ;;`,
+    `  kill-session) rm -f "${SESSION_EXISTS}"; exit 0 ;;`,
+    `  split-window) if [ -e "${SPLIT_FAILS}" ]; then echo "split refused" >&2; exit 1; fi; n=$(cat "${PANE_COUNT}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "${PANE_COUNT}"; [ -e "${PANE_SILENT}" ] || echo "%$n"; exit 0 ;;`,
     '  *) exit 0 ;;',
     'esac',
     '',
@@ -99,6 +103,20 @@ function tmuxCalls() {
 
 function resetTmuxLog() {
   fs.rmSync(TMUX_LOG, { force: true });
+  fs.rmSync(PANE_COUNT, { force: true });
+}
+
+// The calls of one worker, in the order tmux received them: its split, the
+// layout after it, the title of its pane and the launch in that pane.
+function workerSequence(calls, worker, paneId) {
+  const indexes = [
+    calls.findIndex(call => call === `split-window -d -P -F #{pane_id} -t run-proof -c ${worker.worktreePath}`),
+    calls.findIndex((call, index) => call === 'select-layout -t run-proof tiled' && index > calls.findIndex(entry => entry.endsWith(`-c ${worker.worktreePath}`))),
+    calls.findIndex(call => call === `select-pane -t ${paneId} -T ${worker.workerSlug}`),
+    calls.findIndex(call => call.startsWith(`send-keys -t ${paneId} cd `) && call.includes(worker.launchCommand)),
+  ];
+  assert.ok(indexes.every(index => index >= 0), `every call of ${worker.workerSlug} is there: ${indexes.join(', ')}`);
+  return indexes;
 }
 
 function planFor(overrides = {}) {
@@ -153,8 +171,15 @@ try {
     assert.match(calls[3], /^send-keys -t run-proof /);
     assert.strictEqual(calls.filter(call => call.startsWith('split-window -d -P -F #{pane_id} -t run-proof -c ')).length, 2);
     assert.strictEqual(calls.filter(call => call === 'select-layout -t run-proof tiled').length, 2);
-    assert.ok(calls.includes('select-pane -t %7 -T docs') && calls.includes('select-pane -t %7 -T code'), 'each pane is titled with the pane id tmux answered');
-    assert.ok(calls.some(call => call.startsWith('send-keys -t %7 cd ') && call.includes('printf code')), 'the launch command of the worker runs in its pane');
+    // Each worker gets the pane its own split answered (%1, then %2), and
+    // its four calls come in order, the second worker after the first.
+    const [docs, code] = plan.workerPlans;
+    const docsCalls = workerSequence(calls, docs, '%1');
+    const codeCalls = workerSequence(calls, code, '%2');
+    assert.deepStrictEqual([...docsCalls].sort((a, b) => a - b), docsCalls, 'the split, the layout, the title and the launch of docs come in that order');
+    assert.deepStrictEqual([...codeCalls].sort((a, b) => a - b), codeCalls, 'the split, the layout, the title and the launch of code come in that order');
+    assert.ok(docsCalls[3] < codeCalls[0], 'the second worker starts after the first is launched');
+    assert.ok(!calls.some(call => call.startsWith('select-pane -t %1 -T code') || call.startsWith('select-pane -t %2 -T docs')), 'no pane is titled for the other worker');
   });
 
   test('a session that already exists stops the plan before anything is made, unless the plan replaces what exists', () => {
@@ -176,13 +201,13 @@ try {
     const calls = tmuxCalls();
     assert.strictEqual(calls[1], 'has-session -t run-proof');
     assert.strictEqual(calls[2], 'kill-session -t run-proof', 'the session is killed before the worktrees are touched');
+    assert.strictEqual(fs.existsSync(SESSION_EXISTS), false, 'the stand-in forgot the session it killed, as tmux does');
     assert.strictEqual(calls.filter(call => call.startsWith('new-session')).length, 1, 'the session is made again once');
     plan.workerPlans.forEach((worker, index) => {
       assert.notStrictEqual(fs.statSync(worker.worktreePath).ino, worktreesBefore[index], `the worktree of ${worker.workerSlug} is a new directory`);
       assert.strictEqual(git('show-ref', '--verify', '--quiet', `refs/heads/${worker.branchName}`), '', `the branch of ${worker.workerSlug} exists again`);
     });
     assert.strictEqual(worktreePaths().length, 3, 'the repository and the two worktrees, nothing left over');
-    fs.rmSync(SESSION_EXISTS, { force: true });
   });
 
   test('a tmux command that fails rolls back what the run made with the real git, and the error names the command', () => {
