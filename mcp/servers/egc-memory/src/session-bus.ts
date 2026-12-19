@@ -488,7 +488,12 @@ export async function claimPath(
   // refused the way a local one is: the lock reached here with that
   // machine's presence, and the refusal names the machine.
   const remote = held ? null : await remoteLockOn(db, project, key, nowMs);
-  if (remote) return { ok: false, holder: remote.session_id, holderTerritory: remote.territory, reason: `held by ${remote.session_id} on ${remote.machine_label}` };
+  if (remote) {
+    // The path as the other machine holds it, when it is not spelled as asked.
+    const asked = relativeLockPath(project, key);
+    const spelled = asked !== null && remote.relative_path !== asked ? ` as ${remote.relative_path}` : '';
+    return { ok: false, holder: remote.session_id, holderTerritory: remote.territory, reason: `held by ${remote.session_id} on ${remote.machine_label}${spelled}` };
+  }
   const claimed = await claimExactPath(db, { ...input, path: key }, nowMs);
   return claimed.ok ? yieldToEarlierOverlap(db, key, input.sessionId) : claimed;
 }
@@ -672,33 +677,35 @@ function overlapsRelative(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
-// The case of a path folded for a comparison: composed first, as a disk may
-// hand a name decomposed, then upper and lower, so a letter with more than
-// one lower form (the Greek sigma, final or not) meets its other forms.
+// The case of a path folded for a comparison: composed, as a disk may hand
+// a name decomposed, then upper and lower, so a letter with more than one
+// lower form (the Greek sigma, final or not) meets its other forms, and
+// composed again, since a case change can decompose a letter. A letter that
+// expands when cased (the German sharp s and ss) meets its expansion too:
+// more than a disk equates, which refuses a claim it need not, the safe
+// side across machines, and the refusal names the path that was held.
 function foldPathCase(value: string): string {
-  return value.normalize('NFC').toUpperCase().toLowerCase();
+  return value.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
 }
 
-// A lock of another machine is matched without regard to case: a machine
-// on Windows or on a default macOS disk keeps its key in one case (the
-// disk names one file in any case) and a Linux machine keeps the case the
-// path has, so README.md here and readme.md there are the same file of the
-// same repository. Two files that differ only by case on Linux are refused
-// across machines too: the safe side, and the refusal names the holder.
-function overlapsRelativeAcrossMachines(a: string, b: string): boolean {
-  return overlapsRelative(foldPathCase(a), foldPathCase(b));
-}
-
+// A lock of another machine is matched without regard to case (see
+// foldPathCase): a machine on Windows or on a default macOS disk keeps its
+// key in one case (the disk names one file in any case) and a Linux machine
+// keeps the case the path has, so README.md here and readme.md there are
+// the same file of the same repository. Two files that differ only by case
+// on Linux are refused across machines too: the safe side, and the refusal
+// names the holder and the path it holds.
 // The lock a session of another machine holds on this path (or on a path
 // above or below it) in the same repository, or null.
-async function remoteLockOn(db: BusDb, project: string, key: string, nowMs: number): Promise<{ session_id: string; machine_label: string; territory?: string } | null> {
+async function remoteLockOn(db: BusDb, project: string, key: string, nowMs: number): Promise<{ session_id: string; machine_label: string; territory?: string; relative_path: string } | null> {
   const projectKey = projectKeyOf(project || null);
   const relative = relativeLockPath(project, key);
   if (!projectKey || relative === null) return null;
-  const match = (await liveRemoteLocks(db, nowMs)).find(lock => lock.project_key === projectKey && overlapsRelativeAcrossMachines(lock.relative_path, relative));
+  const folded = foldPathCase(relative);
+  const match = (await liveRemoteLocks(db, nowMs)).find(lock => lock.project_key === projectKey && overlapsRelative(foldPathCase(lock.relative_path), folded));
   if (!match) return null;
   const session = (await listRemoteSessions(db, undefined, nowMs)).find(row => row.id === match.session_id && row.machine_id === match.machine_id);
-  return { session_id: match.session_id, machine_label: match.machine_label, territory: session?.territory ? rowText(session.territory) : undefined };
+  return { session_id: match.session_id, machine_label: match.machine_label, territory: session?.territory ? rowText(session.territory) : undefined, relative_path: match.relative_path };
 }
 
 export interface SendResult {
