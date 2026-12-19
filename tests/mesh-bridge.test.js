@@ -198,6 +198,56 @@ async function runTests() {
       await bus.releasePath(a.db, { sessionId: 'tab-on-a', path: 'src/lexer.ts' });
     });
 
+    await test('a path another machine holds in another case is the same file: refused here too, as a Mac or a Windows machine keeps its locks in one case', async () => {
+      // Machine B keeps its key in lower case, as a machine on Windows or on
+      // a default macOS disk does; A asks for the path as the repository
+      // spells it.
+      const claimedOnB = await bus.claimPath(b.db, { sessionId: 'tab-on-b', path: 'docs/readme.md' });
+      assert.strictEqual(claimedOnB.ok, true);
+      await until(async () => (await bus.listLocks(a.db)).some(lock => lock.machine_id === b.identity.id && lock.path.endsWith('readme.md')), 'the lock of B to reach A');
+      const refusedOnA = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' });
+      assert.strictEqual(refusedOnA.ok, false, 'README.md on A is the readme.md B holds');
+      assert.strictEqual(refusedOnA.holder, 'tab-on-b');
+      // The refusal names the path as B holds it whenever that differs from
+      // what the caller typed, on every platform: the key of A folds the
+      // case, the message compares the spellings.
+      assert.ok(refusedOnA.reason.endsWith(' as docs/readme.md'), `the refusal names the path as B holds it: ${refusedOnA.reason}`);
+      const below = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'Docs/README.md/part' });
+      assert.strictEqual(below.ok, false, 'a path below it, in any case, is refused too');
+      const sibling = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.rst' });
+      assert.strictEqual(sibling.ok, true, 'another file of the folder is free');
+      assert.strictEqual(await bus.releasePath(b.db, { sessionId: 'tab-on-b', path: 'docs/readme.md' }), true);
+      await until(async () => (await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' })).ok, 'the path to be free on A after B released it');
+      await bus.releasePath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' });
+      await bus.releasePath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.rst' });
+      // A letter with more than one lower form: the Greek sigma, final (ς)
+      // in the name A asks for and capital (Σ) in the one B holds.
+      const upperGreek = 'notes/\u039f\u0394\u0397\u0393\u039f\u03a3.md';
+      const finalSigma = 'notes/\u03bf\u03b4\u03b7\u03b3\u03bf\u03c2.md';
+      // B keeps its key in one case on a Mac or on Windows, so the lock is
+      // looked for with its case folded on both sides.
+      const fold = text => text.normalize('NFC').toUpperCase().toLowerCase();
+      const holdsGreek = lock => lock.machine_id === b.identity.id && fold(lock.path).endsWith(fold(upperGreek.split('/').pop()));
+      assert.strictEqual((await bus.claimPath(b.db, { sessionId: 'tab-on-b', path: upperGreek })).ok, true);
+      await until(async () => (await bus.listLocks(a.db)).some(holdsGreek), 'the Greek lock of B to reach A');
+      const greek = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: finalSigma });
+      assert.strictEqual(greek.ok, false, 'the final sigma meets the capital one: the same file');
+      assert.strictEqual(greek.holder, 'tab-on-b');
+      assert.strictEqual(await bus.releasePath(b.db, { sessionId: 'tab-on-b', path: upperGreek }), true);
+      await until(async () => !(await bus.listLocks(a.db)).some(holdsGreek), 'the Greek lock of B to leave A');
+      // A letter composed on one side (é as one code point) and decomposed
+      // on the other (E and a combining acute), as a disk may hand it.
+      const composed = 'docs/r\u00e9union.md';
+      const decomposedUpper = 'docs/RE\u0301UNION.md';
+      assert.strictEqual((await bus.claimPath(b.db, { sessionId: 'tab-on-b', path: composed })).ok, true);
+      await until(async () => (await bus.listLocks(a.db)).some(lock => lock.machine_id === b.identity.id && lock.path.normalize('NFC').endsWith('union.md')), 'the composed lock of B to reach A');
+      const decomposed = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: decomposedUpper });
+      assert.strictEqual(decomposed.ok, false, 'the decomposed capital meets the composed small letter: the same file');
+      assert.strictEqual(decomposed.holder, 'tab-on-b');
+      assert.strictEqual(await bus.releasePath(b.db, { sessionId: 'tab-on-b', path: composed }), true);
+      await until(async () => !(await bus.listLocks(a.db)).some(lock => lock.machine_id === b.identity.id && lock.path.normalize('NFC').endsWith('union.md')), 'the composed lock of B to leave A');
+    });
+
     await test('a box sent to one machine reaches it opened, and the status file says who is online', async () => {
       const received = [];
       const bridgeC = bridgeFor(await machine('home-c'), { onMessage: (from, message) => received.push({ from, message }) });

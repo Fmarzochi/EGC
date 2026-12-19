@@ -6,6 +6,11 @@
 
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { cleanRemoteSession, cleanSharedLock, foldPathCase, overlapsRelative, MAX_LOCK_TTL_SECONDS } from './session-bus-shapes';
+import type { RemoteSession, SharedLock } from './session-bus-shapes';
+
+export { MAX_LOCK_TTL_SECONDS };
+export type { RemoteSession, SharedLock };
 
 // Text form of a column read from a bus row: rows arrive as loosely typed
 // records, so a value is rendered explicitly instead of relying on the
@@ -25,7 +30,6 @@ export interface BusDb {
 
 export const SESSION_TTL_SECONDS = 600;
 export const DEFAULT_LOCK_TTL_SECONDS = 900;
-export const MAX_LOCK_TTL_SECONDS = 3600;
 export const EVENT_TTL_SECONDS = 24 * 60 * 60;
 export const MAX_EVENT_PAYLOAD_BYTES = 16 * 1024;
 export const MAX_EVENTS_PER_READ = 50;
@@ -150,23 +154,13 @@ export async function listPeers(db: BusDb, projectPath?: string): Promise<Record
   return [...local, ...await listRemoteSessions(db, projectPath)];
 }
 
-// A session as the mesh carries it, with the identity of its project so
-// another machine can match it against its own checkouts.
-export interface RemoteSession {
-  id: string;
-  project_path: string | null;
-  project_key: string | null;
-  territory: string | null;
-  started_at: string;
-  heartbeat_at: string;
-}
-
 export const REMOTE_MACHINE_TTL_SECONDS = SESSION_TTL_SECONDS;
 const MAX_REMOTE_SESSIONS = 50;
 
 // The identity of a project (branch-state), loaded when first needed: the
-// bus is also run on its own, by the test harnesses that copy this module
-// alone, and there a session simply carries no project key.
+// bus is also run on its own, by the test harnesses that compile this
+// module with its shapes and nothing else, and there a session simply
+// carries no project key.
 type ProjectIdentityFn = (projectPath: string) => { key: string };
 let projectIdentityFn: ProjectIdentityFn | null | undefined;
 
@@ -207,21 +201,6 @@ export async function listLiveSessions(db: BusDb, nowMs: number = Date.now()): P
 
 // Only the fields the mesh defines, each cut to its size, go into the table:
 // what another machine sends is data, never a trusted shape.
-function cleanRemoteSession(value: unknown): RemoteSession | null {
-  if (!value || typeof value !== 'object') return null;
-  const record = value as Record<string, unknown>;
-  const text = (field: unknown, max: number): string | null => (typeof field === 'string' && field ? field.slice(0, max) : null);
-  const id = text(record.id, 200);
-  if (!id) return null;
-  return {
-    id,
-    project_path: text(record.project_path, 1000),
-    project_key: text(record.project_key, 300),
-    territory: text(record.territory, 500),
-    started_at: text(record.started_at, 40) ?? '',
-    heartbeat_at: text(record.heartbeat_at, 40) ?? '',
-  };
-}
 
 export async function recordRemotePresence(db: BusDb, machineId: string, label: string, sessions: unknown[], nowMs: number = Date.now()): Promise<void> {
   const clean = sessions.map(cleanRemoteSession).filter((session): session is RemoteSession => session !== null).slice(0, MAX_REMOTE_SESSIONS);
@@ -488,7 +467,15 @@ export async function claimPath(
   // refused the way a local one is: the lock reached here with that
   // machine's presence, and the refusal names the machine.
   const remote = held ? null : await remoteLockOn(db, project, key, nowMs);
-  if (remote) return { ok: false, holder: remote.session_id, holderTerritory: remote.territory, reason: `held by ${remote.session_id} on ${remote.machine_label}` };
+  if (remote) {
+    // The path as the other machine holds it, when its name is not spelled
+    // as the caller typed it (the key of this machine may have folded the
+    // case already, so the typed path is what is compared).
+    const typedName = input.path.split(/[\\/]/).pop();
+    const heldName = remote.relative_path.split('/').pop();
+    const spelled = heldName !== typedName ? ` as ${remote.relative_path}` : '';
+    return { ok: false, holder: remote.session_id, holderTerritory: remote.territory, reason: `held by ${remote.session_id} on ${remote.machine_label}${spelled}` };
+  }
   const claimed = await claimExactPath(db, { ...input, path: key }, nowMs);
   return claimed.ok ? yieldToEarlierOverlap(db, key, input.sessionId) : claimed;
 }
@@ -564,14 +551,6 @@ export async function listLocks(db: BusDb, nowMs: number = Date.now()): Promise<
 // A lock as the mesh carries it: the repository it belongs to and the path
 // relative to the project, so another machine compares it against its own
 // checkout of that repository.
-export interface SharedLock {
-  project_key: string;
-  relative_path: string;
-  session_id: string;
-  acquired_at: string;
-  ttl_seconds: number;
-}
-
 interface RemoteLockRow extends SharedLock { machine_id: string; machine_label: string }
 
 function relativeLockPath(project: string, key: string): string | null {
@@ -604,19 +583,6 @@ export async function listSharedLocks(db: BusDb, nowMs: number = Date.now()): Pr
     shared.push({ project_key: projectKey, relative_path: relative, session_id: rowText(row.session_id), acquired_at: rowText(row.acquired_at), ttl_seconds: Number(row.ttl_seconds) });
   }
   return shared;
-}
-
-function cleanSharedLock(value: unknown): SharedLock | null {
-  if (!value || typeof value !== 'object') return null;
-  const record = value as Record<string, unknown>;
-  const text = (field: unknown, max: number): string | null => (typeof field === 'string' && field ? field.slice(0, max) : null);
-  const projectKey = text(record.project_key, 300);
-  const relative = text(record.relative_path, 1000);
-  const sessionId = text(record.session_id, 200);
-  const acquiredAt = text(record.acquired_at, 40);
-  const ttl = Number(record.ttl_seconds);
-  if (!projectKey || !relative || !sessionId || !acquiredAt || !Number.isFinite(ttl)) return null;
-  return { project_key: projectKey, relative_path: relative, session_id: sessionId, acquired_at: acquiredAt, ttl_seconds: Math.min(Math.max(Math.trunc(ttl), 1), MAX_LOCK_TTL_SECONDS) };
 }
 
 // One transaction over the bus for what must land whole or not at all: the
@@ -668,20 +634,24 @@ async function liveRemoteLocks(db: BusDb, nowMs: number): Promise<RemoteLockRow[
     .map(row => ({ machine_id: rowText(row.machine_id), machine_label: rowText(row.label), project_key: rowText(row.project_key), relative_path: rowText(row.relative_path), session_id: rowText(row.session_id), acquired_at: rowText(row.acquired_at), ttl_seconds: Number(row.ttl_seconds) }));
 }
 
-function overlapsRelative(a: string, b: string): boolean {
-  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-}
-
+// A lock of another machine is matched without regard to case (see
+// foldPathCase): a machine on Windows or on a default macOS disk keeps its
+// key in one case (the disk names one file in any case) and a Linux machine
+// keeps the case the path has, so README.md here and readme.md there are
+// the same file of the same repository. Two files that differ only by case
+// on Linux are refused across machines too: the safe side, and the refusal
+// names the holder and the path it holds.
 // The lock a session of another machine holds on this path (or on a path
 // above or below it) in the same repository, or null.
-async function remoteLockOn(db: BusDb, project: string, key: string, nowMs: number): Promise<{ session_id: string; machine_label: string; territory?: string } | null> {
+async function remoteLockOn(db: BusDb, project: string, key: string, nowMs: number): Promise<{ session_id: string; machine_label: string; territory?: string; relative_path: string } | null> {
   const projectKey = projectKeyOf(project || null);
   const relative = relativeLockPath(project, key);
   if (!projectKey || relative === null) return null;
-  const match = (await liveRemoteLocks(db, nowMs)).find(lock => lock.project_key === projectKey && overlapsRelative(lock.relative_path, relative));
+  const folded = foldPathCase(relative);
+  const match = (await liveRemoteLocks(db, nowMs)).find(lock => lock.project_key === projectKey && overlapsRelative(foldPathCase(lock.relative_path), folded));
   if (!match) return null;
   const session = (await listRemoteSessions(db, undefined, nowMs)).find(row => row.id === match.session_id && row.machine_id === match.machine_id);
-  return { session_id: match.session_id, machine_label: match.machine_label, territory: session?.territory ? rowText(session.territory) : undefined };
+  return { session_id: match.session_id, machine_label: match.machine_label, territory: session?.territory ? rowText(session.territory) : undefined, relative_path: match.relative_path };
 }
 
 export interface SendResult {
