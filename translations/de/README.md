@@ -5,22 +5,30 @@
 <!-- LANGUAGE-SELECTOR-END -->
 
 <div align="center">
-<img src="../../assets/images/hero.png" alt="EGC - Extended Global Context" width="100%" />
+<img src="../../assets/images/hero.png" alt="EGC: give every AI agent the same brain" width="100%" />
 </div>
 
 <div align="center">
 
 # EGC - Gib jedem KI-Agent das gleiche Gehirn
 
-**Ein lokaler Motor, der jedem KI-Codierwerkzeug auf deiner Maschine in jeder Sitzung den gleichen Arbeitsspeicher, denselben Wächtern und den gleichen Kontext verleiht.**
+**Eine lokale Engine, die den 29 KI-Codierwerkzeugen auf Ihrem Rechner den gleichen Speicher gibt, die gleichen Wächter und den gleichen Kontext in jeder Sitzung.**
+
+[Install](#install) · [Wie es funktioniert](#how-it-works) · [Prompt Library](#prompt-library-optional) · [Docs](#documentation)
 
 </div>
 
 ---
 
-EGC ist eine lokale Laufzeit für AI-Codierungswerkzeuge. Installiere es einmal und Cursor, Claude Code, Codex, Copilot, Aider und der Rest der 29 AI-Codierungstools teilen einen verschlüsselten Speicher Ihrer Projekte ein Filter, der die laute Ausgabe vom Modell fernhält, und ein Live-Bus, der Ihre offenen Sitzungen sehen lässt. Die meisten von ihnen erhalten auch eine Sicherheitsschicht vor jedem Befehl; ein paar wie Auggie, enthüllen noch keine Hakenfläche für sie und [die Integrationsebenen](../../docs/spec/integration-tiers.md) genau angeben. Funktioniert nativ mit Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere, Vertex AI, plus OpenRouter für Qwen3, Llama 4 und mehr.
+Jedes KI-Codierungswerkzeug beginnt bei Null. Cursor weiß nicht, was Sie vor einer Stunde in Claude Code beschlossen haben. Ein zweites Terminal weiß nicht, was das erste ist, zu bearbeiten. Jedes Werkzeug führt den Befehl aus, den es schreibt, und liest jede Zeile von Rauschen aus, die ein Build ausgibt.
 
-EGC behält seinen Speicher auf Ihrem Rechner: es lebt in `~/. gc`, verschlüsselt mit AES-256-GCM und wird pro Projekt und Zweig aufbewahrt, und es wird nie in das Git-Repository Ihres Projekts eingetragen. Es verlässt die Maschine nur, wenn Sie das Team Brain aktivieren, welches den versiegelten Projektstatus auf ein privates Git Remote synchronisiert.
+EGC behebt die vier mit einer Installation. Es speichert einen verschlüsselten Speicher Ihrer Projekte, den jedes unterstützte Werkzeug liest und schreibt, eine Sicherheitsüberprüfung vor den Befehlen, die Ihre Werkzeuge ausführen, einen Filter, der den Geräuschpegel komprimiert, bevor er das Modell erreicht, und einen Live-Bus, der Ihre offenen Sitzungen sehen lässt.
+
+Alles bleibt auf Ihrem Rechner: `~/.egc`, verschlüsselt mit AES-256-GCM, wird pro Projekt und pro Filiale gespeichert und nie in Ihr Projektarchiv. Es verlässt die Maschine nur, wenn du dies aktivierst: Das Team-Gehirn versiegelt den Zustand mit deinem Team-Schlüssel, bevor es einen Git entfernt von dir selbst erreicht und das Session Mesh über die Maschinen hinweg dichtet, was es transportiert, bis es auf dem Weg zu einem zentralen von Ihnen endet. wo, wann und wie viel der Weg verfolgt wird und wer immer noch sieht, mit welcher Maschine spricht, wann und wie viel also verwende eine `wss://` Adresse in einem Netzwerk, dem du nicht vertraust ([was reist und was bleibt](../../docs/TEAM-BRAIN.md#what-travels-and-what-stays)). Funktioniert nativ mit Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere, Vertex AI, plus OpenRouter für Qwen3, Llama 4 und mehr.
+
+<div align="center">
+  <img src="../../assets/gifs/sharedbrain.gif" alt="A decision saved in Cursor is restored in Claude Code" width="900" />
+</div>
 
 ---
 
@@ -30,66 +38,86 @@ EGC behält seinen Speicher auf Ihrem Rechner: es lebt in `~/. gc`, verschlüsse
 npm install -g @egchq/egc && egc install
 ```
 
-Das ist der ganze Motor. `egc install` erkennt die Werkzeuge, die du hast, registriert die beiden lokalen MCP-Server in jedem von ihnen schreibt das Memory-Protokoll, das jeder Agent liest und setzt den Token Crusher ein. Es stellt eine Frage, ob Sie auch die optionale Eingabeaufforder-Bibliothek wollen, und die Standardeinstellung ist nein.
+`egc install` erkennt die Werkzeuge, die du hast, bereitet die beiden lokalen MCP-Server vor, schreibt das Speicherprotokoll, das jeder Agent liest registriert die beiden lokalen MCP-Server in jedem von ihnen und installiert den Token Crusher. In einem interaktiven Terminal stellt es eine Frage, ob Sie auch die optionale [Prompt Library](#prompt-library-optional); die Voreinstellung ist nr.
 
 <div align="center">
-  <img src="../../assets/gifs/install.gif" alt="One command installs EGC across 29 AI coding tools" width="800" />
+  <img src="../../assets/gifs/install.gif" alt="egc install on a Windows machine" width="800" />
 </div>
 
-[Vollständige Installationsanleitung](../../docs/installation.md)
+Dann öffnen Sie eines Ihrer Tools und arbeiten wie üblich: "Erinnern Sie sich an diese Entscheidung", "Was haben wir uns für auth?", in jeder Sprache. Es gibt keinen Befehl zum Lernen. Ein lokales Dashboard mit Aktivität, Token und Kosten beginnt mit der Installation.
+
+[Vollständige Installationsanleitung](../../docs/installation.md) · [Welche Werkzeuge bekommen was](../../docs/spec/integration-tiers.md)
 
 ---
 
-## Der Motor: Wie EGC funktioniert
+## So funktioniert es
 
-EGC ist ein Gehirn mit vier Fakultäten. Jeder ist von der ersten Installation an, in jedem unterstützten Werkzeug, ohne dass ein Befehl zu erlernen ist.
+### Geteilter Speicher
 
-<div align="center">
-  <img src="../../assets/gifs/sharedbrain.gif" alt="A decision made in Cursor is already known in Claude Code" width="900" />
-</div>
+Entscheidungen, Projekt-Kontext, Arbeitsspeicher und gelernte Lektionen werden erfasst, während Sie arbeiten und in jedem anderen Werkzeug wiederkommen, -Terminal oder IDE öffnen Sie im selben Projekt. Der Speicher wird pro Projekt und pro Filiale gespeichert und zwei Checkouts eines Projektarchivs, die denselben entfernten Namen haben, sind ein Projekt.
 
-### Speicher: Was ein Agent lernt, jeder Agent kennt
+[Speicheraustauschspekte](../../docs/spec/agent-memory-interchange.md)
 
-Entscheidungen, Sitzungskontexte, Arbeitsspeicher und gelernte Lektionen werden während Ihrer Arbeit erfasst und stehen in jedem anderen Terminal, IDE oder Agenten zur Verfügung, den Sie öffnen. Sie sprechen natürlich in jeder Sprache: "Speichern Sie diese Sitzung", "Was haben wir beschlossen über auth?", "erinnern Sie sich an diese Entscheidung". EGC versteht die Absicht und speichert oder erinnert den Kontext. Es gibt keinen Befehl zum Speichern.
+#### Team Gehirn (optional)
 
-#### Team-Gehirn: Dein Gedächtnis auf jeder Maschine
-
-Um Ihren Projektstatus über Ihre eigenen Maschinen hinweg im Schritt zu halten, zeigen Sie EGC auf eine private Git-Fernbedienung, die Sie steuern. Der Zustand ist mit einem Teamschlüssel versiegelt, bevor er die Maschine verlässt; kein EGC-Server involviert ist und die Speicherdatenbank nicht mehr verkehrt (eine entfernte, die mit einer früheren Version verwendet wird, kann ihn noch in seiner Geschichte halten siehe [was Reisen](../../docs/TEAM-BRAIN.md#what-travels-and-what-stays)). Ein Schlüssel, der keine der Zustandsdateien öffnet, die bereits auf der Fernbedienung sind, drückt nichts, so dass ein falscher Schlüssel den gemeinsamen Zustand nicht beschädigen kann, während ein erstes Synchronisieren mit einem leeren Remote-Push wie zuvor erfolgt; die [Team Brain guide](../../docs/TEAM-BRAIN.md#rejected-sync-file-not-a-verified-team-envelope-for-its-path) sagt, wie man ein Sync-Ergebnis liest.
+Um den Speicher auf Ihren eigenen Rechnern im Schritt zu halten, zeigen Sie EGC auf eine Fernbedienung, die Sie steuern: ein Repository auf einem Git-Host, oder eine Maschine zu Hause, wo `egc team host` den Tresor in einem Schritt macht. Zustand ist mit einem Teamschlüssel versiegelt, bevor er die Maschine verlässt, es ist kein Server von uns beteiligt. und ein Schlüssel, der keine der Zustandsdateien öffnet, die bereits auf der Fernbedienung vorhanden sind, schiebt nichts an (eine leere Fernbedienung nimmt die erste Taste). Mit `egc mesh serve` auf einem Rechner überquert der Sessionbus auch die anderen.
 
 ```bash
-egc team init --backend git --remote https://github.com/you/egc-memory. es
-egc Team lädt # auf dieser Maschine ein, wenn ein anderer von Ihnen beitritt; im neuen Netz, im selben Netzwerk: egc Team join. Die gleichen sechs Ziffern auf beiden Bildschirmen, Sie bestätigen auf beiden Seiten, kein Schlüssel zum Kopieren von
-egc Team init --backend git --remote https://github.com/you/egc-memory. es --key # auf einem Rechner eines anderen Netzwerks: fragt nach dem Schlüssel und zeigt ihn nicht an (nichts in der Prozessliste oder der Shellhistorie); mit --key <team key> auf der Zeile, zeigt der Schlüssel sowohl
-egc Team Sync # von Hand an; die Sessions auch selbst auf einem Rechner synchronisieren, dessen init mit dieser Version (einem Team. son von vor hält seinen eigenen Schalter: egc team autosync bei eingeschaltet, egc team autosync deaktiviert ihn)
+egc team host # auf der Maschine, die den Tresor
+egc team einlädt # wenn ein anderer Rechner von dir beitritt; darauf: egc team join
+egc team sync # per Hand; auch selbst synchronisiert
 ```
 
-Ein GitHub Fernbedienung ist ein Ort für den Tresor, nicht der einzige. Die Anleitung geht durch [fünf Setups](../../docs/TEAM-BRAIN.md#where-the-central-runs-and-how-the-machines-reach-it-five-setups), wo der Tresor und die Zentrale in Echtzeit leben können: Dein eigener Computer (`egc team host` macht den Tresor dort in einem Schritt. und `egc mesh serve --install` hält die zentrale Rückseite bei jedem Login), ein Gerät, das auf einem Raspberry Pi oder einem NAS bleibt ein Server Ihrer, ein privates GitHub, GitLab oder Gitea Repository als Tresor mit der Zentrale zu Hause oder auf diesem Server und die Maschine weg von zu Hause, deren Speicher durch den Tresor (auf einem Git-Host, oder auf einer Maschine von Ihnen, wo immer sie erreichbar ist) und deren Echtzeit nur einen zentralen benötigt wird: einen Server von Ihnen, oder ein Port Ihres Routers zu Hause an die Maschine weitergeleitet hinter `wss://` wo der Pfad nicht vertrauenswürdig ist (ein VPN, das du bereits hast, macht das gleiche; keine erforderlich ist). Ein NATS-Server, den du bereits ausführst, nimmt den Platz des Zentrums ein (`egc mesh connect nats://<host>:4222`). Ohne einen zentralen oder NATS-Server synchronisiert sich der Zustand noch über die Git-Fernbedienung und die Maschinen verpassen nur die Echtzeit; mit einem von ihnen, zeigen `egc mesh status` und `egc doctor` den zentralen (oder den NATS Server), die Bridge und die anderen Maschinen online.
+[Team Gehirnführer](../../docs/TEAM-BRAIN.md)
 
-### Sitzungsnetz: Ihre offenen Sitzungen sehen jede andere
+### Sitzungsnetz
 
-Zwei Cursor-Registerkarten, ein Claude Code Terminal und eine Antigravity Session teilen sich einen Live-Bus. Sie verkünden, woran sie arbeiten, beanspruchen die Dateien, die sie bearbeiten, handarbeit sich gegenseitig und holt Events ab: Eine Sitzung, die in `session_wait` geparkt ist, weckt den Moment eines Landes die Werkzeuge mit einem Turn Hook, der Kontext injizieren kann (Claude Code, Antigravity, Codex, Trae, Amp, Kiro, Droid, Pi und OpenCode 2) erhalten die Meldung beim nächsten Zug, und Cursor oder Copilot lesen Sie den Bus durch die Session-Tools. Parallele Sitzungen kooperieren statt kollidieren. Mit `egc mesh serve` auf einem deiner Maschinen, oder einem NATS-Server, den du bereits ausführst, der Bus überquert auch Ihre anderen Maschinen, ohne dass wir Server haben: Was gesagt wird, ist versiegeltes Ende und eine Box bewegt, wiedergespielte oder geschmiedete wird fallen gelassen, während wer auch immer den Pfad beobachtet, wer immer noch sieht, mit wem die Maschine spricht, wann und wie viel, also verwende eine `wss://` Adresse (`tls://` für einen NATS Server) oder ein VPN in einem Netzwerk, dem du nicht vertraust. Die [Team Brain Guide](../../docs/TEAM-BRAIN.md#your-machines-in-real-time-the-mesh-first-steps) zeigt fünf Setups für die Zentrale an.
+Zwei Cursor-Registerkarten, ein Claude Code Terminal und eine Codex Session teilen sich einen Live-Bus. Sie verkünden, woran sie arbeiten, beanspruchen die Dateien, die sie bearbeiten und verarbeiten können; eine Sitzung, die in `session_wait` geparkt ist, weckt den Moment eines Ereignisses auf. Tools mit einem Turn Hook (Claude Code, Antigravity, Codex, Trae, Amp, Kiro, Droid, Pi und OpenCode 2) erhalten die Nachricht bei der nächsten Runde; die anderen lesen den Bus durch die Session-Tools, wo ihre MCP-Unterstützung zulässt, und die [Integrationsebenen](../../docs/spec/integration-tiers.md) sagen, wem.
 
-### Wächter: Eine Sicherheitsebene vor jedem Kommando
+<div align="center">
+  <img src="../../assets/gifs/mesh.gif" alt="Three sessions announce, claim a file and see each other on the session bus" width="900" />
+</div>
 
-Wächter prüft Befehle, bevor sie ausgeführt werden, aktiviert riskante Schreibvorgänge und schützt den Kontext vor Überlaufen im Hintergrund, ohne dass Sie irgendetwas aufrufen. Die Abdeckung hängt von der eigenen Hakenunterstützung jedes Tools ab; die [Sicherheitsprüfung](../../docs/security/SECURITY-ASSESSMENT.md#known-limitations) dokumentiert die Ausnahme. Wenn eine Aufgabe startet, gibt `orchestrate_task` auch den Code zurück, um den es bei der Aufgabe geht, durch eine lokale Grafik deines Projekts gefunden; siehe [Tokenoptimierung](../../docs/token-optimization.md).
+[Session Mesh im Team Brain Guide](../../docs/TEAM-BRAIN.md#your-machines-in-real-time-the-mesh-first-steps)
 
-### Token Crusher: Rauschen erreicht nie das Modell
+### Wächter
 
-Bevor die Shell-Ausgabe das Modell erreicht, komprimiert der Token Crusher Git-Logs, Test-Spam, installieren Sie Rauschen und gigantische JSON um bis zu 90 Prozent, während jeder Fehler und jede Warnung beachtet wird. Fragen Sie nach "Wie viel habe ich gespart?" in jeder Sprache und die Antwort kommt direkt von Ihrem lokalen Ledger.
+Wächter prüft einen Befehl bevor er ausgeführt wird, verweigert die destruktiven, verwehrt riskante Schreiboperationen und hält Kontext vor Überlaufen im Hintergrund. Coverage folgt dem Hook-Support jedes Tools: Die meisten Werkzeuge geben dem Wächter einen Hook vor jedem Befehl, ein paar enthüllt noch keine, und die [Integration Ebenen](../../docs/spec/integration-tiers.md) sagen, wem.
+
+<div align="center">
+  <img src="../../assets/gifs/guardian.gif" alt="Guardian refuses a destructive command and the agent finds a safe one" width="900" />
+</div>
+
+[Sicherheitsbewertung](../../docs/security/SECURITY-ASSESSMENT.md)
+
+### Token-Kreuzzug
+
+Bevor die Shell-Ausgabe das Modell erreicht, komprimiert der Token Crusher Git-Protokolle, Testläufe, installieren Sie Rauschen und große JSON um bis zu 90 Prozent und behalten Sie alle Fehler und Warnungen. `egc gain` liest die Ersparnis von deinem lokalen Ledger.
+
+<div align="center">
+  <img src="../../assets/gifs/crusher.gif" alt="The same test run with and without the Token Crusher" width="900" />
+</div>
+
+[Tokenoptimierung](../../docs/token-optimization.md)
 
 ---
 
-## Schnellstart
+## Prompt Bibliothek (optional)
 
-Es gibt keinen zweiten Schritt. Öffnen Sie eines Ihrer KI-Tools und sprechen Sie einfach: "hi", "Let's continue", "remember this decision ", in jeder Sprache. Sessions verbinden sich, Speicher lädt und jeder geöffnete Tab weiß bereits, was die anderen tun.
+Separate from the engine and off by default, EGC liefert auch eine Bibliothek aus realen Engineering-Sitzungen: Sie erhalten Zugriff auf 61 Agenten, 232 Fähigkeiten und 77 Befehle plus 109 Regeln. Prüfer, die Ihren Code einzeln lesen, Leitfäden pro Sprache und Situation Verknüpfungen, die eine Sequenz von Aufgaben ausführen, und Stilregeln, die Code konsistent halten. Fügen Sie es zu jedem erkannten Werkzeug mit `egc install --prompt-library` oder einem Werkzeug mit `egc install --target <tool> --profile full` hinzu. Ohne ihn funktioniert der Motor genau dasselbe.
 
-Ein Live-Dashboard mit Agentenaktivität, Token und Kosten beginnt unmittelbar nach der Installation. explizite Kontrolle bevorzugen? Jeder Befehl ist in der [Installationsanleitung] dokumentiert (docs/installation.md): Sie werden wahrscheinlich nie eines eingeben müssen.
+[Bibliothek in der Installationsanleitung](../../docs/installation.md#3-full-profile)
 
 ---
 
-## Prompt-Bibliothek (optional)
+## Dokumentation
 
-Getrennt vom Motor und standardmäßig ausgeschaltet, liefert EGC auch eine Bibliothek, die von realen Engineering-Sitzungen geschrieben wurde: Sie erhalten Zugriff auf 61 Agenten, 232 Fähigkeiten und 77 Befehle plus 109 Regeln. Spezialisten, die Ihren Code einzeln überprüfen, Best Practice-Führer für jede Sprache und jede Situation Verknüpfungen, die eine ganze Reihe von Aufgaben ausführen, und Stilregeln, die Ihren Code konsistent halten. Fügen Sie es zu jedem erkannten Werkzeug mit `egc install --prompt-library` oder einem Werkzeug mit `egc install --target <tool> --profile full` hinzu. Überspringen und der Motor funktioniert genau dasselbe.
+- [Installation](../../docs/installation.md)
+- [Integrationsstufen: was jedes der 29 Tools erhält](../../docs/spec/integration-tiers.md)
+- [Team Gehirn: Speicher und Echtzeit auf deinen Rechnern](../../docs/TEAM-BRAIN.md)
+- [Sicherheitsbewertung](../../docs/security/SECURITY-ASSESSMENT.md)
+- [Tokenoptimierung](../../docs/token-optimization.md)
+- [Vision und Roadmap](../../docs/VISION.md) · [Changelog](CHANGELOG.md)
 
 ---
 

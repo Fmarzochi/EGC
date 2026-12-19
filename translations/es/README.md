@@ -5,22 +5,30 @@
 <!-- LANGUAGE-SELECTOR-END -->
 
 <div align="center">
-<img src="../../assets/images/hero.png" alt="EGC - Extended Global Context" width="100%" />
+<img src="../../assets/images/hero.png" alt="EGC: give every AI agent the same brain" width="100%" />
 </div>
 
 <div align="center">
 
 # EGC - Dar a cada agente de IA el mismo cerebro
 
-**Un motor local que proporciona a cada herramienta de codificación de IA en tu máquina la misma memoria, los mismos guardrails y el mismo contexto, en cada sesión.**
+**Un motor local que proporciona a las 29 herramientas de codificación IA de tu máquina la misma memoria, las mismas guardrails y el mismo contexto, en cada sesión.**
+
+[Install](#install) · [Cómo funciona](#how-it-works) · [Biblioteca Prompt](#prompt-library-optional) · [Docs](#documentation)
 
 </div>
 
 ---
 
-EGC es un tiempo de ejecución local para herramientas de codificación IA. Instálalo una vez y Cursor, Claude Code, Codex, Copilot, Aider y el resto de las 29 herramientas de codificación de IA que soporta compartir una memoria cifrada de tus proyectos, un filtro que mantiene la salida ruidosa alejada del modelo, y un bus en vivo que permite ver las sesiones abiertas entre sí. La mayoría de ellos también tienen una capa de seguridad delante de cada comando; unos pocos, como Aggie, exponen ninguna superficie para él aún, y [los niveles de integración] (docs/spec/integration-tiers.md) dicen exactamente cuál. Funciona nativamente con Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere y Vertex AI, más OpenRouter para Qwen3, Lama 4, y más.
+Cada herramienta de codificación de IA parte de cero. El cursor no sabe lo que usted decidió en Claude Code hace una hora. Un segundo terminal no sabe lo que está editando el primero. Cada herramienta ejecuta cualquier comando que escriba, y lee cada línea de ruido que una compilación imprime.
 
-EGC mantiene su memoria en su máquina: vive en `~/. gc`, cifrado con AES-256-GCM y mantenido por proyecto y sucursal, y nunca está comprometido con el repositorio git de su proyecto. Deja la máquina sólo si enciende el Team Brain, que sincroniza el estado del proyecto sellado con un git privado remoto propio.
+EGC corrige los cuatro con una instalación. Mantiene una memoria cifrada de sus proyectos que todas las herramientas soportadas leen y escriben, una comprobación de seguridad frente a los comandos que ejecutan sus herramientas, un filtro que comprime la salida ruidosa antes de que llegue al modelo, y un bus en vivo que permite que sus sesiones abiertas se vean entre sí.
+
+Todo permanece en su máquina: `~/.egc`, cifrado con AES-256-GCM, mantenido por proyecto y por sucursal, nunca comprometido con su repositorio. Abandona la máquina sólo si activas eso: el cerebro del equipo sella el estado con la llave de tu equipo antes de que alcance una git remota propia y la Mesh de la Sesión a través de las máquinas sella lo que lleva el fin a su fin en su camino a un centro de la tuya, mientras que quien observa el camino todavía ve qué máquina habla con la cual, cuándo y cuánto, así que usa una dirección `wss://` a través de una red en la que no confías ([qué viaja y qué permanece](../../docs/TEAM-BRAIN.md#what-travels-and-what-stays)). Funciona nativamente con Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere y Vertex AI, más OpenRouter para Qwen3, Lama 4, y más.
+
+<div align="center">
+  <img src="../../assets/gifs/sharedbrain.gif" alt="A decision saved in Cursor is restored in Claude Code" width="900" />
+</div>
 
 ---
 
@@ -30,63 +38,86 @@ EGC mantiene su memoria en su máquina: vive en `~/. gc`, cifrado con AES-256-GC
 npm install -g @egchq/egc && egc install
 ```
 
-Ese es todo el motor. `egc install` detecta las herramientas que tienes, registra los dos servidores MCP locales en cada uno de ellos, escribe el protocolo de memoria que cada agente lee y configura el Triturador de Token. Hace una pregunta, si también desea la biblioteca de prompt opcional, y el valor por defecto es no.
+`egc install` detecta las herramientas que tienes, prepara los dos servidores MCP locales, escribe el protocolo de memoria que lee cada agente, registra los dos servidores MCP locales en cada uno de ellos e instala el Crusher de Token. En un terminal interactivo se hace una pregunta, si también quieres la [Biblioteca de Prompt](#prompt-library-optional); el valor por defecto es no.
 
 <div align="center">
-  <img src="../../assets/gifs/install.gif" alt="One command installs EGC across 29 AI coding tools" width="800" />
+  <img src="../../assets/gifs/install.gif" alt="egc install on a Windows machine" width="800" />
 </div>
 
-[Guía completa de instalación](../../docs/installation.md)
+Entonces abra cualquiera de sus herramientas y trabaje como de costumbre: "recuerde esta decisión", "¿qué decidimos acerca de la autenticidad?", en cualquier idioma. No hay comando que aprender. Un tablero local con actividad, tokens y costos comienza con la instalación.
+
+[Guía completa de instalación](../../docs/installation.md) · [Qué herramientas obtienen qué] (docs/spec/integration-tiers.md)
 
 ---
 
-## El motor: Cómo funciona EGC
+## Cómo funciona
 
-EGC es un cerebro con cuatro facultades. Cada una está encendida desde la primera instalación, en todas las herramientas soportadas, sin ningún comando que aprender.
+### Memoria compartida
 
-<div align="center">
-  <img src="../../assets/gifs/sharedbrain.gif" alt="A decision made in Cursor is already known in Claude Code" width="900" />
-</div>
+Decisiones, contexto de proyecto, memoria de trabajo y lecciones aprendidas se capturan a medida que trabajas y vuelven a cualquier otra herramienta, o IDE que abre en el mismo proyecto. La memoria tiene un ámbito por proyecto y por rama, y dos salidas de un repositorio que nombre el mismo remoto son un proyecto.
 
-### Memoria: Lo que un agente aprende cada agente conoce
+[Intercambio de memoria](../../docs/spec/agent-memory-interchange.md)
 
-Decisiones, contexto de sesión, memoria de trabajo y lecciones aprendidas se capturan a medida que trabaja y están disponibles en cualquier otro terminal, IDE o agente que abra. Usted habla, naturalmente, en cualquier idioma: "guardar esta sesión", "¿qué decidimos sobre la autenticidad?", "recuerde esta decisión". EGC comprende la intención y almacena o recuerda el contexto. No hay ningún comando para memorizar.
+#### Cerebro de Equipo (opcional)
 
-#### Papelera del equipo: Tu memoria en cada máquina
-
-Para mantener el estado de su proyecto en paso a través de sus propias máquinas, apunte EGC a un control remoto de git privado. El estado está sellado con una llave de equipo antes de que abandone la máquina; ningún servidor EGC está involucrado y la base de datos de memoria ya no viaja (un remoto usado con una versión anterior puede todavía tenerlo en su historial, ver [qué viajes](../../docs/TEAM-BRAIN.md#what-travels-and-what-stays)). Una clave que no abre ninguno de los archivos de estado ya en el control remoto no emite nada, por lo que una clave incorrecta no puede dañar el estado compartido, mientras que una primera sincronización con un push remoto vacío como antes; la [Guía del Cerebro del Equipo](../../docs/TEAM-BRAIN.md#rejected-sync-file-not-a-verified-team-envelope-for-its-path) dice cómo leer un resultado sincronizado.
+Para mantener la memoria en paso a través de sus propias máquinas, apunte EGC a un mando remoto git que controles: un repositorio en un host git, o una máquina en casa donde `egc team host` hace la bóveda en un paso. El estado está sellado con una clave de equipo antes de que salga de la máquina, ningún servidor del nuestro está implicado, y una clave que no abre ninguno de los archivos de estado ya en el control remoto no emite nada (un remoto vacío toma la primera clave). Con `egc mesh serve` en una máquina, el bus de sesión también cruza a los demás.
 
 ```bash
-egc team init --backend git --remote https://github.com/you/egc-memory.git
-egc team init --backend git --remote https://github.com/you/egc-memory. it --key <team key>   # en una máquina del otro; la clave muestra en la lista de procesos y permanece en el historial del shell tan limpia esa línea y evita máquinas compartidas
-egc team sync # a mano; las sesiones también se sincronizan por sí mismas desde init (auto sincronización egc equipo apaga eso apagado)
+egc team host # en la máquina que mantiene la bóveda
+egc team invite # allí, cuando otra máquina suya se une; en él: egc team join
+egc team sync # by hand; sesiones también sincronizadas por sí mismas
 ```
 
-### Session Mesh: Tus sesiones abiertas se ven entre sí
+[Guía del Cerebro del Equipo](../../docs/TEAM-BRAIN.md)
 
-Dos pestañas Cursor, un terminal Claude Code y una sesión Antigravity comparten un autobús en vivo. Anuncian en qué están trabajando, reclaman los archivos que editan, trabajar unos a otros y recoger eventos: una sesión aparcada en `session_wait` despierta el momento en que uno de ellos, las herramientas con un gancho de giro que puede inyectar contexto (Claude Code, Antigüedad, Codex, Trae, Amp, Kiro y OpenCode 2) reciben el aviso a su siguiente turno, y Cursor o Copilot leen el bus a través de las herramientas de sesión. Las sesiones paralelas cooperan en lugar de chocar.
+### Mesh de la sesión
 
-### Guardiana: una capa de seguridad frente a cada comando
+Dos pestañas Cursor, un terminal Claude Code y una sesión Codex comparten un bus en vivo. Anuncian en qué trabajan, reclaman los archivos que editan y trabajan a mano unos a otros; una sesión aparcada en `session_wait` despierta el momento en que un evento llega. Herramientas con un enganche (Claude Code, Antigravity, Codex, Trae, Amp, Kiro, Droid, Pi y OpenCode 2) reciben el aviso en su próximo turno; los demás leen el bus a través de las herramientas de sesión donde su soporte MCP lo permite, y los [niveles de integración](../../docs/spec/integration-tiers.md) dicen cuándo.
 
-Guardian valida los comandos antes de que funcionen, compuertas arriesgadas escribe y evita que el contexto se desborde, en segundo plano, sin invocar nada. La cobertura depende del soporte de cada gancho de cada herramienta; la [Evaluación de seguridad](../../docs/security/SECURITY-ASSESSMENT.md#known-limitations) documenta la excepción. Cuando comienza una tarea, `orchestrate_task` también devuelve el código sobre el que trata la tarea, encontrado a través de una gráfica local de tu proyecto; ver [Optimización de token](../../docs/token-optimization.md).
+<div align="center">
+  <img src="../../assets/gifs/mesh.gif" alt="Three sessions announce, claim a file and see each other on the session bus" width="900" />
+</div>
 
-### Triturador de Tok: El ruido nunca alcanza el modelo
+[Mesh de la sesión en la guía del cerebro del equipo](../../docs/TEAM-BRAIN.md#your-machines-in-real-time-the-mesh-first-steps)
 
-Antes de que la salida del shell alcance el modelo, el triturador de Token comprime los registros de git, prueba el spam, instalar ruido y JSON gigante en hasta un 90 por ciento mientras se mantienen todos los errores y advertencias. Pregunte "¿cuánto he guardado?" en cualquier idioma y la respuesta viene directamente de su contador local.
+### Guardián
 
----
+El guardián comprueba un comando antes de que funcione, rechaza los destructivos, compuertas escritas arriesgadas y evita que el contexto se desborde, en segundo plano. La cobertura sigue el soporte de cada gancho de cada herramienta: la mayoría de las herramientas dan a Guardian un gancho delante de cada comando, unos pocos exponen ninguno todavía, y los [niveles de integración](../../docs/spec/integration-tiers.md) dicen cuál.
 
-## Inicio rápido
+<div align="center">
+  <img src="../../assets/gifs/guardian.gif" alt="Guardian refuses a destructive command and the agent finds a safe one" width="900" />
+</div>
 
-No hay dos pasos. Abre cualquiera de tus herramientas de IA y habla: "hola", "continuemos", "recuerda esta decisión", en cualquier idioma. Las sesiones se conectan, cargan memoria, y cada pestaña abierta ya sabe lo que están haciendo los demás.
+[Evaluación de seguridad](../../docs/security/SECURITY-ASSESSMENT.md)
 
-Un tablero con actividad de agente, tokens y costos comienza justo después de la instalación. ¿Preferir control explícito? Cada comando está documentado en la [guía de instalación](../../docs/installation.md): probablemente nunca necesitarás escribir uno.
+### Triturador de Token
+
+Antes de que la salida del shell alcance el modelo, el triturador de Token comprime git logs, prueba se ejecuta, instalar ruido y un gran JSON de hasta un 90 por ciento y mantiene todos los errores y advertencias. `egc gain` lee el guardado de tu contador local.
+
+<div align="center">
+  <img src="../../assets/gifs/crusher.gif" alt="The same test run with and without the Token Crusher" width="900" />
+</div>
+
+[Optimización del token](../../docs/token-optimization.md)
 
 ---
 
 ## Biblioteca de Prompt (opcional)
 
-Separado del motor, y apagado de forma predeterminada, EGC también envía una biblioteca escrita de sesiones de ingeniería real: usted tiene acceso a 61 agentes, 232 habilidades, y 77 comandos, más 109 reglas. Especialistas que revisan tu código por su cuenta, las mejores guías de práctica para cada idioma y situación, atajos que ejecutan toda una secuencia de tareas, y reglas de estilo que mantienen su código consistente. Agregue a cada herramienta detectada con `egc install --prompt-library`, o a una herramienta con `egc install --target <tool> --profile full`. Sáltese y el motor funcione exactamente lo mismo.
+Separado del motor y apagado de forma predeterminada, EGC también envía una biblioteca escrita de sesiones de ingeniería real: usted tiene acceso a 61 agentes, 232 habilidades, y 77 comandos, más 109 reglas. Revisores que leen su código por su cuenta, guías por idioma y situación, atajos que ejecutan una secuencia de tareas, y reglas de estilo que mantienen el código consistente. Agregue a cada herramienta detectada con `egc install --prompt-library`, o a una herramienta con `egc install --target <tool> --profile full`. Sin él, el motor funciona exactamente igual.
+
+[Biblioteca de anuncios en la guía de instalación](../../docs/installation.md#3-full-profile)
+
+---
+
+## Documentación
+
+- [Installation](../../docs/installation.md)
+- [Niveles de integración: lo que obtiene cada una de las 29 herramientas](../../docs/spec/integration-tiers.md)
+- [Explosión del equipo: memoria y tiempo real en tus máquinas](../../docs/TEAM-BRAIN.md)
+- [Evaluación de seguridad](../../docs/security/SECURITY-ASSESSMENT.md)
+- [Optimización del token](../../docs/token-optimization.md)
+- [Visión y mapa de ruta](../../docs/VISION.md) · [Changelog](CHANGELOG.md)
 
 ---
 
