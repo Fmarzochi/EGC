@@ -91,9 +91,21 @@ const PING_SERVER = [
 function pingServer(port) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['-e', PING_SERVER, String(port)], { stdio: ['ignore', 'pipe', 'inherit'] });
-    child.stdout.once('data', () => resolve({ close: () => new Promise(done => { child.once('exit', done); child.kill(); }) }));
+    child.once('error', reject);
+    child.stdout.once('data', () => resolve({ close: () => endProcess(child) }));
     child.once('exit', code => reject(new Error(`the ping server ended with ${code} before listening`)));
   });
+}
+
+// A child ended and gone: nothing to wait for when it has exited already.
+function endProcess(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise(done => { child.once('exit', done); child.kill(); });
+}
+
+// Whether a process is still there to receive a signal.
+function isAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
 // The pid of a process that has already exited: nobody's now.
@@ -112,17 +124,23 @@ function readPidFile() {
   try { return Number.parseInt(fs.readFileSync(PID_FILE, 'utf8'), 10); } catch { return null; }
 }
 
-function killPidFile() {
+// Ends the process the PID file names, waits for it to go (up to a few
+// seconds), and removes the file, so nothing of a case outlives it.
+async function killPidFile() {
   const pid = readPidFile();
-  if (pid) { try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ } }
+  if (pid && isAlive(pid)) {
+    try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+    const deadline = Date.now() + 5000;
+    while (isAlive(pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+  }
   fs.rmSync(PID_FILE, { force: true });
 }
 
 async function runTests() {
   console.log('\n=== Testing egc dashboard, the command ===\n');
-  const port = await freePort();
 
   try {
+    const port = await freePort();
     await test('--help prints the usage and the three forms', () => {
       const { code, out } = run(['--help'], port);
       assert.strictEqual(code, 0, out);
@@ -153,13 +171,17 @@ async function runTests() {
 
     await test('stop with the PID file of a live process ends it and removes the file', async () => {
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-      const exited = new Promise(resolve => child.on('exit', resolve));
-      writePidFile(child.pid);
-      const { code, out } = run(['stop'], port);
-      assert.strictEqual(code, 0, out);
-      assert.match(out, new RegExp(`Dashboard stopped \\(pid ${child.pid}\\)\\.`));
-      await exited;
-      assert.ok(!fs.existsSync(PID_FILE), 'the PID file is removed with the process');
+      try {
+        const exited = new Promise(resolve => child.on('exit', resolve));
+        writePidFile(child.pid);
+        const { code, out } = run(['stop'], port);
+        assert.strictEqual(code, 0, out);
+        assert.match(out, new RegExp(`Dashboard stopped \\(pid ${child.pid}\\)\\.`));
+        await exited;
+        assert.ok(!fs.existsSync(PID_FILE), 'the PID file is removed with the process');
+      } finally {
+        await endProcess(child);
+      }
     });
 
     await test('with a server on the port but no PID file, status shows it running and stop asks for a manual stop', async () => {
@@ -178,6 +200,7 @@ async function runTests() {
         assert.strictEqual(stale.code, 0, stale.out);
         assert.match(stale.out, /No PID file found\. Stop the server manually\./);
         assert.ok(!fs.existsSync(PID_FILE), 'the stale PID file is removed');
+        assert.match(run(['status'], port).out, /^running/m, 'the server on the port is still there');
       } finally {
         await server.close();
       }
@@ -213,14 +236,15 @@ async function runTests() {
       });
     }
 
-    await test('a server that never answers is reported as failed to start, after the wait', () => {
+    await test('a server that never answers is reported as failed to start, after the wait', async () => {
       const dir = fakeDashboard('never-listens', { server: 'setInterval(() => {}, 1000);\n', manifest: {} });
       try {
         const { code, out } = run(['--no-browser'], port, dir);
         assert.strictEqual(code, 1, out);
         assert.match(out, /EGC Dashboard failed to start\. Check server\.js for errors\./);
+        assert.ok(readPidFile() > 0, 'the PID file names the server that never answered, so it can be ended');
       } finally {
-        killPidFile();
+        await killPidFile();
       }
     });
 
@@ -243,6 +267,7 @@ async function runTests() {
           assert.ok(Number.isInteger(pid) && pid > 0, 'the PID file names the server');
           assert.ok(!fs.existsSync(OPENED_FILE), 'no browser with --no-browser');
           const status = run(['status'], port);
+          assert.strictEqual(status.code, 0, status.out);
           assert.match(status.out, new RegExp(`^running {2}http://localhost:${port} {2}\\(pid ${pid}\\)$`, 'm'));
           const again = run([], port);
           assert.strictEqual(again.code, 0, again.out);
@@ -253,12 +278,12 @@ async function runTests() {
           assert.match(stopped.out, new RegExp(`Dashboard stopped \\(pid ${pid}\\)\\.`));
           assert.ok(!fs.existsSync(PID_FILE), 'the PID file is gone');
         } finally {
-          killPidFile();
+          await killPidFile();
         }
       });
     }
   } finally {
-    killPidFile();
+    await killPidFile();
     fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
