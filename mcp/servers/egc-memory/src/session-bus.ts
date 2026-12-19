@@ -158,8 +158,9 @@ export const REMOTE_MACHINE_TTL_SECONDS = SESSION_TTL_SECONDS;
 const MAX_REMOTE_SESSIONS = 50;
 
 // The identity of a project (branch-state), loaded when first needed: the
-// bus is also run on its own, by the test harnesses that copy this module
-// alone, and there a session simply carries no project key.
+// bus is also run on its own, by the test harnesses that compile this
+// module with its shapes and nothing else, and there a session simply
+// carries no project key.
 type ProjectIdentityFn = (projectPath: string) => { key: string };
 let projectIdentityFn: ProjectIdentityFn | null | undefined;
 

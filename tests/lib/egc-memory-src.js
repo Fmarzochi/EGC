@@ -153,7 +153,14 @@ function loadSqliteDriver(paths = sqliteResolvePaths) {
 // Transpile-only, per file: type checking belongs to the server's own tsc
 // build. Modules compiled here must therefore stay self-contained, importing
 // nothing but node builtins.
-function compileMemoryModule(name, ts) {
+// The sibling modules a source imports by a relative path of its own
+// directory, so a module that reads from a sibling (session-bus from
+// session-bus-shapes) is compiled with it.
+function siblingImports(source) {
+  return [...source.matchAll(/from '\.\/([a-z0-9-]+)'/g)].map(match => match[1]);
+}
+
+function transpileMemorySource(name, ts) {
   const srcPath = path.join(serverDir, 'src', `${name}.ts`);
   const source = fs.readFileSync(srcPath, 'utf8');
   const out = ts.transpileModule(source, {
@@ -164,9 +171,17 @@ function compileMemoryModule(name, ts) {
     },
     fileName: srcPath
   });
+  return { source, outputText: out.outputText };
+}
+
+function compileMemoryModule(name, ts) {
+  const main = transpileMemorySource(name, ts);
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), `egc-memory-src-${name}-`));
+  for (const sibling of siblingImports(main.source)) {
+    fs.writeFileSync(path.join(outDir, `${sibling}.js`), transpileMemorySource(sibling, ts).outputText);
+  }
   const outPath = path.join(outDir, `${name}.js`);
-  fs.writeFileSync(outPath, out.outputText);
+  fs.writeFileSync(outPath, main.outputText);
   try {
     return require(outPath);
   } finally {
