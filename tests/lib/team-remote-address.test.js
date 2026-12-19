@@ -37,7 +37,11 @@ test('the SSH URL names the account, the host and the path of the vault, each pa
 test('the host defaults to the name of this machine, and an empty address is the name of this machine too', () => {
   assert.ok(remoteForOthers(vault).remote.startsWith(`ssh://${account}@${os.hostname()}/`), remoteForOthers(vault).remote);
   assert.ok(remoteForOthers(vault, '').remote.startsWith(`ssh://${account}@${os.hostname()}/`), 'never an empty host');
-  if (win) assert.strictEqual(remoteForOthers('\\vault.git', 'desk').remote, `ssh://${account}@desk/vault.git`, 'a path rooted without a drive keeps one slash');
+  if (win) {
+    assert.strictEqual(remoteForOthers('\\vault.git', 'desk').remote, `ssh://${account}@desk/vault.git`, 'a path rooted without a drive keeps one slash');
+    assert.strictEqual(remoteForOthers('\\\\?\\C:\\vault.git', 'desk').remote, `ssh://${account}@desk/C:/vault.git`, 'the device prefix of a drive is dropped');
+    assert.strictEqual(remoteForOthers('//./C:/vault.git', 'desk').remote, `ssh://${account}@desk/C:/vault.git`);
+  }
 });
 
 test('the host keeps a port after a colon, and an IPv6 address goes in brackets unless it came in them', () => {
@@ -86,7 +90,7 @@ test('a vault address is a host name, an IPv4 address or an IPv6 one, with a por
   for (const good of ['desk', 'home.example.net', 'home.example.net:2222', '192.0.2.10', '192.0.2.10:22', '2001:db8::7', '[2001:db8::7]', '[2001:db8::7]:2222', 'a1.example.net']) {
     assert.strictEqual(isVaultAddress(good), true, good);
   }
-  for (const bad of ['', 'home.example.net/vault', 'me@home.example.net', '-host', 'home-', 'home..net', 'home example', 'home:', 'home:abc', 'host:0', 'host:022', 'host:65536', 'host:99999', '[2001:db8::7]:', '[2001:db8::7]:0', '[2001:db8::7]:00022', '[not-an-address]', ':::', '::', '[::]', '[::]:22', '2001:db8::zz', 'host:1:2', '0.0.0.0', '0.0.0.0:22', '999.999.999.999', '1.2.3', '12345', '2001:db8::1%eth0', '[2001:db8::1%eth0]:22', `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.net`]) {
+  for (const bad of ['', 'home.example.net/vault', 'me@home.example.net', '-host', 'home-', 'home..net', 'home example', 'home:', 'home:abc', 'host:0', 'host:022', 'host:65536', 'host:99999', '[2001:db8::7]:', '[2001:db8::7]:0', '[2001:db8::7]:00022', '[not-an-address]', ':::', '::', '[::]', '[::]:22', '2001:db8::zz', 'host:1:2', '0.0.0.0', '0.0.0.0:22', '127.0.0.1', '127.1.2.3:22', '::1', '[::1]', '[::1]:2222', '0:0:0:0:0:0:0:1', '999.999.999.999', '1.2.3', '12345', '2001:db8::1%eth0', '[2001:db8::1%eth0]:22', `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.net`]) {
     assert.strictEqual(isVaultAddress(bad), false, bad);
   }
 });

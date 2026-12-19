@@ -338,8 +338,10 @@ async function runTests() {
       const vault = path.join(root, 'vault-dual.git');
       const inviter = cliProcess(['invite', '--host', '::', '--no-announce'], homeWithVault('home-dual-a', vault));
       try {
-        await until(() => /egc team join |Not paired|Error|EAFNOSUPPORT|EADDRNOTAVAIL/.test(inviter.out.text) || inviter.out.exited, `the invitation to be ready or refused:\n${inviter.out.text}`);
+        await until(() => /egc team join /.test(inviter.out.text) || inviter.out.exited, `the invitation to be ready or to end:\n${inviter.out.text}`);
         if (!/egc team join /.test(inviter.out.text)) {
+          // Only a host without IPv6 is excused; any other end of the invitation is a failure.
+          assert.match(inviter.out.text, /EAFNOSUPPORT|EADDRNOTAVAIL/, `the invitation ended without listening:\n${inviter.out.text}`);
           console.log('  [SKIP] this host does not listen on :: (no IPv6); the dual-stack case cannot run here');
           return;
         }
@@ -350,6 +352,7 @@ async function runTests() {
           inviter.child.stdin.end('y\n');
           joiner.child.stdin.end('y\n');
           await until(() => inviter.out.exited && joiner.out.exited, `both commands to end:\n${inviter.out.text}\n${joiner.out.text}`);
+          assert.strictEqual(inviter.out.code, 0, inviter.out.text);
           assert.strictEqual(joiner.out.code, 0, joiner.out.text);
           const onB = JSON.parse(fs.readFileSync(path.join(root, 'home-dual-b', '.egc', 'team.json'), 'utf8'));
           assert.match(onB.remote, /^ssh:\/\/[^@/]+@127\.0\.0\.1\//, `the IPv4 address B reached, not its IPv4-mapped form: ${onB.remote}`);

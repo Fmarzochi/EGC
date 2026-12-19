@@ -23,9 +23,11 @@ function remoteForOthers(dir, host = os.hostname()) {
   // An empty address (a connection gone before it was read) is the name of
   // this machine, never an empty host.
   const shownHost = sshHostPart(host || os.hostname());
-  // A Windows path after one slash, its separators forward; a path rooted
-  // without a drive keeps one slash, not two.
-  const posixPath = process.platform === 'win32' ? `/${dir.replaceAll('\\', '/').replace(/^\/+/, '')}` : dir;
+  // A Windows path after one slash, its separators forward, without the
+  // device prefix of a drive (\\\\?\\C:\\... is C:\\... to git on the other side);
+  // a path rooted without a drive keeps one slash, not two.
+  const plainDir = process.platform === 'win32' ? dir.replace(/^[\\/]{2}[.?][\\/](?=[a-zA-Z]:)/, '') : dir;
+  const posixPath = process.platform === 'win32' ? `/${plainDir.replaceAll('\\', '/').replace(/^\/+/, '')}` : dir;
   const encodedPath = posixPath.split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
   return {
     remote: `ssh://${encodeURIComponent(account)}@${shownHost}${encodedPath}`,
@@ -83,10 +85,17 @@ function isHostLabel(label) {
   return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(label);
 }
 
-// An IPv6 address another machine can reach: not the unspecified one, and
-// without a zone, which names an interface of this machine alone.
+// An IPv6 address another machine can reach: neither the unspecified one
+// nor the loopback, and without a zone, which names an interface of this
+// machine alone.
 function isReachableIpv6(address) {
-  return net.isIPv6(address) && !address.includes('%') && !/^(0*:)+0*$/.test(address);
+  return net.isIPv6(address) && !address.includes('%') && !/^(0*:)+0*1?$/.test(address);
+}
+
+// An IPv4 address another machine can reach: neither the unspecified one
+// nor a loopback one.
+function isReachableIpv4(address) {
+  return net.isIPv4(address) && address !== '0.0.0.0' && !address.startsWith('127.');
 }
 
 // A host name another machine can reach: labels joined by dots, at most 253
@@ -107,7 +116,7 @@ function isVaultAddress(value) {
   if (port !== null && !(port >= 1 && port <= 65535)) return false;
   if (host.startsWith('[')) return isReachableIpv6(host.slice(1, -1));
   if (host.includes(':')) return isReachableIpv6(host);
-  if (net.isIPv4(host)) return host !== '0.0.0.0';
+  if (net.isIPv4(host)) return isReachableIpv4(host);
   return isHostName(host);
 }
 
