@@ -59,19 +59,12 @@ function freePort() {
 }
 
 function run(args, port, dashboardDir) {
-  const result = spawnSync(process.execPath, [CLI, ...args], {
-    encoding: 'utf8',
-    timeout: CLI_TIMEOUT_MS,
-    env: {
-      ...process.env,
-      HOME,
-      USERPROFILE: HOME,
-      PATH: `${FAKE_BIN}${path.delimiter}${process.env.PATH}`,
-      EGC_PORT: String(port),
-      OPENED_FILE,
-      ...(dashboardDir ? { EGC_DASHBOARD_DIR: dashboardDir } : {}),
-    },
-  });
+  // The dashboard directory of the parent environment, if any, never
+  // reaches the command: without one given here, the shipped one is used.
+  const env = { ...process.env, HOME, USERPROFILE: HOME, PATH: `${FAKE_BIN}${path.delimiter}${process.env.PATH}`, EGC_PORT: String(port), OPENED_FILE };
+  delete env.EGC_DASHBOARD_DIR;
+  if (dashboardDir) env.EGC_DASHBOARD_DIR = dashboardDir;
+  const result = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env });
   return { code: result.status, out: `${result.stdout}${result.stderr}` };
 }
 
@@ -232,8 +225,10 @@ async function runTests() {
     });
 
     await test('an invalid EGC_PORT is warned about and the default port is used', () => {
-      const { out } = run(['status'], 'not-a-port');
+      const { code, out } = run(['status'], 'not-a-port');
+      assert.strictEqual(code, 0, out);
       assert.match(out, /EGC_PORT="not-a-port" is not a valid port number\. Falling back to 7890\./);
+      assert.match(out, /^(stopped|running {2}http:\/\/localhost:7890.*)$/m, 'the status is answered for the default port');
     });
 
     if (process.platform === 'win32') {
