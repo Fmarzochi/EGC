@@ -37,9 +37,10 @@ jobs:
       # The guardian/memory suites skip when the compiled MCP servers are
       # absent (build/ is gitignored). Build them here so those defense tests
       # actually run under coverage instead of silently skipping to a false
-      # green. This job stays Ubuntu-only for its coverage report; the test
-      # matrix builds the memory server as well, on every lane since #2104
-      # (Windows) and #2130 (Yarn 4).
+      # green. The test matrix builds the memory server as well, on every
+      # lane since #2104 (Windows) and #2130 (Yarn 4). The lines that only
+      # run on macOS or Windows are counted by the job below, which uploads
+      # under its own flag; Codecov adds the reports of one commit together.
       - name: Build MCP servers
         run: |
           npm --prefix mcp/servers/egc-guardian ci
@@ -47,14 +48,128 @@ jobs:
           npm --prefix mcp/servers/egc-memory ci
           npm --prefix mcp/servers/egc-memory run build
 
+      # The OpenCode suites skip without the built plugin; the test matrix
+      # requires the build on every lane, and so does the coverage run.
+      - name: Build the OpenCode plugin
+        shell: bash
+        env:
+          EGC_OPENCODE_BUILD: required
+        run: |
+          npm --prefix .opencode ci --ignore-scripts
+          node scripts/build-opencode.js
+          test -f .opencode/dist/tools/git-summary.js
+
+      # The suite starts hundreds of child processes and c8 merges the
+      # coverage of every one of them: merged asynchronously, the merge does
+      # not hold them all in memory at once (the macOS runner ran out).
       - name: Run tests with coverage
-        run: npx c8 --reporter=lcov --reporter=text-summary node tests/run-all.js
+        run: npx c8 --merge-async --reporter=lcov --reporter=text-summary node tests/run-all.js
         env:
           GEMINI_CODE_PACKAGE_MANAGER: npm
+          EGC_OPENCODE_BUILD: required
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/lcov.info
+          flags: linux
+          fail_ci_if_error: false
+
+  # The same suite under coverage on the two other systems, Node 22 with npm,
+  # as the test matrix runs it there: the lines that only run on macOS
+  # (paths, realpath, launchd) or on Windows (the registry, cmd.exe, the
+  # read-only attribute) are not in the Linux report and would otherwise
+  # never count. The Windows lane runs the independent files four at a time,
+  # as the test matrix does (#2147), and gets the longer budget of that lane.
+  coverage-platforms:
+    name: Coverage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # The Windows lane of the test matrix takes up to 40 minutes without
+    # coverage; the instrumentation of every child process adds to that.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.x'
+          cache: 'npm'
+
+      # The native sqlite3 module needs the toolchain the test matrix pins on
+      # Windows, so a prebuild that is missing is built rather than skipped.
+      - name: Setup Python 3.12 (Windows)
+        if: runner.os == 'Windows'
+        id: python-win
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Pin Python and MSVS for node-gyp (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_ENV "npm_config_python=${{ steps.python-win.outputs.python-path }}"
+          $vcs = @(Get-Item "C:\Program Files\Microsoft Visual Studio\*\*\VC" -ErrorAction SilentlyContinue)
+          if ($vcs) { Add-Content $env:GITHUB_ENV "VCINSTALLDIR=$(($vcs | Sort-Object FullName -Descending)[0].FullName)\" }
+          npm install -g node-gyp@12
+          $v12 = Join-Path (npm -g root) "node-gyp"
+          $nodeDir = Split-Path (Get-Command node).Source -Parent
+          $bundled = Join-Path $nodeDir "node_modules\npm\node_modules\node-gyp"
+          Write-Host "v12=$v12 exists=$(Test-Path $v12)"
+          Write-Host "bundled=$bundled exists=$(Test-Path $bundled)"
+          if ((Test-Path $v12) -and (Test-Path $bundled)) {
+            Remove-Item $bundled -Recurse -Force
+            Copy-Item $v12 $bundled -Recurse -Force
+            Write-Host "node-gyp bundled replaced"
+          }
+
+      - name: Install dependencies
+        shell: bash
+        run: npm ci
+
+      - name: Build MCP servers
+        shell: bash
+        run: |
+          npm --prefix mcp/servers/egc-guardian ci
+          npm --prefix mcp/servers/egc-guardian run build
+          npm --prefix mcp/servers/egc-memory ci
+          npm --prefix mcp/servers/egc-memory run build
+
+      # The OpenCode suites skip without the built plugin; the test matrix
+      # requires the build on every lane, and so does the coverage run.
+      - name: Build the OpenCode plugin
+        shell: bash
+        env:
+          EGC_OPENCODE_BUILD: required
+        run: |
+          npm --prefix .opencode ci --ignore-scripts
+          node scripts/build-opencode.js
+          test -f .opencode/dist/tools/git-summary.js
+
+      # The tests run in the default shell of the runner, as the test matrix
+      # runs them: in the bash of Git on Windows the tar on the PATH is the
+      # GNU one, which reads a path with a drive letter as a remote host and
+      # fails the archive suites; the shell of the runner finds the tar of
+      # Windows. The merge of the coverage is asynchronous for the memory of
+      # the macOS runner, as above.
+      - name: Run tests with coverage
+        run: npx c8 --merge-async --reporter=lcov --reporter=text-summary node tests/run-all.js
+        env:
+          GEMINI_CODE_PACKAGE_MANAGER: npm
+          EGC_OPENCODE_BUILD: required
+          EGC_TEST_JOBS: ${{ vars.EGC_TEST_JOBS || (runner.os == 'Windows' && '4' || '') }}
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/lcov.info
+          flags: ${{ runner.os == 'Windows' && 'windows' || 'macos' }}
           fail_ci_if_error: false
