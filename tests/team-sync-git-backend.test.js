@@ -128,7 +128,7 @@ async function runTests() {
       const pulled = await b.pull();
       assert.ok(pulled.includes('state/proj/main.md'), `the document of A is among the files the pull changed: ${pulled.join(', ')}`);
       assert.ok(!pulled.includes('state/proj/other.md'), `a document of the commit that never left is not counted as pulled: ${pulled.join(', ')}`);
-      assert.strictEqual(fs.readFileSync(path.join(repoB, 'state', 'proj', 'main.md'), 'utf8'), '{"egcTeamEnvelope":2,"from":"a"}\n', 'the version on the remote is the one in the checkout');
+      assert.strictEqual(fs.readFileSync(path.join(repoB, 'state', 'proj', 'main.md'), 'utf8').replaceAll('\r\n', '\n'), '{"egcTeamEnvelope":2,"from":"a"}\n', 'the version on the remote is the one in the checkout (line endings as the checkout writes them)');
       assert.ok(!fs.existsSync(path.join(repoB, 'state', 'proj', 'other.md')), 'the document of the commit that never left is gone from the checkout: the sync stages it again from the local state');
       assert.strictEqual(git(['status', '--porcelain'], repoB), '', 'the checkout is clean, nothing left in conflict');
       // Staged again, as the sync does from the local state (the document
