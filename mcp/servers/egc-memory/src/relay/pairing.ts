@@ -7,7 +7,7 @@ import type { Service } from 'bonjour-service';
 
 import type { SyncConfig } from '../sync/SyncBackend';
 import { TEAM_CONFIG_PATH, writeTeamConfig } from '../sync/TeamSync';
-import { pickAddress } from './discovery';
+import { ASK_AGAIN_MS, pickAddress } from './discovery';
 import { clearMeshConfig, writeMeshConfig } from './mesh-config';
 import { newHexId, openBox, sealBox } from './protocol';
 
@@ -407,7 +407,11 @@ export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS)
     if (!host || !Number.isInteger(service.port) || service.port < 1) return;
     found.set(`${host}:${service.port}`, { name: service.name, address: `${host}:${service.port}` });
   });
+  // Asked again every second, as the search for the central is: a question
+  // or its answer dropped on Wi-Fi does not hide the invitation.
+  const again = setInterval(() => browser.update(), ASK_AGAIN_MS);
   await new Promise(resolve => setTimeout(resolve, timeoutMs));
+  clearInterval(again);
   browser.stop();
   bonjour.destroy();
   return [...found.values()].sort((left, right) => left.address.localeCompare(right.address));

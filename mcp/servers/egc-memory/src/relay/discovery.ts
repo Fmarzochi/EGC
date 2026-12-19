@@ -13,6 +13,12 @@ import { teamKeyMarker } from '../sync/envelope';
 // challenges every machine that connects.
 export const MESH_SERVICE_TYPE = 'egc-mesh';
 export const DISCOVERY_TIMEOUT_MS = 3000;
+// A question is asked again this often while a search lasts: one question
+// and its answer cross the network once each, and a frame of multicast is
+// dropped on Wi-Fi often enough that a search of one question misses a
+// central that is there (seen in the field between two machines on Wi-Fi,
+// found by the second question every time). RFC 6762 has a querier repeat.
+export const ASK_AGAIN_MS = 1000;
 const TAG_LENGTH = 12;
 const MAX_SERVICE_NAME = 63;
 
@@ -84,7 +90,7 @@ function usablePort(port: unknown): port is number {
 // timeout, by address; a central of another team, or one that gave no
 // address or no usable port, is not listed. A failure of the search itself
 // is thrown when nothing was found, so the person learns why.
-export async function discoverCentrals(options: { teamKey: Buffer; timeoutMs?: number }): Promise<FoundCentral[]> {
+export async function discoverCentrals(options: { teamKey: Buffer; timeoutMs?: number; askAgainMs?: number }): Promise<FoundCentral[]> {
   const tag = teamTag(options.teamKey);
   let failure: Error | null = null;
   const bonjour = new Bonjour({}, (error: unknown) => { failure ??= asError(error); });
@@ -97,7 +103,9 @@ export async function discoverCentrals(options: { teamKey: Buffer; timeoutMs?: n
     const address = `${host}:${service.port}`;
     found.set(address, { name: service.name, host: service.host, port: service.port, address });
   });
+  const again = setInterval(() => browser.update(), options.askAgainMs ?? ASK_AGAIN_MS);
   await new Promise(resolve => setTimeout(resolve, options.timeoutMs ?? DISCOVERY_TIMEOUT_MS));
+  clearInterval(again);
   browser.stop();
   bonjour.destroy();
   if (found.size === 0 && failure) throw failure;
