@@ -1,0 +1,90 @@
+'use strict';
+
+// The addresses of a vault on one machine as the others reach it: the SSH
+// URL with its host, port and path, what counts as a network share, what
+// counts as a vault on this machine, and what --vault-address accepts.
+
+const assert = require('node:assert');
+const os = require('node:os');
+const { remoteForOthers, isNetworkShare, sshHostPart, isVaultOnThisMachine, isVaultAddress } = require('../../scripts/lib/team-remote-address');
+
+let passed = 0;
+let failed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  ✓ ${name}`);
+    passed++;
+  } catch (error) {
+    console.log(`  ✗ ${name}\n    ${error.message}`);
+    failed++;
+  }
+}
+
+const win = process.platform === 'win32';
+const account = encodeURIComponent(os.userInfo().username);
+const vault = win ? 'C:\\vault.git' : '/vault.git';
+const vaultPath = win ? '/C:/vault.git' : '/vault.git';
+
+console.log('\n=== team-remote-address ===\n');
+
+test('the SSH URL names the account, the host and the path of the vault, each part encoded', () => {
+  const dir = win ? 'C:\\Users\\me\\.egc\\team vault.git' : '/home/me/.egc/team vault.git';
+  const expected = win ? `ssh://${account}@desk.local/C:/Users/me/.egc/team%20vault.git` : `ssh://${account}@desk.local/home/me/.egc/team%20vault.git`;
+  assert.strictEqual(remoteForOthers(dir, 'desk.local').remote, expected);
+});
+
+test('the host defaults to the name of this machine', () => {
+  assert.ok(remoteForOthers(vault).remote.startsWith(`ssh://${account}@${os.hostname()}/`), remoteForOthers(vault).remote);
+});
+
+test('the host keeps a port after a colon, and an IPv6 address goes in brackets unless it came in them', () => {
+  assert.strictEqual(remoteForOthers(vault, 'home.example.net:2222').remote, `ssh://${account}@home.example.net:2222${vaultPath}`);
+  assert.strictEqual(remoteForOthers(vault, '192.168.1.10').remote, `ssh://${account}@192.168.1.10${vaultPath}`);
+  assert.strictEqual(remoteForOthers(vault, '2001:db8::7').remote, `ssh://${account}@[2001:db8::7]${vaultPath}`);
+  assert.strictEqual(remoteForOthers(vault, '[2001:db8::7]:2222').remote, `ssh://${account}@[2001:db8::7]:2222${vaultPath}`);
+});
+
+test('sshHostPart leaves a name, a name with a port and a bracketed address as they are, and brackets a bare IPv6 one', () => {
+  assert.strictEqual(sshHostPart('desk'), 'desk');
+  assert.strictEqual(sshHostPart('desk:22'), 'desk:22');
+  assert.strictEqual(sshHostPart('[::1]'), '[::1]');
+  assert.strictEqual(sshHostPart('[::1]:2222'), '[::1]:2222');
+  assert.strictEqual(sshHostPart('fe80::1'), '[fe80::1]');
+});
+
+test('a network share, in either form of its slashes, is a share on Windows only, and crosses as it is there', () => {
+  assert.strictEqual(isNetworkShare('\\\\server\\share\\vault.git'), win);
+  assert.strictEqual(isNetworkShare('//server/share/vault.git'), win);
+  assert.strictEqual(isNetworkShare('/home/me/vault.git'), false);
+  if (win) {
+    assert.strictEqual(remoteForOthers('\\\\server\\share\\vault.git').remote, '\\\\server\\share\\vault.git');
+    assert.strictEqual(remoteForOthers('//server/share/vault.git').remote, '//server/share/vault.git');
+  }
+});
+
+test('a vault on this machine is an absolute path of this platform; a URL, a share and a path of another platform are not', () => {
+  assert.strictEqual(isVaultOnThisMachine(win ? 'C:\\Users\\me\\.egc\\team-vault.git' : '/home/me/.egc/team-vault.git'), true);
+  assert.strictEqual(isVaultOnThisMachine('https://example.com/team/brain.git'), false);
+  assert.strictEqual(isVaultOnThisMachine('ssh://me@desk/home/me/vault.git'), false);
+  assert.strictEqual(isVaultOnThisMachine('git@github.com:me/brain.git'), false);
+  assert.strictEqual(isVaultOnThisMachine('relative/vault.git'), false);
+  if (win) {
+    assert.strictEqual(isVaultOnThisMachine('\\\\server\\share\\vault.git'), false);
+    assert.strictEqual(isVaultOnThisMachine('//server/share/vault.git'), false);
+  } else {
+    assert.strictEqual(isVaultOnThisMachine('C:\\Users\\me\\vault.git'), false);
+  }
+});
+
+test('a vault address is a host, with a port when given, and nothing else', () => {
+  for (const good of ['desk', 'home.example.net', 'home.example.net:2222', '192.168.1.10', '192.168.1.10:22', '2001:db8::7', '[2001:db8::7]', '[2001:db8::7]:2222']) {
+    assert.strictEqual(isVaultAddress(good), true, good);
+  }
+  for (const bad of ['', 'home.example.net/vault', 'me@home.example.net', '-host', 'home example', 'home:', 'home:abc', '[2001:db8::7]:', 'host:1:2']) {
+    assert.strictEqual(isVaultAddress(bad), false, bad);
+  }
+});
+
+console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
+process.exit(failed > 0 ? 1 : 0);
