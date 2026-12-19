@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { hasParentSegment, isAnchoredPath } = require('./path-safety');
+const { hasParentSegment } = require('./path-safety');
 const { replaceFileWith } = require('./install/preserving-write');
 
 
@@ -59,8 +59,10 @@ function validateStringArray(value, instancePath, pushError) {
   }
 }
 
-function validateOptionalString(value, instancePath, pushError) {
-  if (value !== undefined && value !== null && !isNonEmptyString(value)) {
+// A key the schema requires, with a string or null in it: an empty string
+// passes, as it does there.
+function validateStringOrNull(owner, field, instancePath, pushError) {
+  if (!(Object.hasOwn(owner, field) && (owner[field] === null || typeof owner[field] === 'string'))) {
     pushError(instancePath, 'must be string or null');
   }
 }
@@ -75,7 +77,9 @@ function validateStateTarget(target, pushError) {
   if (!isNonEmptyString(target.id)) {
     pushError('/target/id', 'must be non-empty string');
   }
-  validateOptionalString(target.target, '/target/target', pushError);
+  if (target.target !== undefined && !isNonEmptyString(target.target)) {
+    pushError('/target/target', 'must be non-empty string');
+  }
   if (target.kind !== undefined && !['home', 'project'].includes(target.kind)) {
     pushError('/target/kind', 'must be equal to one of the allowed values');
   }
@@ -99,9 +103,7 @@ function validateStateRequest(request, pushError) {
     ['profile', 'modules', 'includeComponents', 'excludeComponents', 'legacyLanguages', 'legacyMode'],
     pushError
   );
-  if (!(Object.hasOwn(request, 'profile') && (request.profile === null || typeof request.profile === 'string'))) {
-    pushError('/request/profile', 'must be string or null');
-  }
+  validateStringOrNull(request, 'profile', '/request/profile', pushError);
   validateStringArray(request.modules, '/request/modules', pushError);
   validateStringArray(request.includeComponents, '/request/includeComponents', pushError);
   validateStringArray(request.excludeComponents, '/request/excludeComponents', pushError);
@@ -129,8 +131,8 @@ function validateStateSource(source, pushError) {
   }
 
   validateNoAdditionalProperties(source, '/source', ['repoVersion', 'repoCommit', 'manifestVersion'], pushError);
-  validateOptionalString(source.repoVersion, '/source/repoVersion', pushError);
-  validateOptionalString(source.repoCommit, '/source/repoCommit', pushError);
+  validateStringOrNull(source, 'repoVersion', '/source/repoVersion', pushError);
+  validateStringOrNull(source, 'repoCommit', '/source/repoCommit', pushError);
   if (!Number.isInteger(source.manifestVersion) || source.manifestVersion < 1) {
     pushError('/source/manifestVersion', 'must be integer >= 1');
   }
@@ -146,16 +148,21 @@ const OPERATION_STRING_FIELDS = [
 ];
 
 // A recorded destination is replayed by repair and uninstall, and the source
-// is joined onto the reference repository: neither may climb. "Absolute"
-// means anchored on either platform family, the same rule the JSON schema
-// applies, so both validators agree whatever host wrote the file.
+// is joined onto the reference repository: neither may climb. The two rules
+// are the patterns of the JSON schema, so both validators agree whatever
+// host wrote the file: a destination starts on a POSIX root, a drive with
+// its separator or a UNC share (a lone backslash is none of those), and a
+// source starts on no root and no drive, with or without a separator.
+const ROOTED_DESTINATION_RE = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/;
+const ROOTED_SOURCE_RE = /^(?:[\\/]|[A-Za-z]:)/;
+
 function validateOperationPaths(operation, instancePath, pushError) {
   const destination = operation.destinationPath;
-  if (isNonEmptyString(destination) && (!isAnchoredPath(destination) || hasParentSegment(destination))) {
+  if (isNonEmptyString(destination) && (!ROOTED_DESTINATION_RE.test(destination) || hasParentSegment(destination))) {
     pushError(`${instancePath}/destinationPath`, 'must be an absolute path without ".." segments');
   }
   const source = operation.sourceRelativePath;
-  if (isNonEmptyString(source) && (isAnchoredPath(source) || hasParentSegment(source))) {
+  if (isNonEmptyString(source) && (ROOTED_SOURCE_RE.test(source) || hasParentSegment(source))) {
     pushError(`${instancePath}/sourceRelativePath`, 'must be a relative path without ".." segments');
   }
 }
