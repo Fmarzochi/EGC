@@ -592,6 +592,8 @@ async function handleInvite(args) {
     process.exit(1);
   }
   const remoteForJoiner = isVaultOnThisMachine(team.remote) ? address => remoteForOthers(team.remote, vaultAddress ?? address).remote : undefined;
+  // remoteForOthers names this machine when the address of the connection
+  // is empty, so the remote handed over never lacks a host.
   const outcome = await pairing.invite({
     team,
     central,

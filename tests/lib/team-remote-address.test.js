@@ -22,7 +22,7 @@ function test(name, fn) {
 }
 
 const win = process.platform === 'win32';
-const account = encodeURIComponent(os.userInfo().username);
+const account = encodeURIComponent((() => { try { return os.userInfo().username; } catch { return 'you'; } })());
 const vault = win ? 'C:\\vault.git' : '/vault.git';
 const vaultPath = win ? '/C:/vault.git' : '/vault.git';
 
@@ -34,8 +34,10 @@ test('the SSH URL names the account, the host and the path of the vault, each pa
   assert.strictEqual(remoteForOthers(dir, 'desk.local').remote, expected);
 });
 
-test('the host defaults to the name of this machine', () => {
+test('the host defaults to the name of this machine, and an empty address is the name of this machine too', () => {
   assert.ok(remoteForOthers(vault).remote.startsWith(`ssh://${account}@${os.hostname()}/`), remoteForOthers(vault).remote);
+  assert.ok(remoteForOthers(vault, '').remote.startsWith(`ssh://${account}@${os.hostname()}/`), 'never an empty host');
+  if (win) assert.strictEqual(remoteForOthers('\\vault.git', 'desk').remote, `ssh://${account}@desk/vault.git`, 'a path rooted without a drive keeps one slash');
 });
 
 test('the host keeps a port after a colon, and an IPv6 address goes in brackets unless it came in them', () => {
@@ -60,6 +62,9 @@ test('a network share, in either form of its slashes, is a share on Windows only
   if (win) {
     assert.strictEqual(remoteForOthers('\\\\server\\share\\vault.git').remote, '\\\\server\\share\\vault.git');
     assert.strictEqual(remoteForOthers('//server/share/vault.git').remote, '//server/share/vault.git');
+    assert.strictEqual(isNetworkShare('\\\\?\\C:\\vault.git'), false, 'a device path names this machine alone');
+    assert.strictEqual(isNetworkShare('\\\\.\\C:\\vault.git'), false);
+    assert.strictEqual(isNetworkShare('///vault.git'), false);
   }
 });
 
@@ -78,10 +83,10 @@ test('a vault on this machine is an absolute path of this platform; a URL, a sha
 });
 
 test('a vault address is a host name, an IPv4 address or an IPv6 one, with a port from 1 to 65535 when given, and nothing else', () => {
-  for (const good of ['desk', 'home.example.net', 'home.example.net:2222', '192.0.2.10', '192.0.2.10:22', '2001:db8::7', '[2001:db8::7]', '[2001:db8::7]:2222']) {
+  for (const good of ['desk', 'home.example.net', 'home.example.net:2222', '192.0.2.10', '192.0.2.10:22', '2001:db8::7', '[2001:db8::7]', '[2001:db8::7]:2222', 'a1.example.net']) {
     assert.strictEqual(isVaultAddress(good), true, good);
   }
-  for (const bad of ['', 'home.example.net/vault', 'me@home.example.net', '-host', 'home-', 'home..net', 'home example', 'home:', 'home:abc', 'host:0', 'host:65536', 'host:99999', '[2001:db8::7]:', '[2001:db8::7]:0', '[not-an-address]', ':::', '2001:db8::zz', 'host:1:2']) {
+  for (const bad of ['', 'home.example.net/vault', 'me@home.example.net', '-host', 'home-', 'home..net', 'home example', 'home:', 'home:abc', 'host:0', 'host:022', 'host:65536', 'host:99999', '[2001:db8::7]:', '[2001:db8::7]:0', '[2001:db8::7]:00022', '[not-an-address]', ':::', '::', '[::]', '[::]:22', '2001:db8::zz', 'host:1:2', '0.0.0.0', '0.0.0.0:22', '999.999.999.999', '1.2.3', '12345', '2001:db8::1%eth0', '[2001:db8::1%eth0]:22', `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.net`]) {
     assert.strictEqual(isVaultAddress(bad), false, bad);
   }
 });

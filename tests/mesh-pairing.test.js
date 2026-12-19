@@ -321,14 +321,44 @@ async function runTests() {
     await test('egc team invite --vault-address names where the vault is reached when the connection came through a forwarded port, and an IPv6 address goes in brackets', async () => {
       const vault = path.join(root, 'vault-far.git');
       const far = await pairFromTerminal(homeWithVault('home-far-a', vault), homeOf('home-far-b'), ['--vault-address', 'home.example.net:2222']);
+      assert.strictEqual(far.inviter.code, 0, far.inviter.text);
       assert.strictEqual(far.joiner.code, 0, far.joiner.text);
       const onFar = JSON.parse(fs.readFileSync(path.join(root, 'home-far-b', '.egc', 'team.json'), 'utf8'));
       assert.match(onFar.remote, /^ssh:\/\/[^@/]+@home\.example\.net:2222\//, onFar.remote);
       assert.strictEqual(decodeURIComponent(new URL(onFar.remote).pathname), vaultUrlPath(vault), onFar.remote);
       const six = await pairFromTerminal(homeWithVault('home-six-a', vault), homeOf('home-six-b'), ['--vault-address', '2001:db8::7']);
+      assert.strictEqual(six.inviter.code, 0, six.inviter.text);
       assert.strictEqual(six.joiner.code, 0, six.joiner.text);
       const onSix = JSON.parse(fs.readFileSync(path.join(root, 'home-six-b', '.egc', 'team.json'), 'utf8'));
       assert.match(onSix.remote, /^ssh:\/\/[^@/]+@\[2001:db8::7\]\//, onSix.remote);
+      assert.strictEqual(decodeURIComponent(new URL(onSix.remote).pathname), vaultUrlPath(vault), onSix.remote);
+    });
+
+    await test('an invitation listening on every address of both families hands the address the new machine reached, without the mapping prefix of a dual-stack listener', async () => {
+      const vault = path.join(root, 'vault-dual.git');
+      const inviter = cliProcess(['invite', '--host', '::', '--no-announce'], homeWithVault('home-dual-a', vault));
+      try {
+        await until(() => /egc team join |Not paired|Error|EAFNOSUPPORT|EADDRNOTAVAIL/.test(inviter.out.text) || inviter.out.exited, `the invitation to be ready or refused:\n${inviter.out.text}`);
+        if (!/egc team join /.test(inviter.out.text)) {
+          console.log('  [SKIP] this host does not listen on :: (no IPv6); the dual-stack case cannot run here');
+          return;
+        }
+        const port = /:(\d+)(?:\s|$)/.exec(inviter.out.text.split('egc team join ').pop())[1];
+        const joiner = cliProcess(['join', `127.0.0.1:${port}`], homeOf('home-dual-b'));
+        try {
+          await until(() => /Code: \d{3} \d{3}/.test(inviter.out.text) && /Code: \d{3} \d{3}/.test(joiner.out.text), 'both codes on the screens');
+          inviter.child.stdin.end('y\n');
+          joiner.child.stdin.end('y\n');
+          await until(() => inviter.out.exited && joiner.out.exited, `both commands to end:\n${inviter.out.text}\n${joiner.out.text}`);
+          assert.strictEqual(joiner.out.code, 0, joiner.out.text);
+          const onB = JSON.parse(fs.readFileSync(path.join(root, 'home-dual-b', '.egc', 'team.json'), 'utf8'));
+          assert.match(onB.remote, /^ssh:\/\/[^@/]+@127\.0\.0\.1\//, `the IPv4 address B reached, not its IPv4-mapped form: ${onB.remote}`);
+        } finally {
+          if (!joiner.out.exited) joiner.child.kill();
+        }
+      } finally {
+        if (!inviter.out.exited) inviter.child.kill();
+      }
     });
 
     await test('egc team invite refuses a --vault-address that is not a host, and one for a team that does not sync with a vault on this machine', async () => {
