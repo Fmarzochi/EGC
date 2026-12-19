@@ -1,36 +1,32 @@
 version: 2
 updates:
+  # The package ships the builds of the two MCP servers without their own
+  # node_modules, so every dependency a server declares is declared at the
+  # root with the same range (tests/ci/server-dependencies-at-root.test.js).
+  # One entry over the three directories, grouped by dependency name, moves
+  # them together: a bump of a shared dependency arrives as one pull request
+  # for that dependency with every manifest in step, instead of one pull
+  # request per directory that each fail that test (without group-by,
+  # Dependabot still opens one per directory).
   - package-ecosystem: "npm"
-    directory: "/"
+    directories:
+      - "/"
+      - "/mcp/servers/egc-guardian"
+      - "/mcp/servers/egc-memory"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
+    ignore:
+      # @nats-io/transport-node 3.5.0 asks for Node 22 and the floor of the
+      # package is Node 20 (engines and scripts/preinstall.js): the 3.5 line
+      # waits for the floor to move.
+      - dependency-name: "@nats-io/transport-node"
+        versions: [">=3.5.0"]
     groups:
       minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
-  - package-ecosystem: "npm"
-    directory: "/mcp/servers/egc-guardian"
-    schedule:
-      interval: "weekly"
-    labels:
-      - "dependencies"
-    groups:
-      minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
-  - package-ecosystem: "npm"
-    directory: "/mcp/servers/egc-memory"
-    schedule:
-      interval: "weekly"
-    labels:
-      - "dependencies"
-    groups:
-      minor-and-patch:
+        group-by: dependency-name
         update-types:
           - "minor"
           - "patch"
