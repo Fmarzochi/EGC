@@ -197,6 +197,7 @@ function clearCaches() {
 }
 
 module.exports = {
+  PROJECT_ROOT_MARKERS,
   findProjectRoot,
   detectFormatter,
   resolveFormatterBin,

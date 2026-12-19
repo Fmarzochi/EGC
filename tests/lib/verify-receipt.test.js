@@ -84,13 +84,18 @@ function withCwdAndEnv(cwd, env, fn) {
   }
 }
 
+let passed = 0;
+let failed = 0;
+
+function tally(ok) {
+  if (ok) passed++; else failed++;
+}
+
 function main() {
-  let passed = 0;
-  let failed = 0;
 
   console.log('Testing verify-receipt and verification gate...\n');
 
-  if (test('fingerprint changes when tracked content changes', () => {
+  tally(test('fingerprint changes when tracked content changes', () => {
     const projectPath = createGitProject();
     try {
       const before = computeTreeFingerprint(projectPath);
@@ -102,18 +107,18 @@ function main() {
     } finally {
       cleanup(projectPath);
     }
-  })) passed++; else failed++;
+  }));
 
-  if (test('fingerprint is null outside a git repository', () => {
+  tally(test('fingerprint is null outside a git repository', () => {
     const plainDir = createTempDir('egc-verify-plain-');
     try {
       assert.strictEqual(computeTreeFingerprint(plainDir), null);
     } finally {
       cleanup(plainDir);
     }
-  })) passed++; else failed++;
+  }));
 
-  if (test('write and read receipt roundtrip with custom base dir', () => {
+  tally(test('write and read receipt roundtrip with custom base dir', () => {
     const projectPath = createGitProject();
     const baseDir = createTempDir('egc-verify-store-');
     try {
@@ -127,9 +132,9 @@ function main() {
       cleanup(projectPath);
       cleanup(baseDir);
     }
-  })) passed++; else failed++;
+  }));
 
-  if (test('evaluateReceipt reports missing, ok, stale, and failed', () => {
+  tally(test('evaluateReceipt reports missing, ok, stale, and failed', () => {
     const projectPath = createGitProject();
     const baseDir = createTempDir('egc-verify-store-');
     try {
@@ -149,18 +154,18 @@ function main() {
       cleanup(projectPath);
       cleanup(baseDir);
     }
-  })) passed++; else failed++;
+  }));
 
-  if (test('evaluateReceipt is unbound outside git', () => {
+  tally(test('evaluateReceipt is unbound outside git', () => {
     const plainDir = createTempDir('egc-verify-plain-');
     try {
       assert.strictEqual(evaluateReceipt(plainDir).status, 'unbound');
     } finally {
       cleanup(plainDir);
     }
-  })) passed++; else failed++;
+  }));
 
-  if (test('gate passes through non-git-commit commands and off mode', () => {
+  tally(test('gate passes through non-git-commit commands and off mode', () => {
     const projectPath = createGitProject();
     try {
       withCwdAndEnv(projectPath, { EGC_VERIFY_GATE: undefined, EGC_VERIFY_DIR: createTempDir('egc-verify-store-') }, () => {
@@ -176,9 +181,9 @@ function main() {
     } finally {
       cleanup(projectPath);
     }
-  })) passed++; else failed++;
+  }));
 
-  if (test('gate warns on missing receipt by default and blocks in block mode', () => {
+  tally(test('gate warns on missing receipt by default and blocks in block mode', () => {
     const projectPath = createGitProject();
     const baseDir = createTempDir('egc-verify-store-');
     try {
@@ -196,9 +201,9 @@ function main() {
       cleanup(projectPath);
       cleanup(baseDir);
     }
-  })) passed++; else failed++;
+  }));
 
-  if (test('gate passes with a fresh ok receipt and reinjects failing log output', () => {
+  tally(test('gate passes with a fresh ok receipt and reinjects failing log output', () => {
     const projectPath = createGitProject();
     const baseDir = createTempDir('egc-verify-store-');
     try {
@@ -220,9 +225,9 @@ function main() {
       cleanup(projectPath);
       cleanup(baseDir);
     }
-  })) passed++; else failed++;
+  }));
 
-  if (test('verify CLI writes a receipt for an explicit command', () => {
+  tally(test('verify CLI writes a receipt for an explicit command', () => {
     const projectPath = createGitProject();
     const baseDir = createTempDir('egc-verify-store-');
     try {
@@ -241,7 +246,34 @@ function main() {
       cleanup(projectPath);
       cleanup(baseDir);
     }
-  })) passed++; else failed++;
+  }));
+
+  tally(test('verify CLI hands the command an argument with spaces as one argument, and the receipt shows it whole', () => {
+    const projectPath = createGitProject();
+    const baseDir = createTempDir('egc-verify-store-');
+    try {
+      const cliPath = path.join(__dirname, '..', '..', 'scripts', 'verify.js');
+      // On Windows the command goes through cmd.exe, where an unquoted
+      // argument splits at every space: node would then evaluate a truncated
+      // script and fail. The receipt records the line as one argument too.
+      const script = "process.stdout.write('one argument with spaces')";
+      const result = spawnSync(process.execPath, [cliPath, '--', process.execPath, '-e', script], {
+        cwd: projectPath,
+        encoding: 'utf8',
+        env: { ...process.env, EGC_VERIFY_DIR: baseDir },
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.ok(result.stdout.includes('one argument with spaces'), result.stdout);
+      const receipt = readReceipt(projectPath, { baseDir });
+      assert.ok(receipt, 'a receipt is written');
+      assert.strictEqual(receipt.exitCode, 0);
+      assert.ok(receipt.command.includes('"'), `the receipt quotes the argument: ${receipt.command}`);
+      assert.ok(receipt.command.includes('one argument with spaces'), receipt.command);
+    } finally {
+      cleanup(projectPath);
+      cleanup(baseDir);
+    }
+  }));
 
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);

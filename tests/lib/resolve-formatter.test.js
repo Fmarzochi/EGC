@@ -9,7 +9,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 
-const { findProjectRoot, detectFormatter, resolveFormatterBin, resolveFormatterEntry, clearCaches } = require('../../scripts/lib/resolve-formatter');
+const { PROJECT_ROOT_MARKERS, findProjectRoot, detectFormatter, resolveFormatterBin, resolveFormatterEntry, clearCaches } = require('../../scripts/lib/resolve-formatter');
 
 /**
  * Run a single test case, printing pass/fail.
@@ -108,13 +108,24 @@ function runTests() {
     assert.strictEqual(findProjectRoot(sub), root);
   });
 
-  run('findProjectRoot: returns startDir when no package.json', () => {
+  run('findProjectRoot: returns startDir when no marker is found on the way up', () => {
     const root = makeTmpDir();
     const sub = path.join(root, 'deep');
     fs.mkdirSync(sub, { recursive: true });
 
-    // No package.json anywhere in tmp → falls back to startDir
-    assert.strictEqual(findProjectRoot(sub), sub);
+    // Nothing between sub and the temp root carries a marker. The walk ends at
+    // the first marker above the temp root when the temp directory lives
+    // under a project (a Windows profile often keeps a package.json in the
+    // home), and at the start directory itself when there is none.
+    let expected = sub;
+    for (let dir = path.dirname(root); ; dir = path.dirname(dir)) {
+      if (PROJECT_ROOT_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker)))) {
+        expected = dir;
+        break;
+      }
+      if (path.dirname(dir) === dir) break;
+    }
+    assert.strictEqual(findProjectRoot(sub), expected);
   });
 
   run('findProjectRoot: caches result for same startDir', () => {

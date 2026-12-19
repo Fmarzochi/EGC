@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const { writeReceipt, receiptPath } = require('./lib/verify-receipt');
+const { quoteForCmdShell } = require('./lib/cmd-shell-quote');
 
 const LOG_TAIL_LIMIT = 4000;
 
@@ -69,6 +70,14 @@ function resolveDefaultCommand(projectPath) {
   return null;
 }
 
+// The command line the receipt records: on Windows the one cmd.exe got, and
+// elsewhere the argv with every argument that holds whitespace or a quote
+// shown as a JSON string, so an argument stays one argument when read back.
+function commandLine(command, viaCmd) {
+  if (viaCmd) return command.map(quoteForCmdShell).join(' ');
+  return command.map(arg => (/[\s"']/.test(arg) ? JSON.stringify(arg) : arg)).join(' ');
+}
+
 function main() {
   let options;
   try {
@@ -90,12 +99,19 @@ function main() {
   }
 
   const startedAt = Date.now();
-  const result = spawnSync(command[0], command.slice(1), {
+  // On Windows the command runs through cmd.exe, the only way to start the
+  // .cmd shim npm leaves for `npm test`, and through a shell spawnSync joins
+  // the arguments verbatim: each one is quoted for cmd.exe first, so a
+  // node.exe under Program Files or a script handed to -e arrives as the one
+  // argument it is. Elsewhere the argv goes to the program as it is.
+  const viaCmd = process.platform === 'win32';
+  const argv = viaCmd ? command.map(quoteForCmdShell) : command;
+  const result = spawnSync(argv[0], argv.slice(1), {
     cwd: projectPath,
     encoding: 'utf8',
     stdio: ['inherit', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
-    shell: process.platform === 'win32',
+    shell: viaCmd,
   });
 
   const stdout = result.stdout || '';
@@ -111,7 +127,7 @@ function main() {
   const errorSuffix = result.error ? `\n${result.error.message}` : '';
   const combined = stdout + stderr + errorSuffix;
   const receipt = writeReceipt(projectPath, {
-    command: command.join(' '),
+    command: commandLine(command, viaCmd),
     exitCode,
     durationMs: Date.now() - startedAt,
     logTail: exitCode === 0 ? undefined : combined.slice(-LOG_TAIL_LIMIT),
