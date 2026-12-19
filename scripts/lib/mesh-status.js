@@ -86,12 +86,12 @@ function isLiveStatus(status, now = Date.now()) {
 }
 
 // A live bridge still attached to a central that is no longer the configured
-// one is in transition: it steps down and the new central is joined within
-// one election period.
+// one is in transition: it steps down at one election tick and the next tick
+// stands a bridge on the new central, two periods of thirty seconds at most.
 function describeBridge(status, live, central) {
   if (!live) return 'not running (starts with the next memory server)';
   const pid = `pid ${status.pid}`;
-  if (status.central !== central) return `moving to the new central (pid ${status.pid}, still on ${status.central}; the change takes up to a minute)`;
+  if (status.central !== central) return `moving to the new central (pid ${status.pid}, still on ${status.central}; the move can take up to a minute)`;
   return status.connected === true ? `connected (${pid})` : `reconnecting (${pid})`;
 }
 
