@@ -37,9 +37,10 @@ jobs:
       # The guardian/memory suites skip when the compiled MCP servers are
       # absent (build/ is gitignored). Build them here so those defense tests
       # actually run under coverage instead of silently skipping to a false
-      # green. This job stays Ubuntu-only for its coverage report; the test
-      # matrix builds the memory server as well, on every lane since #2104
-      # (Windows) and #2130 (Yarn 4).
+      # green. The test matrix builds the memory server as well, on every
+      # lane since #2104 (Windows) and #2130 (Yarn 4). The lines that only
+      # run on macOS or Windows are counted by the job below, which uploads
+      # under its own flag; Codecov adds the reports of one commit together.
       - name: Build MCP servers
         run: |
           npm --prefix mcp/servers/egc-guardian ci
@@ -57,4 +58,53 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/lcov.info
+          flags: linux
+          fail_ci_if_error: false
+
+  # The same suite under coverage on the two other systems, Node 22 with npm,
+  # as the test matrix runs it there: the lines that only run on macOS
+  # (paths, realpath, launchd) or on Windows (the registry, cmd.exe, the
+  # read-only attribute) are not in the Linux report and would otherwise
+  # never count. The Windows lane runs the independent files four at a time,
+  # as the test matrix does (#2147), and gets the longer budget of that lane.
+  coverage-platforms:
+    name: Coverage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.x'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build MCP servers
+        run: |
+          npm --prefix mcp/servers/egc-guardian ci
+          npm --prefix mcp/servers/egc-guardian run build
+          npm --prefix mcp/servers/egc-memory ci
+          npm --prefix mcp/servers/egc-memory run build
+
+      - name: Run tests with coverage
+        run: npx c8 --reporter=lcov --reporter=text-summary node tests/run-all.js
+        env:
+          GEMINI_CODE_PACKAGE_MANAGER: npm
+          EGC_TEST_JOBS: ${{ vars.EGC_TEST_JOBS || (runner.os == 'Windows' && '4' || '') }}
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/lcov.info
+          flags: ${{ runner.os == 'Windows' && 'windows' || 'macos' }}
           fail_ci_if_error: false
