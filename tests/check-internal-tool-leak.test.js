@@ -27,13 +27,13 @@ function makeRepo() {
   git('init', '-q');
   git('config', 'user.email', 'test@example.com');
   git('config', 'user.name', 'Test');
-  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-  fs.copyFileSync(SCRIPT, path.join(dir, 'scripts', 'check-internal-tool-leak.js'));
   return { dir, git };
 }
 
+// The script of the repository, run inside the scratch repository, so the
+// run counts for the coverage of the real file.
 function runScript(dir, ...args) {
-  return spawnSync('node', [path.join(dir, 'scripts', 'check-internal-tool-leak.js'), ...args], {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: dir,
     encoding: 'utf8',
   });
