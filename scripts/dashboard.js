@@ -6,7 +6,10 @@ const path = require('node:path');
 const http = require('node:http');
 const fs = require('node:fs');
 
-const DASHBOARD_DIR = path.join(__dirname, '..', 'dashboard');
+// The dashboard shipped with the package; EGC_DASHBOARD_DIR names another
+// directory in its place, which is how the tests of this command run it
+// against a dashboard that is missing, damaged or slow to start.
+const DASHBOARD_DIR = process.env.EGC_DASHBOARD_DIR ? path.resolve(process.env.EGC_DASHBOARD_DIR) : path.join(__dirname, '..', 'dashboard');
 const SERVER_SCRIPT = path.join(DASHBOARD_DIR, 'server.js');
 const PORT_HELPER   = path.join(DASHBOARD_DIR, 'port');
 const PID_FILE = path.join(require('node:os').homedir(), '.egc', 'dashboard.pid');
