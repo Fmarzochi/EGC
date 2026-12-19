@@ -32,8 +32,11 @@ function makeRepo() {
   return { dir, git };
 }
 
+// The script of the repository, run inside the scratch repository: the copy
+// in the scratch repository is what git runs through the hook, while a run
+// from here counts for the coverage of the real file.
 function runScript(dir, ...args) {
-  return spawnSync('node', [path.join(dir, 'scripts', 'check-internal-tool-leak.js'), ...args], {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: dir,
     encoding: 'utf8',
   });
