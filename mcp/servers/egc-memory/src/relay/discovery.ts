@@ -13,6 +13,41 @@ import { teamKeyMarker } from '../sync/envelope';
 // challenges every machine that connects.
 export const MESH_SERVICE_TYPE = 'egc-mesh';
 export const DISCOVERY_TIMEOUT_MS = 3000;
+// A question is asked again this often while a search lasts: one question
+// and its answer cross the network once each, and a frame of multicast is
+// dropped on Wi-Fi often enough that a search of one question misses a
+// central that is there (seen in the field between two machines on Wi-Fi,
+// found by the second question every time). A search is a burst of a few
+// questions over a few seconds, not a query kept open, so the interval
+// stays the same.
+export const ASK_AGAIN_MS = 1000;
+// The interval a caller may ask for: anything below a tenth of a second,
+// above what a timer of Node holds (2^31 - 1 ms, past which setInterval
+// fires every millisecond), or no number at all, is the default, so a
+// mistaken option never floods the network.
+const ASK_AGAIN_FLOOR_MS = 100;
+const ASK_AGAIN_CEILING_MS = 2_147_483_647;
+
+// The interval between the questions of a search, as a caller gave it or
+// the default, never outside the floor and the ceiling.
+export function askAgainInterval(requested: number | undefined): number {
+  if (typeof requested !== 'number' || !Number.isFinite(requested)) return ASK_AGAIN_MS;
+  return requested >= ASK_AGAIN_FLOOR_MS && requested <= ASK_AGAIN_CEILING_MS ? requested : ASK_AGAIN_MS;
+}
+
+// Asks the question of a browser again every interval until stopped; a
+// question that fails to go out is reported to `onError` and the search
+// goes on, since the next one may go.
+export function askAgain(browser: { update(): void }, everyMs: number, onError: (error: Error) => void): () => void {
+  const timer = setInterval(() => {
+    try {
+      browser.update();
+    } catch (error) {
+      onError(asError(error));
+    }
+  }, everyMs);
+  return () => clearInterval(timer);
+}
 const TAG_LENGTH = 12;
 const MAX_SERVICE_NAME = 63;
 
@@ -84,7 +119,7 @@ function usablePort(port: unknown): port is number {
 // timeout, by address; a central of another team, or one that gave no
 // address or no usable port, is not listed. A failure of the search itself
 // is thrown when nothing was found, so the person learns why.
-export async function discoverCentrals(options: { teamKey: Buffer; timeoutMs?: number }): Promise<FoundCentral[]> {
+export async function discoverCentrals(options: { teamKey: Buffer; timeoutMs?: number; askAgainMs?: number }): Promise<FoundCentral[]> {
   const tag = teamTag(options.teamKey);
   let failure: Error | null = null;
   const bonjour = new Bonjour({}, (error: unknown) => { failure ??= asError(error); });
@@ -97,7 +132,9 @@ export async function discoverCentrals(options: { teamKey: Buffer; timeoutMs?: n
     const address = `${host}:${service.port}`;
     found.set(address, { name: service.name, host: service.host, port: service.port, address });
   });
+  const stopAsking = askAgain(browser, askAgainInterval(options.askAgainMs), error => { failure ??= error; });
   await new Promise(resolve => setTimeout(resolve, options.timeoutMs ?? DISCOVERY_TIMEOUT_MS));
+  stopAsking();
   browser.stop();
   bonjour.destroy();
   if (found.size === 0 && failure) throw failure;

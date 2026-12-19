@@ -7,7 +7,7 @@ import type { Service } from 'bonjour-service';
 
 import type { SyncConfig } from '../sync/SyncBackend';
 import { TEAM_CONFIG_PATH, writeTeamConfig } from '../sync/TeamSync';
-import { pickAddress } from './discovery';
+import { askAgain, askAgainInterval, pickAddress } from './discovery';
 import { clearMeshConfig, writeMeshConfig } from './mesh-config';
 import { newHexId, openBox, sealBox } from './protocol';
 
@@ -402,7 +402,7 @@ function announceInvitation(port: number, name?: string): { stop(): Promise<void
 }
 
 // The invitations on the local network, by address.
-export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS): Promise<FoundInvitation[]> {
+export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS, askAgainMs?: number): Promise<FoundInvitation[]> {
   const bonjour = new Bonjour({}, () => undefined);
   const found = new Map<string, FoundInvitation>();
   const browser = bonjour.find({ type: PAIR_SERVICE_TYPE, protocol: 'tcp' }, (service: Service) => {
@@ -414,7 +414,11 @@ export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS)
     if (!host || !Number.isInteger(service.port) || service.port < 1) return;
     found.set(`${host}:${service.port}`, { name: service.name, address: `${host}:${service.port}` });
   });
+  // Asked again every second, as the search for the central is: a question
+  // or its answer dropped on Wi-Fi does not hide the invitation.
+  const stopAsking = askAgain(browser, askAgainInterval(askAgainMs), () => undefined);
   await new Promise(resolve => setTimeout(resolve, timeoutMs));
+  stopAsking();
   browser.stop();
   bonjour.destroy();
   return [...found.values()].sort((left, right) => left.address.localeCompare(right.address));
