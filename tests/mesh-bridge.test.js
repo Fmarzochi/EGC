@@ -208,8 +208,10 @@ async function runTests() {
       const refusedOnA = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' });
       assert.strictEqual(refusedOnA.ok, false, 'README.md on A is the readme.md B holds');
       assert.strictEqual(refusedOnA.holder, 'tab-on-b');
-      if (process.platform === 'linux') assert.ok(refusedOnA.reason.endsWith(' as docs/readme.md'), `the refusal names the path as B holds it: ${refusedOnA.reason}`);
-      else assert.ok(!refusedOnA.reason.includes(' as '), `B spells it as A asked, in one case: ${refusedOnA.reason}`);
+      // The refusal names the path as B holds it whenever that differs from
+      // what the caller typed, on every platform: the key of A folds the
+      // case, the message compares the spellings.
+      assert.ok(refusedOnA.reason.endsWith(' as docs/readme.md'), `the refusal names the path as B holds it: ${refusedOnA.reason}`);
       const below = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'Docs/README.md/part' });
       assert.strictEqual(below.ok, false, 'a path below it, in any case, is refused too');
       const sibling = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.rst' });
