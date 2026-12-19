@@ -151,8 +151,8 @@ function loadSqliteDriver(paths = sqliteResolvePaths) {
 }
 
 // Transpile-only, per file: type checking belongs to the server's own tsc
-// build. Modules compiled here must therefore stay self-contained, importing
-// nothing but node builtins.
+// build. A module compiled here imports node builtins and, by a relative
+// path, the siblings of its own directory, which are compiled beside it.
 // The sibling modules a source imports by a relative path of its own
 // directory, so a module that reads from a sibling (session-bus from
 // session-bus-shapes) is compiled with it.
