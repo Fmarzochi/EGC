@@ -55,13 +55,14 @@ function makeRepo() {
   git('config', 'user.email', 'test@example.com');
   git('config', 'user.name', 'Test');
   git('config', 'core.autocrlf', 'false');
-  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-  fs.copyFileSync(SCRIPT, path.join(dir, 'scripts', 'check-state-leak.js'));
   return { dir, git };
 }
 
+// The script of the repository, run inside the scratch repository, so the
+// run counts for the coverage of the real file. The filter cases point git
+// at the same script; the one that removes the script copies it first.
 function runScript(dir, ...args) {
-  return spawnSync('node', [path.join(dir, 'scripts', 'check-state-leak.js'), ...args], {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: dir,
     encoding: 'utf8',
   });
@@ -166,6 +167,10 @@ run('packaged-tree passes when only unpackaged files are populated', () => {
 run('a clean packaged tree keeps stdout empty so npm pack --json can parse its output', () => {
   const { dir, git } = makeRepo();
   try {
+    // A shipped markdown file with the managed structure and no memory in
+    // it: the guard scans it and finds nothing to say.
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', 'README.md'), '# Scripts\n\n<!-- egc:start -->\n## EGC Project Memory\n<!-- egc:end -->\n');
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 't', version: '0.0.0', files: ['scripts/'] }, null, 2));
     git('add', '.');
     git('commit', '-q', '-m', 'init');
@@ -228,8 +233,6 @@ run('packaged-tree still scans what only a glob negation would exclude', () => {
 run('packaged-tree skips with a notice outside a git checkout', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-leak-nogit-'));
   try {
-    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-    fs.copyFileSync(SCRIPT, path.join(dir, 'scripts', 'check-state-leak.js'));
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 't', version: '0.0.0', files: ['.trae/'] }, null, 2));
     const res = runScript(dir, '--packaged-tree');
     assert.strictEqual(res.status, 0, res.stderr);
