@@ -30,6 +30,7 @@ if (process.env[CHILD_FLAG] !== '1') {
   if (result.error) throw result.error;
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
+  if (result.status === null) process.stderr.write(`the child ended by signal ${result.signal}\n`);
   process.exit(result.status ?? 1);
 }
 
@@ -74,6 +75,11 @@ function validState() {
   };
 }
 
+// A path as a literal inside a regular expression.
+function escapeRegExp(text) {
+  return text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+}
+
 // The errors of a state, each as its path and message on one line.
 function errorsOf(state) {
   const result = validateInstallState(state);
@@ -104,7 +110,7 @@ test('an unknown key at the top, the schema version, the install time and the va
   assert.strictEqual(errors.length, 4, errors.join('; '));
 });
 
-test('the target is an object with an id, a root and a state path, an optional name, and a kind of home or project', () => {
+test('the target is an object with an id, a root and a state path, an optional non-empty name, and a kind of home or project', () => {
   assert.deepStrictEqual(errorsOf({ ...validState(), target: 'claude' }), ['/target must be object']);
   const target = { id: '', target: 5, kind: 'elsewhere', root: '', installStatePath: '', note: 'x' };
   const errors = errorsOf({ ...validState(), target });
@@ -114,9 +120,11 @@ test('the target is an object with an id, a root and a state path, an optional n
     '/target/kind must be equal to one of the allowed values',
     '/target/note must NOT have additional properties',
     '/target/root must be non-empty string',
-    '/target/target must be string or null',
+    '/target/target must be non-empty string',
   ]);
-  assert.deepStrictEqual(errorsOf({ ...validState(), target: { ...validState().target, target: null, kind: 'project' } }), [], 'a null name and the project kind are accepted');
+  assert.deepStrictEqual(errorsOf({ ...validState(), target: { ...validState().target, target: null } }), ['/target/target must be non-empty string'], 'a null name is refused, as the schema refuses it');
+  const { target: _name, ...unnamed } = validState().target;
+  assert.deepStrictEqual(errorsOf({ ...validState(), target: { ...unnamed, kind: 'project' } }), [], 'a target without a name and the project kind are accepted');
 });
 
 test('the request has a profile (or null), four lists of non-empty strings and a legacy flag', () => {
@@ -143,15 +151,18 @@ test('the resolution has the selected and the skipped modules as lists', () => {
   ]);
 });
 
-test('the source has an optional version and commit and a manifest version of one or more', () => {
+test('the source has a version and a commit, each a string (empty too) or null and never missing, and a manifest version of one or more', () => {
   assert.deepStrictEqual(errorsOf({ ...validState(), source: 'npm' }), ['/source must be object']);
   const errors = errorsOf({ ...validState(), source: { repoVersion: 5, repoCommit: '', manifestVersion: 0, origin: 'x' } });
   assert.deepStrictEqual(errors.sort(), [
     '/source/manifestVersion must be integer >= 1',
     '/source/origin must NOT have additional properties',
+    '/source/repoVersion must be string or null',
+  ], 'an empty commit passes, as the schema has no minimum length there');
+  assert.deepStrictEqual(errorsOf({ ...validState(), source: { manifestVersion: 1 } }).sort(), [
     '/source/repoCommit must be string or null',
     '/source/repoVersion must be string or null',
-  ]);
+  ], 'the two keys are required, as the schema requires them');
   assert.deepStrictEqual(errorsOf({ ...validState(), source: { repoVersion: null, repoCommit: null, manifestVersion: 3 } }), []);
 });
 
@@ -184,6 +195,11 @@ test('a destination is absolute and a source relative, and neither climbs with a
   assert.deepStrictEqual(withPaths('/home/someone/file.md', '/etc/passwd'), [source]);
   assert.deepStrictEqual(withPaths('/home/someone/file.md', 'skills/../../outside.md'), [source]);
   assert.deepStrictEqual(withPaths('C:\\Users\\someone\\file.md', 'skills\\demo\\SKILL.md'), [], 'paths of the other platform family are anchored and relative the same way');
+  assert.deepStrictEqual(withPaths('\\\\server\\share\\file.md', 'skills/demo/SKILL.md'), [], 'a UNC share is a root');
+  assert.deepStrictEqual(withPaths('\\file.md', 'skills/demo/SKILL.md'), [destination], 'a lone backslash is no root, as the schema says');
+  assert.deepStrictEqual(withPaths('C:file.md', 'skills/demo/SKILL.md'), [destination], 'a drive without its separator is no root');
+  assert.deepStrictEqual(withPaths('/home/someone/file.md', 'C:skills/demo/SKILL.md'), [source], 'a drive without its separator is not relative either');
+  assert.deepStrictEqual(withPaths('/home/someone/file.md', '\\skills\\demo\\SKILL.md'), [source], 'a lone backslash starts on a root');
 });
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-install-state-fallback-'));
@@ -191,7 +207,7 @@ try {
   test('a state file that fails the rules is refused with the errors in the message, and one that is not JSON names the read', () => {
     const invalid = path.join(home, 'invalid.json');
     fs.writeFileSync(invalid, JSON.stringify({ ...validState(), schemaVersion: 'egc.install.v0' }));
-    assert.throws(() => readInstallState(invalid), new RegExp(`Invalid install-state \\(${invalid.replaceAll('\\', '\\\\')}\\): /schemaVersion must equal egc.install.v1`));
+    assert.throws(() => readInstallState(invalid), new RegExp(`Invalid install-state \\(${escapeRegExp(invalid)}\\): /schemaVersion must equal egc.install.v1`));
     const broken = path.join(home, 'broken.json');
     fs.writeFileSync(broken, '{"schemaVersion": ');
     assert.throws(() => readInstallState(broken), /Failed to read install-state: /);

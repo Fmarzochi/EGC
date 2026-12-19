@@ -4,7 +4,8 @@
  * Tests for scripts/hooks/scrubber-precommit.js, the prepare-commit-msg
  * hook that removes AI attribution trailers from a commit message and keeps
  * the human ones: run in process through main(argv) with the message in a
- * scratch file, and once as the process git starts. Every way it can fail
+ * scratch file, once as a process, and once as the hook of a repository
+ * through a commit git makes. Every way it can fail
  * (no file, a path git would never give, a file that cannot be read or
  * written, a skip asked for by the environment) leaves the commit alone.
  */
@@ -41,24 +42,37 @@ function test(name, fn) {
   }
 }
 
+// The environment of a process the suite starts, without the variables that
+// make the hook step aside.
+function hookEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  delete env.EGC_SKIP_PRECOMMIT;
+  delete env.EGC_SKIP_GIT_HOOKS;
+  return env;
+}
+
 function messageFile(name, content) {
   const file = path.join(TMP, name);
   fs.writeFileSync(file, content);
   return file;
 }
 
+// The variables that make the hook step aside, cleared before every case so
+// that an environment the suite inherited does not decide it.
+const SKIP_VARIABLES = { EGC_SKIP_PRECOMMIT: undefined, EGC_SKIP_GIT_HOOKS: undefined };
+
 // What main wrote to stderr while it ran, and its return, under the given
-// environment, restored afterwards.
+// environment on top of a clean one, restored afterwards.
 function mainWithStderr(argv, env = {}) {
   const chunks = [];
   const original = process.stderr.write;
   const before = {};
-  for (const [key, value] of Object.entries(env)) {
-    before[key] = process.env[key];
-    process.env[key] = value;
-  }
-  process.stderr.write = chunk => { chunks.push(String(chunk)); return true; };
   try {
+    for (const [key, value] of Object.entries({ ...SKIP_VARIABLES, ...env })) {
+      before[key] = process.env[key];
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    process.stderr.write = chunk => { chunks.push(String(chunk)); return true; };
     return { code: main(argv), stderr: chunks.join('') };
   } finally {
     process.stderr.write = original;
@@ -130,12 +144,38 @@ try {
     });
   }
 
-  test('started by git as a process, the hook rewrites the message and exits 0', () => {
-    const file = messageFile('from-git.txt', WITH_AI);
-    const result = spawnSync(process.execPath, [HOOK, file], { encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env: { ...process.env, EGC_SKIP_PRECOMMIT: '', EGC_SKIP_GIT_HOOKS: '' } });
+  test('run as a process with the path of the message, the hook rewrites it and exits 0', () => {
+    const file = messageFile('as-process.txt', WITH_AI);
+    const result = spawnSync(process.execPath, [HOOK, file], { encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env: hookEnv() });
+    if (result.error) throw result.error;
     assert.strictEqual(result.status, 0, result.stderr);
     assert.match(result.stderr, /\[scrubber\] removed 2 AI attribution line\(s\)/);
     assert.strictEqual(fs.readFileSync(file, 'utf8'), SCRUBBED);
+  });
+
+  test('installed as the prepare-commit-msg hook of a repository, the hook scrubs the message of a commit git makes', () => {
+    const dir = path.join(TMP, 'repo');
+    fs.mkdirSync(dir);
+    const git = (...args) => {
+      const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env: hookEnv() });
+      if (result.error) throw result.error;
+      assert.strictEqual(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+      return result.stdout;
+    };
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    git('config', 'commit.gpgsign', 'false');
+    // The hook as git starts it: a shell script that hands the message path
+    // to node, with the paths in forward slashes for the sh of every system.
+    const hook = path.join(dir, '.git', 'hooks', 'prepare-commit-msg');
+    fs.writeFileSync(hook, `#!/bin/sh\nexec "${process.execPath.replaceAll('\\', '/')}" "${HOOK.replaceAll('\\', '/')}" "$@"\n`);
+    fs.chmodSync(hook, 0o755);
+    fs.writeFileSync(path.join(dir, 'note.md'), 'a line\n');
+    git('add', 'note.md');
+    const message = messageFile('for-git.txt', WITH_AI);
+    git('commit', '-q', '-F', message);
+    assert.strictEqual(git('log', '-1', '--format=%B').trim(), SCRUBBED.trim(), 'the commit carries the message without the AI lines');
   });
 } finally {
   fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
