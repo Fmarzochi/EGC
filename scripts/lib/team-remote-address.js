@@ -55,7 +55,10 @@ function isVaultOnThisMachine(remote) {
 // it: a host name or address, with a port after a colon when SSH is not on
 // 22; nothing else (no path, no account, no spaces).
 function isVaultAddress(value) {
-  return /^(\[[0-9a-f:.]+\](:\d{1,5})?|[0-9a-f:.]+|[^\s/@[\]:-][^\s/@[\]:]*(:\d{1,5})?)$/i.test(value);
+  const bracketedIpv6 = /^\[[0-9a-f:.]+\](:\d{1,5})?$/i;
+  const bareAddress = /^[0-9a-f:.]+$/i;
+  const nameWithPort = /^[^\s/@[\]:-][^\s/@[\]:]*(:\d{1,5})?$/;
+  return bracketedIpv6.test(value) || bareAddress.test(value) || nameWithPort.test(value);
 }
 
 // The account of this session, or a placeholder when the system cannot tell

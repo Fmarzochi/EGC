@@ -40,7 +40,7 @@ test('the host defaults to the name of this machine', () => {
 
 test('the host keeps a port after a colon, and an IPv6 address goes in brackets unless it came in them', () => {
   assert.strictEqual(remoteForOthers(vault, 'home.example.net:2222').remote, `ssh://${account}@home.example.net:2222${vaultPath}`);
-  assert.strictEqual(remoteForOthers(vault, '192.168.1.10').remote, `ssh://${account}@192.168.1.10${vaultPath}`);
+  assert.strictEqual(remoteForOthers(vault, '192.0.2.10').remote, `ssh://${account}@192.0.2.10${vaultPath}`);
   assert.strictEqual(remoteForOthers(vault, '2001:db8::7').remote, `ssh://${account}@[2001:db8::7]${vaultPath}`);
   assert.strictEqual(remoteForOthers(vault, '[2001:db8::7]:2222').remote, `ssh://${account}@[2001:db8::7]:2222${vaultPath}`);
 });
@@ -50,7 +50,7 @@ test('sshHostPart leaves a name, a name with a port and a bracketed address as t
   assert.strictEqual(sshHostPart('desk:22'), 'desk:22');
   assert.strictEqual(sshHostPart('[::1]'), '[::1]');
   assert.strictEqual(sshHostPart('[::1]:2222'), '[::1]:2222');
-  assert.strictEqual(sshHostPart('fe80::1'), '[fe80::1]');
+  assert.strictEqual(sshHostPart('2001:db8::1'), '[2001:db8::1]');
 });
 
 test('a network share, in either form of its slashes, is a share on Windows only, and crosses as it is there', () => {
@@ -78,7 +78,7 @@ test('a vault on this machine is an absolute path of this platform; a URL, a sha
 });
 
 test('a vault address is a host, with a port when given, and nothing else', () => {
-  for (const good of ['desk', 'home.example.net', 'home.example.net:2222', '192.168.1.10', '192.168.1.10:22', '2001:db8::7', '[2001:db8::7]', '[2001:db8::7]:2222']) {
+  for (const good of ['desk', 'home.example.net', 'home.example.net:2222', '192.0.2.10', '192.0.2.10:22', '2001:db8::7', '[2001:db8::7]', '[2001:db8::7]:2222']) {
     assert.strictEqual(isVaultAddress(good), true, good);
   }
   for (const bad of ['', 'home.example.net/vault', 'me@home.example.net', '-host', 'home example', 'home:', 'home:abc', '[2001:db8::7]:', 'host:1:2']) {
