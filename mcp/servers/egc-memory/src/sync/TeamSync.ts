@@ -234,7 +234,7 @@ async function runTeamSync(): Promise<SyncResult> {
       result.recordsMerged = undefined;
       const secondPass = await pullMergePush(instance, config, teamKey, personalKey, result);
       result.warnings.push(secondPass === 'stopped'
-        ? 'Another machine pushed first: its state was pulled, and the sync run again stopped before pushing (the reason is among the errors).'
+        ? 'Another machine pushed first: the sync run again stopped before pushing (the reason is among the errors).'
         : 'Another machine pushed first: its state was pulled and the sync ran again.');
       if (secondPass === 'raced') {
         result.errors.push('Push failed: another machine pushed first twice in a row; the next sync carries the documents of this machine.');

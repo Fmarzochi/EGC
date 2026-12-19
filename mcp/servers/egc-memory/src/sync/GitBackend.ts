@@ -245,8 +245,6 @@ export class GitBackend extends SyncBackend {
     return this.commitOf('HEAD');
   }
 
-  // The commit of the remote branch as the last fetch left it, or null
-  // before the first fetch.
   // The last commit two commits share, or null when their histories have
   // none (a remote made again from nothing).
   private async sharedCommit(one: string, other: string): Promise<string | null> {
