@@ -1,0 +1,145 @@
+'use strict';
+
+/**
+ * Tests for scripts/hooks/scrubber-precommit.js, the prepare-commit-msg
+ * hook that removes AI attribution trailers from a commit message and keeps
+ * the human ones: run in process through main(argv) with the message in a
+ * scratch file, and once as the process git starts. Every way it can fail
+ * (no file, a path git would never give, a file that cannot be read or
+ * written, a skip asked for by the environment) leaves the commit alone.
+ */
+
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { CLI_TIMEOUT_MS } = require('../fixtures/subprocess-timeouts');
+
+const ROOT = path.join(__dirname, '..', '..');
+const HOOK = path.join(ROOT, 'scripts', 'hooks', 'scrubber-precommit.js');
+const { run, main } = require(HOOK);
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-scrubber-precommit-'));
+const AI_LINES = ['Co-Authored-By: Claude <noreply@anthropic.com>', 'Generated with Claude Code'];
+const HUMAN_LINE = 'Co-Authored-By: Ana Silva <ana@example.com>';
+const WITH_AI = `fix: keep the message\n\nBody of the change.\n\n${HUMAN_LINE}\n${AI_LINES[0]}\n${AI_LINES[1]}\n`;
+const SCRUBBED = `fix: keep the message\n\nBody of the change.\n\n${HUMAN_LINE}\n`;
+const WITHOUT_AI = `fix: keep the message\n\n${HUMAN_LINE}\n`;
+
+let passed = 0;
+let failed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  ✓ ${name}`);
+    passed++;
+  } catch (error) {
+    console.log(`  ✗ ${name}`);
+    console.log(`    Error: ${error.message}`);
+    failed++;
+  }
+}
+
+function messageFile(name, content) {
+  const file = path.join(TMP, name);
+  fs.writeFileSync(file, content);
+  return file;
+}
+
+// What main wrote to stderr while it ran, and its return, under the given
+// environment, restored afterwards.
+function mainWithStderr(argv, env = {}) {
+  const chunks = [];
+  const original = process.stderr.write;
+  const before = {};
+  for (const [key, value] of Object.entries(env)) {
+    before[key] = process.env[key];
+    process.env[key] = value;
+  }
+  process.stderr.write = chunk => { chunks.push(String(chunk)); return true; };
+  try {
+    return { code: main(argv), stderr: chunks.join('') };
+  } finally {
+    process.stderr.write = original;
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+}
+
+console.log('\n=== Testing the pre-commit scrubber hook ===\n');
+
+try {
+  test('run strips the AI attribution lines and keeps the human co-author and the rest of the message', () => {
+    const result = run(WITH_AI);
+    assert.deepStrictEqual(result.removed, AI_LINES);
+    assert.strictEqual(result.message, SCRUBBED);
+    assert.deepStrictEqual(run(WITHOUT_AI), { message: WITHOUT_AI, removed: [] });
+  });
+
+  test('a message with AI attribution is rewritten in place, and the hook says how many lines went', () => {
+    const file = messageFile('with-ai.txt', WITH_AI);
+    const { code, stderr } = mainWithStderr(['node', HOOK, file]);
+    assert.strictEqual(code, 0);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), SCRUBBED);
+    assert.strictEqual(stderr, '[scrubber] removed 2 AI attribution line(s) from the commit message\n');
+  });
+
+  test('a message without AI attribution is left as it is, in silence', () => {
+    const file = messageFile('clean.txt', WITHOUT_AI);
+    const { code, stderr } = mainWithStderr(['node', HOOK, file]);
+    assert.strictEqual(code, 0);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), WITHOUT_AI);
+    assert.strictEqual(stderr, '');
+  });
+
+  test('no file given, a path with a null byte, a path that is not a string, or a file that is not there: the hook does nothing and the commit goes on', () => {
+    assert.deepStrictEqual(mainWithStderr(['node', HOOK]), { code: 0, stderr: '' });
+    assert.deepStrictEqual(mainWithStderr(['node', HOOK, 'bad\0path']), { code: 0, stderr: '' });
+    assert.deepStrictEqual(mainWithStderr(['node', HOOK, 42]), { code: 0, stderr: '' });
+    assert.deepStrictEqual(mainWithStderr(['node', HOOK, path.join(TMP, 'missing.txt')]), { code: 0, stderr: '' });
+  });
+
+  test('EGC_SKIP_PRECOMMIT or EGC_SKIP_GIT_HOOKS leaves the message untouched, in silence; a value that is not a yes does not skip', () => {
+    for (const env of [{ EGC_SKIP_PRECOMMIT: '1' }, { EGC_SKIP_PRECOMMIT: 'true' }, { EGC_SKIP_GIT_HOOKS: 'yes' }]) {
+      const file = messageFile('skipped.txt', WITH_AI);
+      assert.deepStrictEqual(mainWithStderr(['node', HOOK, file], env), { code: 0, stderr: '' }, JSON.stringify(env));
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), WITH_AI);
+    }
+    const file = messageFile('not-skipped.txt', WITH_AI);
+    const { code } = mainWithStderr(['node', HOOK, file], { EGC_SKIP_PRECOMMIT: 'no', EGC_SKIP_GIT_HOOKS: '0' });
+    assert.strictEqual(code, 0);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), SCRUBBED);
+  });
+
+  if (process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0)) {
+    console.log('  [SKIP] a message file this account cannot write cannot be made here (Windows, or root)');
+  } else {
+    test('a message file that cannot be written is left as it is and the commit goes on', () => {
+      const file = messageFile('read-only.txt', WITH_AI);
+      fs.chmodSync(file, 0o400);
+      try {
+        const { code, stderr } = mainWithStderr(['node', HOOK, file]);
+        assert.strictEqual(code, 0);
+        assert.strictEqual(stderr, '', 'nothing is said when the rewrite failed');
+        assert.strictEqual(fs.readFileSync(file, 'utf8'), WITH_AI);
+      } finally {
+        fs.chmodSync(file, 0o600);
+      }
+    });
+  }
+
+  test('started by git as a process, the hook rewrites the message and exits 0', () => {
+    const file = messageFile('from-git.txt', WITH_AI);
+    const result = spawnSync(process.execPath, [HOOK, file], { encoding: 'utf8', timeout: CLI_TIMEOUT_MS, env: { ...process.env, EGC_SKIP_PRECOMMIT: '', EGC_SKIP_GIT_HOOKS: '' } });
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.match(result.stderr, /\[scrubber\] removed 2 AI attribution line\(s\)/);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), SCRUBBED);
+  });
+} finally {
+  fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
+process.exit(failed > 0 ? 1 : 0);
