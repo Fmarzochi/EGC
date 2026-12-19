@@ -52,8 +52,25 @@ const SPLIT_FAILS = path.join(ROOT, 'split-fails');
 const PANE_SILENT = path.join(ROOT, 'pane-silent');
 const originalPath = process.env.PATH;
 
+// The git of this machine by its full path, the first executable named git
+// in the directories of the PATH, so the suite names what it starts; the
+// module under test finds its own git and the stand-in tmux on the PATH.
+function findGit() {
+  for (const dir of (originalPath || '').split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(dir, 'git');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // not here
+    }
+  }
+  throw new Error('git was not found in the PATH');
+}
+const GIT = findGit();
+
 function git(...args) {
-  return execFileSync('git', args, { cwd: REPO, encoding: 'utf8' }).trim();
+  return execFileSync(GIT, args, { cwd: REPO, encoding: 'utf8' }).trim();
 }
 
 // The stand-in tmux: every call lands in the log as one line; has-session
@@ -213,12 +230,12 @@ try {
     } finally {
       fs.rmSync(SPLIT_FAILS, { force: true });
       for (const worker of plan.workerPlans) {
-        if (fs.existsSync(worker.worktreePath)) execFileSync('git', ['worktree', 'remove', '--force', worker.worktreePath], { cwd: REPO, encoding: 'utf8' });
+        if (fs.existsSync(worker.worktreePath)) execFileSync(GIT, ['worktree', 'remove', '--force', worker.worktreePath], { cwd: REPO, encoding: 'utf8' });
       }
-      execFileSync('git', ['worktree', 'prune'], { cwd: REPO, encoding: 'utf8' });
+      execFileSync(GIT, ['worktree', 'prune'], { cwd: REPO, encoding: 'utf8' });
       for (const worker of plan.workerPlans) {
-        if (spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${worker.branchName}`], { cwd: REPO }).status === 0) {
-          execFileSync('git', ['branch', '-D', worker.branchName], { cwd: REPO, encoding: 'utf8' });
+        if (spawnSync(GIT, ['show-ref', '--verify', '--quiet', `refs/heads/${worker.branchName}`], { cwd: REPO }).status === 0) {
+          execFileSync(GIT, ['branch', '-D', worker.branchName], { cwd: REPO, encoding: 'utf8' });
         }
       }
     }
@@ -234,8 +251,8 @@ try {
     assert.strictEqual(result.workerCount, 2);
     assert.strictEqual(fs.existsSync(path.join(first.worktreePath, 'left.txt')), false, 'the stray directory was removed before the worktree was made there');
     assert.ok(fs.existsSync(path.join(first.worktreePath, 'README.md')), 'the worktree stands at the path now');
-    for (const worker of plan.workerPlans) execFileSync('git', ['worktree', 'remove', '--force', worker.worktreePath], { cwd: REPO, encoding: 'utf8' });
-    for (const worker of plan.workerPlans) execFileSync('git', ['branch', '-D', worker.branchName], { cwd: REPO, encoding: 'utf8' });
+    for (const worker of plan.workerPlans) execFileSync(GIT, ['worktree', 'remove', '--force', worker.worktreePath], { cwd: REPO, encoding: 'utf8' });
+    for (const worker of plan.workerPlans) execFileSync(GIT, ['branch', '-D', worker.branchName], { cwd: REPO, encoding: 'utf8' });
   });
 
   test('rollbackCreatedResources with nothing of its own made removes nothing and keeps the coordination directory it did not make', () => {
@@ -272,7 +289,7 @@ try {
 } finally {
   process.env.PATH = originalPath;
   try {
-    for (const listedPath of worktreePaths().slice(1)) execFileSync('git', ['worktree', 'remove', '--force', listedPath], { cwd: REPO, encoding: 'utf8' });
+    for (const listedPath of worktreePaths().slice(1)) execFileSync(GIT, ['worktree', 'remove', '--force', listedPath], { cwd: REPO, encoding: 'utf8' });
   } catch {
     // the repository may be gone with the root below
   }
