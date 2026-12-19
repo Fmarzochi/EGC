@@ -672,6 +672,13 @@ function overlapsRelative(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+// The case of a path folded for a comparison: composed first, as a disk may
+// hand a name decomposed, then upper and lower, so a letter with more than
+// one lower form (the Greek sigma, final or not) meets its other forms.
+function foldPathCase(value: string): string {
+  return value.normalize('NFC').toUpperCase().toLowerCase();
+}
+
 // A lock of another machine is matched without regard to case: a machine
 // on Windows or on a default macOS disk keeps its key in one case (the
 // disk names one file in any case) and a Linux machine keeps the case the
@@ -679,7 +686,7 @@ function overlapsRelative(a: string, b: string): boolean {
 // same repository. Two files that differ only by case on Linux are refused
 // across machines too: the safe side, and the refusal names the holder.
 function overlapsRelativeAcrossMachines(a: string, b: string): boolean {
-  return overlapsRelative(a.toLowerCase(), b.toLowerCase());
+  return overlapsRelative(foldPathCase(a), foldPathCase(b));
 }
 
 // The lock a session of another machine holds on this path (or on a path

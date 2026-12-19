@@ -216,6 +216,15 @@ async function runTests() {
       await until(async () => (await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' })).ok, 'the path to be free on A after B released it');
       await bus.releasePath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.md' });
       await bus.releasePath(a.db, { sessionId: 'tab-on-a', path: 'docs/README.rst' });
+      // A letter with more than one lower form: the Greek sigma, final (ς)
+      // in the name A asks for and capital (Σ) in the one B holds.
+      const upperGreek = 'notes/\u039f\u0394\u0397\u0393\u039f\u03a3.md';
+      const finalSigma = 'notes/\u03bf\u03b4\u03b7\u03b3\u03bf\u03c2.md';
+      assert.strictEqual((await bus.claimPath(b.db, { sessionId: 'tab-on-b', path: upperGreek })).ok, true);
+      await until(async () => (await bus.listLocks(a.db)).some(lock => lock.machine_id === b.identity.id && lock.path.endsWith('.md') && !lock.path.endsWith('readme.md')), 'the Greek lock of B to reach A');
+      const greek = await bus.claimPath(a.db, { sessionId: 'tab-on-a', path: finalSigma });
+      assert.strictEqual(greek.ok, false, 'the final sigma meets the capital one: the same file');
+      assert.strictEqual(await bus.releasePath(b.db, { sessionId: 'tab-on-b', path: upperGreek }), true);
     });
 
     await test('a box sent to one machine reaches it opened, and the status file says who is online', async () => {
