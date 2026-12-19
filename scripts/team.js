@@ -376,21 +376,30 @@ function isBranchName(name) {
 
 // The remote the other machines use for a vault on this one. A network share
 // on Windows (\\server\share\...) is opened by the machines as a path;
-// anything else is reached over SSH, with the account, the host name and the
-// absolute path (a Windows path keeps its drive after the slash, the way git
-// reads it), each part encoded for a URL.
-function remoteForOthers(dir) {
+// anything else is reached over SSH, with the account, the host (the name of
+// this machine, or the address another machine reached it by, an IPv6 one in
+// brackets) and the absolute path (a Windows path keeps its drive after the
+// slash, the way git reads it), each part encoded for a URL.
+function remoteForOthers(dir, host = os.hostname()) {
   if (process.platform === 'win32' && dir.startsWith('\\\\')) {
     return { remote: dir, note: 'The other machines open the share by that path, so it has to be reachable from each of them under the same name.' };
   }
   const account = accountName();
-  const host = os.hostname();
+  const shownHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
   const posixPath = process.platform === 'win32' ? `/${dir.replaceAll('\\', '/')}` : dir;
   const encodedPath = posixPath.split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
   return {
-    remote: `ssh://${encodeURIComponent(account)}@${host}${encodedPath}`,
+    remote: `ssh://${encodeURIComponent(account)}@${shownHost}${encodedPath}`,
     note: `The other machines reach this one over SSH: an SSH server running here, a key of theirs authorized for ${account}, and git installed here. Away from home, this machine has to be reachable: the SSH port forwarded on your router, with the address of your home in place of ${host} (an IPv6 address in brackets) and the forwarded port after it (:<port>) when it is not 22, or the address of a VPN you already have; a vault on a git host is reachable from anywhere with nothing to open.`,
   };
+}
+
+// Whether the remote of the team is a vault on this machine: an absolute
+// path here (POSIX, or a Windows drive), which another machine cannot open as
+// it is; a URL or a Windows network share is reachable from the others.
+function isVaultOnThisMachine(remote) {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) || remote.startsWith('\\\\')) return false;
+  return path.isAbsolute(remote) || /^[a-zA-Z]:[\\/]/.test(remote);
 }
 
 // The account of this session, or a placeholder when the system cannot tell
@@ -606,9 +615,14 @@ async function handleInvite(args) {
     process.exit(1);
   }
   const central = loadRelay('mesh-config')?.readMeshConfig()?.central ?? null;
+  // A vault on this machine is a path here: the new machine is handed the
+  // SSH address of it, by the address it reached this machine on, the way
+  // `egc team host` prints it for the others.
+  const remoteForJoiner = isVaultOnThisMachine(team.remote) ? address => remoteForOthers(team.remote, address).remote : undefined;
   const outcome = await pairing.invite({
     team,
     central,
+    remoteForJoiner,
     port,
     host: optionValue(args, '--host', '0.0.0.0'),
     announce: !args.includes('--no-announce'),
