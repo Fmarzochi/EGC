@@ -116,8 +116,8 @@ function cliProcess(args, home) {
 
 // egc team invite on home A and egc team join on home B, each answered yes
 // once the same code is on both screens: the output of both commands.
-async function pairFromTerminal(homeA, homeB) {
-  const inviter = cliProcess(['invite', '--host', '127.0.0.1', '--no-announce'], homeA);
+async function pairFromTerminal(homeA, homeB, inviteArgs = []) {
+  const inviter = cliProcess(['invite', '--host', '127.0.0.1', '--no-announce', ...inviteArgs], homeA);
   try {
     await until(() => /egc team join 127\.0\.0\.1:\d+/.test(inviter.out.text), `the invitation to be ready:\n${inviter.out.text}`);
     const port = /egc team join 127\.0\.0\.1:(\d+)/.exec(inviter.out.text)[1];
@@ -148,6 +148,15 @@ async function runTests() {
     fs.mkdirSync(path.join(home, '.egc'), { recursive: true, mode: 0o700 });
     return home;
   };
+  // A home whose team syncs with a vault on this machine: the remote is a path.
+  const homeWithVault = (name, vault) => {
+    const home = homeOf(name);
+    fs.writeFileSync(path.join(home, '.egc', 'team.json'), JSON.stringify({ ...TEAM, remote: vault }));
+    return home;
+  };
+  // The path of a vault as the SSH URL of it carries it: a Windows path after
+  // a slash, its separators forward.
+  const vaultUrlPath = vault => (process.platform === 'win32' ? `/${vault.replaceAll('\\', '/')}` : vault);
   const inviteOn = (options) => {
     let port;
     const ready = new Promise(resolve => { options.onReady = info => { port = info.port; resolve(info); }; });
@@ -297,18 +306,42 @@ async function runTests() {
     });
 
     await test('a vault on the inviting machine reaches the new home as an SSH address of that machine, not as a path of it', async () => {
-      const homeA = homeOf('home-vault-a');
-      const homeB = homeOf('home-vault-b');
       const vault = path.join(root, 'vault-a.git');
-      fs.writeFileSync(path.join(homeA, '.egc', 'team.json'), JSON.stringify({ ...TEAM, remote: vault }));
-      const { inviter, joiner } = await pairFromTerminal(homeA, homeB);
+      const homeB = homeOf('home-vault-b');
+      const { inviter, joiner } = await pairFromTerminal(homeWithVault('home-vault-a', vault), homeB);
       assert.strictEqual(inviter.code, 0, inviter.text);
       assert.strictEqual(joiner.code, 0, joiner.text);
       const onB = JSON.parse(fs.readFileSync(path.join(homeB, '.egc', 'team.json'), 'utf8'));
       assert.match(onB.remote, /^ssh:\/\/[^@/]+@127\.0\.0\.1\//, `an SSH address of the inviting machine, by the address B reached it on: ${onB.remote}`);
-      assert.ok(decodeURIComponent(new URL(onB.remote).pathname).endsWith('vault-a.git'), `the path of the vault on A after the host: ${onB.remote}`);
+      assert.strictEqual(decodeURIComponent(new URL(onB.remote).pathname), vaultUrlPath(vault), `the whole path of the vault on A after the host: ${onB.remote}`);
       assert.deepStrictEqual({ ...onB, remote: TEAM.remote }, TEAM, 'everything but the remote crosses as it is');
       assert.match(joiner.text, /Remote:\s+ssh:\/\//, 'join shows the address it was handed');
+    });
+
+    await test('egc team invite --vault-address names where the vault is reached when the connection came through a forwarded port, and an IPv6 address goes in brackets', async () => {
+      const vault = path.join(root, 'vault-far.git');
+      const far = await pairFromTerminal(homeWithVault('home-far-a', vault), homeOf('home-far-b'), ['--vault-address', 'home.example.net:2222']);
+      assert.strictEqual(far.joiner.code, 0, far.joiner.text);
+      const onFar = JSON.parse(fs.readFileSync(path.join(root, 'home-far-b', '.egc', 'team.json'), 'utf8'));
+      assert.match(onFar.remote, /^ssh:\/\/[^@/]+@home\.example\.net:2222\//, onFar.remote);
+      assert.strictEqual(decodeURIComponent(new URL(onFar.remote).pathname), vaultUrlPath(vault), onFar.remote);
+      const six = await pairFromTerminal(homeWithVault('home-six-a', vault), homeOf('home-six-b'), ['--vault-address', '2001:db8::7']);
+      assert.strictEqual(six.joiner.code, 0, six.joiner.text);
+      const onSix = JSON.parse(fs.readFileSync(path.join(root, 'home-six-b', '.egc', 'team.json'), 'utf8'));
+      assert.match(onSix.remote, /^ssh:\/\/[^@/]+@\[2001:db8::7\]\//, onSix.remote);
+    });
+
+    await test('egc team invite refuses a --vault-address that is not a host, and one for a team that does not sync with a vault on this machine', async () => {
+      const bad = cliProcess(['invite', '--host', '127.0.0.1', '--no-announce', '--vault-address', 'home.example.net/vault'], homeWithVault('home-bad-a', path.join(root, 'vault-bad.git')));
+      await until(() => bad.out.exited, 'invite to end');
+      assert.strictEqual(bad.out.code, 1);
+      assert.match(bad.out.text, /--vault-address takes a host name or address/);
+      const homeUrl = homeOf('home-url-a');
+      fs.writeFileSync(path.join(homeUrl, '.egc', 'team.json'), JSON.stringify(TEAM));
+      const url = cliProcess(['invite', '--host', '127.0.0.1', '--no-announce', '--vault-address', 'home.example.net'], homeUrl);
+      await until(() => url.out.exited, 'invite to end');
+      assert.strictEqual(url.out.code, 1);
+      assert.match(url.out.text, /not with a vault here/);
     });
 
     await test('egc team join refuses to run over a team this machine already has, and egc team invite needs one', async () => {
