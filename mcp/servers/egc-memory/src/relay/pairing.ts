@@ -252,6 +252,10 @@ export interface InviteOptions {
   // The person, asked whether the other screen shows the same code.
   confirm: (code: string) => Promise<boolean>;
   onReady?: (info: { port: number; addresses: string[]; announced: boolean }) => void;
+  // The remote the new machine is handed, from the address of this machine
+  // it connected to: a vault that lives on this machine is a path here and
+  // an SSH address there. Absent, the remote crosses as the team has it.
+  remoteForJoiner?: (localAddress: string) => string;
 }
 
 const WILDCARD_HOSTS = new Set(['0.0.0.0', '::', '[::]']);
@@ -308,7 +312,7 @@ export async function invite(options: InviteOptions): Promise<PairOutcome> {
     const failed = (error: unknown): void => resolve(refused(error instanceof Error ? error.message : String(error)));
     // The invitation goes to the first connection that says hello in time;
     // one that only holds the socket is dropped, and the next may come.
-    const admit = async (wire: Wire): Promise<void> => {
+    const admit = async (wire: Wire, localAddress: string): Promise<void> => {
       const theirs = await awaitHello(wire, HELLO_TIMEOUT_MS);
       if (!theirs || taken) {
         if (theirs) wire.send({ t: 'abort', reason: 'another machine is pairing' });
@@ -317,7 +321,7 @@ export async function invite(options: InviteOptions): Promise<PairOutcome> {
       }
       taken = true;
       clearTimeout(deadline);
-      resolve(await hostExchange(wire, theirs, keys, options));
+      resolve(await hostExchange(wire, theirs, keys, options, localAddress));
     };
     server.on('connection', socket => {
       const reason = turnAway();
@@ -328,7 +332,9 @@ export async function invite(options: InviteOptions): Promise<PairOutcome> {
       const wire = new Wire(socket, timeoutMs);
       wires.add(wire);
       wire.whenClosed().then(() => { wires.delete(wire); }, () => undefined);
-      admit(wire).catch(failed);
+      // The address of this machine the other one reached, an IPv4 one
+      // without the IPv6 mapping prefix a dual-stack listener reports.
+      admit(wire, (socket.localAddress ?? '').replace(/^::ffff:/i, '')).catch(failed);
     });
   });
   // No connection is let in from here on: the listener closes before the
@@ -342,7 +348,7 @@ export async function invite(options: InviteOptions): Promise<PairOutcome> {
   return outcome;
 }
 
-async function hostExchange(wire: Wire, theirs: Buffer, keys: PairingKeys, options: InviteOptions): Promise<PairOutcome> {
+async function hostExchange(wire: Wire, theirs: Buffer, keys: PairingKeys, options: InviteOptions, localAddress: string): Promise<PairOutcome> {
   try {
     wire.send({ t: 'hello', v: PAIR_PROTOCOL_VERSION, pub: keys.publicKey.toString('base64') });
     const shared = sharedSecretOrNull(keys, theirs);
@@ -362,7 +368,8 @@ async function hostExchange(wire: Wire, theirs: Buffer, keys: PairingKeys, optio
     }
     const id = newHexId();
     const address = { from: keys.publicKey.toString('base64'), to: theirs.toString('base64'), id };
-    wire.send({ t: 'team', id, box: sealBox(pairingSealKey(shared, keys.publicKey, theirs), address, { type: 'team', body: { team: options.team, central: options.central } }) });
+    const team = options.remoteForJoiner ? { ...options.team, remote: options.remoteForJoiner(localAddress) } : options.team;
+    wire.send({ t: 'team', id, box: sealBox(pairingSealKey(shared, keys.publicKey, theirs), address, { type: 'team', body: { team, central: options.central } }) });
     const done = await Promise.race([wire.next(), new Promise<null>(resolve => setTimeout(() => resolve(null), DONE_GRACE_MS).unref())]);
     return done?.t === 'done' ? { paired: true, reason: null } : refused('the team was sent, and the other machine did not say it was written');
   } finally {
