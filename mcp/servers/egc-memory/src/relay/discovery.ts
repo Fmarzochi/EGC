@@ -17,7 +17,9 @@ export const DISCOVERY_TIMEOUT_MS = 3000;
 // and its answer cross the network once each, and a frame of multicast is
 // dropped on Wi-Fi often enough that a search of one question misses a
 // central that is there (seen in the field between two machines on Wi-Fi,
-// found by the second question every time). RFC 6762 has a querier repeat.
+// found by the second question every time). A search is a burst of a few
+// questions over a few seconds, not a query kept open, so the interval
+// stays the same.
 export const ASK_AGAIN_MS = 1000;
 const TAG_LENGTH = 12;
 const MAX_SERVICE_NAME = 63;
