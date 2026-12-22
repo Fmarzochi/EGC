@@ -49,7 +49,7 @@ function makePlugin(body) {
 // store, best effort and detached, never reaches the real one.
 function runner(args, raw, env = {}) {
   const base = { ...process.env, HOME, USERPROFILE: HOME };
-  for (const key of ['EGC_HOOK_ID', 'ECC_HOOK_ID', 'EGC_OBSERVE_RUNNER_TIMEOUT_MS', 'ECC_OBSERVE_RUNNER_TIMEOUT_MS', 'BASH']) delete base[key];
+  for (const key of ['EGC_HOOK_ID', 'ECC_HOOK_ID', 'EGC_OBSERVE_RUNNER_TIMEOUT_MS', 'ECC_OBSERVE_RUNNER_TIMEOUT_MS', 'BASH', 'EGC_DIR']) delete base[key];
   const result = spawnSync(process.execPath, [RUNNER, ...args], { input: raw, env: { ...base, ...env }, encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
   if (result.error) throw result.error;
   return { code: result.status, out: result.stdout, err: result.stderr };
