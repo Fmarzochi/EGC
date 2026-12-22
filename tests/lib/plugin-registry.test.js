@@ -68,8 +68,10 @@ function canSymlink(dir) {
     fs.symlinkSync(path.join(dir, 'plugin.json'), path.join(dir, 'probe-link'));
     fs.unlinkSync(path.join(dir, 'probe-link'));
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // Only a platform without links for this user is a skip; anything else is a failure.
+    if (['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(error.code)) return false;
+    throw error;
   }
 }
 
@@ -259,7 +261,7 @@ try {
       assert.deepStrictEqual(npm('fail', '', () => registry.updatePlugin('fromnpm')).errors, ['Failed to download plugin from npm: boom: demo-plugin is not in this registry']);
     });
   } else {
-    console.log('  (the install from npm needs a POSIX shell and tar, skipped here)');
+    console.log(`  (the install from npm cases were not exercised here: ${process.platform === 'win32' ? 'Windows spawns no npm by that name' : 'no tar at /usr/bin/tar or /bin/tar'})`);
   }
 } finally {
   process.env.HOME = previous.HOME;
