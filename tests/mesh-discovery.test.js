@@ -226,12 +226,22 @@ async function runTests() {
     const banner = await waitForOutput(central, /Announced on the local network|not announced/);
     assert.match(banner, /EGC mesh central listening on /, banner);
     const announced = /Announced on the local network as .* \(_egc-mesh\._tcp\)/.test(banner);
-    const found = announced ? await discoverCentrals({ teamKey, timeoutMs: 2500 }) : [];
+    // The probe of this host: a search that found nothing and had a question
+    // fail to go out (no route to the multicast group, as a runner with no
+    // network has) throws the reason, and the discovery cases cannot run here.
+    let found = [];
+    let probeFailure = '';
+    if (announced) {
+      try {
+        found = await discoverCentrals({ teamKey, timeoutMs: 2500 });
+      } catch (error) {
+        probeFailure = `: ${error.message}`;
+      }
+    }
     const multicastAvailable = found.some(entry => entry.port === PORT);
     if (!multicastAvailable) {
-      console.log(announced
-        ? '[SKIP] the announcement did not come back on this host (no multicast on its interfaces); the discovery cases cannot run here.'
-        : `[SKIP] the central could not announce itself on this host; the discovery cases cannot run here.\n${banner}`);
+      const noMulticast = `[SKIP] the announcement did not come back on this host (no multicast on its interfaces${probeFailure}); the discovery cases cannot run here.`;
+      console.log(announced ? noMulticast : `[SKIP] the central could not announce itself on this host; the discovery cases cannot run here.\n${banner}`);
     }
 
     if (multicastAvailable) {
