@@ -84,25 +84,28 @@ async function withSeededHome(fn) {
   }
 }
 
-async function main() {
-  let passed = 0;
-  let failed = 0;
+let passed = 0;
+let failed = 0;
 
+async function run(name, fn) {
+  if (await test(name, fn)) passed++;
+  else failed++;
+}
+
+async function main() {
   console.log('\n=== state-db-writer hook ===\n');
 
   // A Windows persist is several times slower, and a queue of writers there
   // outlasted the 4 s budget: the hook gave up and the event was lost. The
   // budget is per platform, the lock's own default on Windows.
-  const budget = await test('a hook write waits 15 s for the store on Windows and 4 s elsewhere', async () => {
+  await run('a hook write waits 15 s for the store on Windows and 4 s elsewhere', async () => {
     const { hookLockTimeoutMs } = require(WRITER);
     assert.strictEqual(hookLockTimeoutMs('win32'), 15000);
     assert.strictEqual(hookLockTimeoutMs('linux'), 4000);
     assert.strictEqual(hookLockTimeoutMs('darwin'), 4000);
   });
-  passed += Number(budget);
-  failed += Number(!budget);
 
-  if (await test('a payload that arrives in pieces, with pauses, is recorded whole', async () => {
+  await run('a payload that arrives in pieces, with pauses, is recorded whole', async () => {
     await withSeededHome(async (homeDir, env) => {
       const payload = JSON.stringify({ event_type: 'tool_use', session_id: 'pieces-session', tool: 'Edit' });
       const middle = Math.floor(payload.length / 2);
@@ -111,9 +114,9 @@ async function main() {
       assert.deepStrictEqual(errorLines(result.stderr), [], `the writer reported an error: ${result.stderr}`);
       assert.strictEqual(await countEvents(homeDir, 'pieces-session'), 1, 'the event lands once the whole payload is in');
     });
-  })) passed++; else failed++;
+  });
 
-  if (await test('a payload over the input cap is refused aloud instead of lost in silence', async () => {
+  await run('a payload over the input cap is refused aloud instead of lost in silence', async () => {
     await withSeededHome(async (homeDir, env) => {
       const oversized = JSON.stringify({ event_type: 'tool_use', session_id: 'oversized-session', filler: 'x'.repeat(1024 * 1024) });
       const result = await runWriterInPieces([oversized], 20, env);
@@ -121,18 +124,18 @@ async function main() {
       assert.match(result.stderr, /cut off/, 'the writer must say the input was cut off');
       assert.strictEqual(await countEvents(homeDir, 'oversized-session'), 0, 'a partial payload is never recorded');
     });
-  })) passed++; else failed++;
+  });
 
-  if (await test('input that is not JSON is refused aloud instead of lost in silence', async () => {
+  await run('input that is not JSON is refused aloud instead of lost in silence', async () => {
     await withSeededHome(async (homeDir, env) => {
       const result = await runWriterInPieces(['{"event_type": "tool_use", "session_id": "broken-session"'], 20, env);
       assert.strictEqual(result.status, 0, result.stderr);
       assert.match(result.stderr, /not JSON/, 'the writer must say the input is not JSON');
       assert.strictEqual(await countEvents(homeDir, 'broken-session'), 0);
     });
-  })) passed++; else failed++;
+  });
 
-  if (await test('writes the event to the shared store when a harness variable points elsewhere', async () => {
+  await run('writes the event to the shared store when a harness variable points elsewhere', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-writer-home-'));
     try {
       const seeded = await createStateStore({ homeDir });
@@ -157,9 +160,9 @@ async function main() {
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
-  })) passed++; else failed++;
+  });
 
-  if (await test('a session_end event records the session with its tokens, its snapshot and its end, and the event itself', async () => {
+  await run('a session_end event records the session with its tokens, its snapshot and its end, and the event itself', async () => {
     await withSeededHome(async (homeDir, env) => {
       const result = runWriter({
         event_type: 'session_end',
@@ -197,9 +200,9 @@ async function main() {
         store.close();
       }
     });
-  })) passed++; else failed++;
+  });
 
-  if (await test('an event whose body says session_end ends the session too, as unknown adapter and harness, with no tokens when the usage is not numeric', async () => {
+  await run('an event whose body says session_end ends the session too, as unknown adapter and harness, with no tokens when the usage is not numeric', async () => {
     await withSeededHome(async (homeDir, env) => {
       const result = runWriter({ event: 'session_end', session_id: 'bodily-ended', usage: { input_tokens: 'many', output_tokens: null } }, env);
       assert.strictEqual(result.status, 0, result.stderr);
@@ -220,9 +223,9 @@ async function main() {
         store.close();
       }
     });
-  })) passed++; else failed++;
+  });
 
-  if (await test('a session_end without a session id records the event under the session of the environment and ends no session', async () => {
+  await run('a session_end without a session id records the event under the session of the environment and ends no session', async () => {
     await withSeededHome(async (homeDir, env) => {
       const result = runWriter({ event_type: 'session_end', usage: { input_tokens: 1, output_tokens: 1 } }, { ...env, EGC_SESSION_ID: 'from-environment' });
       assert.strictEqual(result.status, 0, result.stderr);
@@ -235,9 +238,9 @@ async function main() {
         store.close();
       }
     });
-  })) passed++; else failed++;
+  });
 
-  if (await test('a session that does not fit the schema is said and not recorded, and the event still is', async () => {
+  await run('a session that does not fit the schema is said and not recorded, and the event still is', async () => {
     await withSeededHome(async (homeDir, env) => {
       const result = runWriter({ event_type: 'session_end', session_id: 'misshapen-session', repo_root: 42 }, env);
       assert.strictEqual(result.status, 0);
@@ -250,18 +253,18 @@ async function main() {
         store.close();
       }
     });
-  })) passed++; else failed++;
+  });
 
-  if (await test('an event whose type is not a word is said and not recorded', async () => {
+  await run('an event whose type is not a word is said and not recorded', async () => {
     await withSeededHome(async (homeDir, env) => {
       const result = runWriter({ event_type: 7, session_id: 'typeless-session' }, env);
       assert.strictEqual(result.status, 0);
       assert.match(result.stderr, /\[state-db-writer\] Invalid runtimeEvent entity: .*\/eventType/);
       assert.strictEqual(await countEvents(homeDir, 'typeless-session'), 0);
     });
-  })) passed++; else failed++;
+  });
 
-  if (await test('a store that cannot be opened is said, and the hook still exits 0', async () => {
+  await run('a store that cannot be opened is said, and the hook still exits 0', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-writer-home-'));
     try {
       // A directory where the store should be: it exists, and opening it fails.
@@ -272,7 +275,7 @@ async function main() {
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
-  })) passed++; else failed++;
+  });
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
