@@ -105,7 +105,9 @@ export function answerOneShotQuestions(service: Pick<Service, 'type' | 'records'
       .map(record => ({ ...record, ttl: Math.min(record.ttl, ONE_SHOT_TTL_S) }));
     const answers = records.filter(record => record.type === 'PTR');
     const additionals = records.filter(record => record.type !== 'PTR');
-    mdns.respond({ id: packet.id, answers, additionals }, { address: rinfo.address, port: rinfo.port }, error => {
+    // A conventional unicast answer, as the section asks: the id and the
+    // question of the asker come back with the records.
+    mdns.respond({ id: packet.id, questions: packet.questions, answers, additionals }, { address: rinfo.address, port: rinfo.port }, error => {
       if (error) onError(asError(error));
     });
   });
@@ -132,7 +134,12 @@ function textOf(record: DnsRecord | undefined): Record<string, string> {
   if (Array.isArray(data)) parts = data;
   else if (data !== undefined) parts = [data];
   for (const part of parts) {
-    const text = Buffer.isBuffer(part) ? part.toString('utf8') : String(part);
+    // A TXT record is a list of strings, as bytes or decoded; anything else
+    // in its place is not a pair.
+    let text: string | null = null;
+    if (Buffer.isBuffer(part)) text = part.toString('utf8');
+    else if (typeof part === 'string') text = part;
+    if (text === null) continue;
     const equals = text.indexOf('=');
     if (equals <= 0) continue;
     txt[text.slice(0, equals).toLowerCase()] = text.slice(equals + 1);
@@ -154,7 +161,8 @@ export function servicesIn(packet: DnsPacket, typeName: string, rinfo: RemoteInf
     const target = srv.target;
     const addresses = records
       .filter(record => (record.type === 'A' || record.type === 'AAAA') && sameName(record.name, target))
-      .map(record => String(record.data));
+      .map(record => record.data)
+      .filter((data): data is string => typeof data === 'string');
     found.push({
       name: fqdn.slice(0, Math.max(0, fqdn.length - typeName.length - 1)),
       host: target,

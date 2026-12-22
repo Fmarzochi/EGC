@@ -264,6 +264,7 @@ async function runTests() {
         const lives = records.map(record => `${record.type}:${record.ttl}`).join(' ');
         assert.ok(records.every(record => record.ttl <= 10), `a one-shot answer lives ten seconds at most: ${lives}`);
         assert.ok(!records.some(record => record.name.startsWith('_services._dns-sd._udp')), 'the enumeration of service types is not part of the answer');
+        assert.deepStrictEqual((packet.questions || []).map(question => [question.name, question.type]), [['_egc-mesh._tcp.local', 'PTR']], 'a conventional unicast answer repeats the question of the asker');
       });
 
       await test('the search finds a central heard only through its answer to a question from a port of its own, at the address the answer came from', async () => {
