@@ -606,16 +606,31 @@ export async function withBusTransaction<T>(db: BusDb, work: () => Promise<T>): 
   }
 }
 
+// The identity of a lock within the locks of one machine: the key of its
+// project and the path relative to it, the primary key of the table.
+function remoteLockIdentity(projectKey: string, relativePath: string): string {
+  return `${projectKey}\u0000${relativePath}`;
+}
+
 // What a machine says it holds replaces what it said before, every lock of
-// it: a lock it released is gone with the next word from it. The caller
-// runs this inside withBusTransaction, so no claim lands between the old
-// snapshot and the new one.
+// it: a lock it released is gone with the next word from it. The new
+// snapshot lands before the old one goes: the locks the machine holds are
+// written first and the ones it no longer holds are removed after, so a
+// claim read on this connection between two statements of the refresh (a
+// transaction does not hide the writes of a connection from its own reads)
+// finds every lock the machine holds, and no claim lands in a gap.
 export async function recordRemoteLocks(db: BusDb, machineId: string, locks: unknown[]): Promise<void> {
   const clean = locks.map(cleanSharedLock).filter((lock): lock is SharedLock => lock !== null);
-  await db.run('DELETE FROM mesh_locks WHERE machine_id = ?', machineId);
   await Promise.all(clean.map(lock => db.run(
     `INSERT OR REPLACE INTO mesh_locks (machine_id, project_key, relative_path, session_id, acquired_at, ttl_seconds) VALUES (?, ?, ?, ?, ?, ?)`,
     machineId, lock.project_key, lock.relative_path, lock.session_id, lock.acquired_at, lock.ttl_seconds
+  )));
+  const kept = new Set(clean.map(lock => remoteLockIdentity(lock.project_key, lock.relative_path)));
+  const recorded = await db.all('SELECT project_key, relative_path FROM mesh_locks WHERE machine_id = ?', machineId);
+  const gone = recorded.filter(row => !kept.has(remoteLockIdentity(rowText(row.project_key), rowText(row.relative_path))));
+  await Promise.all(gone.map(row => db.run(
+    'DELETE FROM mesh_locks WHERE machine_id = ? AND project_key = ? AND relative_path = ?',
+    machineId, rowText(row.project_key), rowText(row.relative_path)
   )));
 }
 
