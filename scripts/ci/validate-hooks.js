@@ -9,8 +9,10 @@ const vm = require('node:vm');
 const Ajv = require('ajv');
 const { skipIfMissing, finishValidation } = require('#lib/validator-cli');
 
-const HOOKS_FILE = path.join(__dirname, '../../hooks/hooks.json');
-const HOOKS_SCHEMA_PATH = path.join(__dirname, '../../schemas/hooks.schema.json');
+// EGC_HOOKS_FILE and EGC_HOOKS_SCHEMA name another hooks file and schema, so
+// the suite runs the rules against files it writes, with or without the schema.
+const HOOKS_FILE = process.env.EGC_HOOKS_FILE ? path.resolve(process.env.EGC_HOOKS_FILE) : path.join(__dirname, '../../hooks/hooks.json');
+const HOOKS_SCHEMA_PATH = process.env.EGC_HOOKS_SCHEMA ? path.resolve(process.env.EGC_HOOKS_SCHEMA) : path.join(__dirname, '../../schemas/hooks.schema.json');
 const VALID_EVENTS = new Set([
   'SessionStart',
   'UserPromptSubmit',
