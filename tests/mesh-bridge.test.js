@@ -19,12 +19,17 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 
-const { CLI_TIMEOUT_MS } = require('./fixtures/subprocess-timeouts');
+const { CLI_TIMEOUT_MS, POOL_SCALE } = require('./fixtures/subprocess-timeouts');
 
 const ROOT = path.join(__dirname, '..');
 const BUILD = path.join(ROOT, 'mcp', 'servers', 'egc-memory', 'build');
 const MESH_CLI = path.join(ROOT, 'scripts', 'mesh.js');
-const STEP_TIMEOUT_MS = 8000;
+// A step waits 8 s alone, twice that under the pool, and twice again on
+// Windows, where the loopback and the SQLite file of each machine are slower
+// on a loaded runner: on 21/12 the Windows lane of main waited more than 8 s
+// for a lock to cross, in the pool and alone, with the relay forwarding every
+// second.
+const STEP_TIMEOUT_MS = 8000 * POOL_SCALE * (process.platform === 'win32' ? 2 : 1);
 
 if (!fs.existsSync(path.join(BUILD, 'relay', 'bridge.js'))) {
   console.log(`[SKIP] bridge build not found under ${BUILD}. Run 'npm run build' in mcp/servers/egc-memory first.`);
@@ -370,7 +375,7 @@ async function runTests() {
         assert.strictEqual(told.ok, true);
         const sentAt = Date.now();
         await until(() => pulls.length >= 1, 'F to pull after the word from D');
-        assert.ok(pulls[0] - sentAt < 8000, 'the pull came within the budget');
+        assert.ok(pulls[0] - sentAt < STEP_TIMEOUT_MS, 'the pull came within the budget');
         await until(async () => (await bus.readEvents(f.db, { sessionId: 'tab-on-f', projectPath: projectOnB })).some(event => event.kind === notify.MEMORY_CHANGED_KIND), 'the notice to be on the bus of F for its sessions');
         await bridgeD.stop();
         await bridgeF.stop();
