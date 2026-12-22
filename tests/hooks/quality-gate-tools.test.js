@@ -17,6 +17,7 @@ const os = require('os');
 const path = require('path');
 
 const { writeFakeTool, readCalls } = require('../fixtures/fake-tool');
+const { CLI_TIMEOUT_MS } = require('../fixtures/subprocess-timeouts');
 
 const HOOK = path.resolve(__dirname, '../../scripts/hooks/quality-gate.js');
 const IS_WINDOWS = process.platform === 'win32';
@@ -67,7 +68,7 @@ function runHook(filePath, env = {}) {
   const result = spawnSync(process.execPath, [HOOK], {
     input,
     encoding: 'utf8',
-    timeout: 30000,
+    timeout: CLI_TIMEOUT_MS,
     env: {
       ...process.env,
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,

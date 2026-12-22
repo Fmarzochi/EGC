@@ -18,6 +18,7 @@ const os = require('os');
 const path = require('path');
 
 const { writeFakeTool, readCalls } = require('../fixtures/fake-tool');
+const { CLI_TIMEOUT_MS } = require('../fixtures/subprocess-timeouts');
 
 const HOOK = path.resolve(__dirname, '../../scripts/hooks/stop-format-typecheck.js');
 const IS_WINDOWS = process.platform === 'win32';
@@ -80,7 +81,7 @@ function runStop(files, env = {}) {
   const result = spawnSync(process.execPath, [HOOK], {
     input: '{}',
     encoding: 'utf8',
-    timeout: 60000,
+    timeout: CLI_TIMEOUT_MS,
     env: {
       ...process.env,
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
@@ -122,20 +123,30 @@ try {
     assert.strictEqual(failing.stderr, '', 'a formatter that fails is not reported');
   });
 
-  test('TypeScript files under a tsconfig are typechecked once per tsconfig, and the errors that name an edited file are reported', () => {
+  test('TypeScript files under a tsconfig are typechecked once per tsconfig, and the errors that name an edited file, relative to the tsconfig or absolute, are reported', () => {
     const typed = path.join(root, 'typed');
     fs.mkdirSync(typed, { recursive: true });
     fs.writeFileSync(path.join(typed, 'package.json'), '{}');
     fs.writeFileSync(path.join(typed, 'tsconfig.json'), '{}');
     const a = fileIn(path.join(typed, 'src'), 'a.ts', 'export const a: number = 1;\n');
     const b = fileIn(path.join(typed, 'src'), 'b.ts', 'export const b = 2;\n');
-    const errors = [`${a}(1,14): error TS2322: boom`, 'src/other.ts(3,1): error TS1005: elsewhere'].join('\n');
-    const result = runStop([a, b], { FAKE_TOOL_EXIT: '2', FAKE_TOOL_STDOUT: errors });
+    const c = fileIn(path.join(typed, 'src'), 'c.ts', 'export const c = 3;\n');
+    // tsc names a file relative to its working directory, the tsconfig
+    // directory here, and some tools repeat the absolute path: both forms
+    // reach the edited file they name.
+    const errors = [
+      'src/a.ts(1,14): error TS2322: boom',
+      `${b}(1,14): error TS2451: twice`,
+      'src/other.ts(3,1): error TS1005: elsewhere',
+    ].join('\n');
+    const result = runStop([a, b, c], { FAKE_TOOL_EXIT: '2', FAKE_TOOL_STDOUT: errors });
     assert.strictEqual(result.status, 0, result.stderr);
     assert.deepStrictEqual(result.calls, [[npx, 'tsc', '--noEmit', '--pretty', 'false']], 'one tsc per tsconfig, through npx, with no formatter configured here');
     assert.match(result.stderr, /\[Hook\] TypeScript errors in a\.ts:/);
-    assert.ok(result.stderr.includes('error TS2322: boom'), 'the line of the edited file is repeated');
-    assert.ok(!result.stderr.includes('b.ts'), 'a file with no error of its own is not named');
+    assert.ok(result.stderr.includes('error TS2322: boom'), 'the error in the relative form reaches the edited file');
+    assert.match(result.stderr, /\[Hook\] TypeScript errors in b\.ts:/);
+    assert.ok(result.stderr.includes('error TS2451: twice'), 'the error in the absolute form reaches the edited file');
+    assert.ok(!result.stderr.includes('c.ts'), 'a file with no error of its own is not named');
     assert.ok(!result.stderr.includes('elsewhere'), 'an error of a file that was not edited is not repeated');
     const clean = runStop([a]);
     assert.deepStrictEqual(clean.calls, [[npx, 'tsc', '--noEmit', '--pretty', 'false']]);
