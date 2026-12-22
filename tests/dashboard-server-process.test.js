@@ -86,6 +86,7 @@ function get(port, reqPath, headers = {}) {
       res.on('data', chunk => { data += chunk; });
       res.on('end', () => resolve({ status: res.statusCode, body: data }));
     });
+    req.setTimeout(CLI_TIMEOUT_MS, () => req.destroy(new Error(`${reqPath} did not answer within ${CLI_TIMEOUT_MS} ms`)));
     req.on('error', reject);
     req.end();
   });

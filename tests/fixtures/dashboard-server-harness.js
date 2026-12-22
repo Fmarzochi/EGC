@@ -72,24 +72,25 @@ function runWithDashboardServer(testFn, done) {
     }
   };
 
+  const cleanupHandles = () => {
+    activeIntervals.forEach(id => clearInterval(id));
+    watchedFiles.forEach(file => fs.unwatchFile(file));
+  };
+
   try {
     delete require.cache[SERVER_MODULE];
     require(SERVER_MODULE);
   } catch (err) {
-    http.createServer = originalCreateServer;
-    global.setInterval = originalSetInterval;
-    fs.watchFile = originalWatchFile;
+    // A require that fails halfway may already have started a timer or a
+    // watch; both are cleared here, or the process would stay alive after
+    // the failure is reported.
+    cleanupHandles();
     return done(err);
   } finally {
     http.createServer = originalCreateServer;
     global.setInterval = originalSetInterval;
     fs.watchFile = originalWatchFile;
   }
-
-  const cleanupHandles = () => {
-    activeIntervals.forEach(id => clearInterval(id));
-    watchedFiles.forEach(file => fs.unwatchFile(file));
-  };
 
   if (typeof serverHandler !== 'function') {
     cleanupHandles();
