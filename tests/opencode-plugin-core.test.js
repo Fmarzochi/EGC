@@ -47,11 +47,14 @@ async function runCase(name, fn) {
   }
 }
 
+// Builds the plugin; the error carries what the build printed, so the
+// caller tells a build that declined (the SKIP marker of an optional build
+// without the peer) from one that was required and failed.
 function buildPlugin() {
   const result = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'build-opencode.js')], { cwd: REPO_ROOT, encoding: 'utf8' });
   const output = (result.stdout || '') + (result.stderr || '');
   if (result.status !== 0 || /SKIP: build-opencode/.test(output)) {
-    throw new Error(`OpenCode build unavailable: ${result.stderr || result.stdout || 'no output'}`);
+    throw new Error(`OpenCode build unavailable: ${output || 'no output'}`);
   }
 }
 
@@ -190,8 +193,13 @@ async function main() {
     core = await importDist('plugins', 'lib', 'egc-plugin-core.js');
     store = await importDist('plugins', 'lib', 'changed-files-store.js');
   } catch (error) {
-    if (/SKIP: build-opencode|OpenCode build unavailable/.test(error.message) || maybeSkipBaselineAbsent(error, 'OpenCode plugin core suite')) {
-      console.log(`SKIP: OpenCode plugin core suite (${error.message.split('\n')[0]})`);
+    // The build declines, with its SKIP marker, when the optional peer
+    // @opencode-ai/plugin is not installed: an environment without OpenCode,
+    // not a failure of the core. A build that was required
+    // (EGC_OPENCODE_BUILD=required, as the CI sets it) and failed prints no
+    // marker, and the suite fails with it instead of passing empty.
+    if (/SKIP: build-opencode/.test(error.message) || maybeSkipBaselineAbsent(error, 'OpenCode plugin core suite')) {
+      console.log(`SKIP: OpenCode plugin core suite (${error.message.split('\n').find(line => /SKIP: build-opencode/.test(line)) || error.message.split('\n')[0]})`);
       console.log('\nPassed: 0\nFailed: 0');
       process.exit(0);
     }
