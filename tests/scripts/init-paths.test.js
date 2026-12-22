@@ -30,8 +30,18 @@ const FAKE_ROOT = path.join(TMP, 'package');
 const BIN = path.join(TMP, 'bin');
 fs.mkdirSync(HOME, { recursive: true });
 fs.mkdirSync(BIN, { recursive: true });
-if (process.platform === 'win32') fs.writeFileSync(path.join(BIN, 'node.cmd'), `@"${process.execPath}" %*\r\n`);
-else fs.symlinkSync(process.execPath, path.join(BIN, 'node'));
+if (process.platform === 'win32') {
+  fs.writeFileSync(path.join(BIN, 'node.cmd'), `@"${process.execPath}" %*\r\n`);
+} else {
+  // A runner that denies links gets a copy of the executable instead.
+  try {
+    fs.symlinkSync(process.execPath, path.join(BIN, 'node'));
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(error.code)) throw error;
+    fs.copyFileSync(process.execPath, path.join(BIN, 'node'));
+    fs.chmodSync(path.join(BIN, 'node'), 0o755);
+  }
+}
 fs.mkdirSync(PROJECT, { recursive: true });
 
 let passed = 0;
