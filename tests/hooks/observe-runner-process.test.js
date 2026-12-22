@@ -130,7 +130,9 @@ try {
       fs.writeFileSync(outside, '#!/bin/sh\necho outside\n', { mode: 0o755 });
       try {
         fs.symlinkSync(outside, path.join(root, OBSERVE_RELATIVE_PATH));
-      } catch {
+      } catch (error) {
+        // Only a platform without links for this user is a skip; anything else is a failure.
+        if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(error.code)) throw error;
         console.log('    (no symbolic links for this user here, skipped)');
         return;
       }
