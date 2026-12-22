@@ -24,7 +24,14 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-init-paths-'));
 const HOME = path.join(TMP, 'home');
 const PROJECT = path.join(TMP, 'project');
 const FAKE_ROOT = path.join(TMP, 'package');
+// The only folder on the PATH of the runs: it holds node alone, so no tool
+// of this machine is found through its binary (the folder of node is where
+// npm puts the global commands too).
+const BIN = path.join(TMP, 'bin');
 fs.mkdirSync(HOME, { recursive: true });
+fs.mkdirSync(BIN, { recursive: true });
+if (process.platform === 'win32') fs.writeFileSync(path.join(BIN, 'node.cmd'), `@"${process.execPath}" %*\r\n`);
+else fs.symlinkSync(process.execPath, path.join(BIN, 'node'));
 fs.mkdirSync(PROJECT, { recursive: true });
 
 let passed = 0;
@@ -101,8 +108,12 @@ function makePackage({ builds = true } = {}) {
 function init(args, env = {}, nodeArgs = []) {
   fs.rmSync(path.join(FAKE_ROOT, 'scripts', 'doctor-calls'), { force: true });
   // The runners of GitHub export XDG_CONFIG_HOME, which would send the
-  // registration of some tools outside the scratch home; it is pinned inside it.
+  // registration of some tools outside the scratch home; it is pinned inside
+  // it. The PATH is the folder with node alone: the registration sees
+  // exactly the folders the test puts in the scratch home.
   const child = { ...process.env, HOME, USERPROFILE: HOME, XDG_CONFIG_HOME: path.join(HOME, '.config'), CI: '1', EGC_INIT_ROOT: FAKE_ROOT, ...env };
+  for (const key of Object.keys(child)) if (/^path$/i.test(key)) delete child[key];
+  child.PATH = BIN;
   delete child.EGC_DIR;
   const result = spawnSync(process.execPath, [...nodeArgs, INIT, ...args], { cwd: PROJECT, env: child, encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
   if (result.error) throw result.error;
@@ -159,16 +170,23 @@ try {
     assert.ok(!out.includes('MCP registration'), 'nothing runs after the failed bootstrap');
   });
 
-  test('--mcp-only skips the cognitive protocol, a quiet bootstrap reports no supported tool, and the registration writes the tools it always configures', () => {
+  test('--mcp-only skips the cognitive protocol, and the registration reports no tool, then the tools whose folders exist, then the same tools unchanged', () => {
+    const none = init(['--mcp-only', '--yes']);
+    assert.strictEqual(none.code, 0, none.err);
+    assert.match(none.out, /- {2}cognitive protocol {2}\(skipped with --mcp-only\)/);
+    assert.match(none.out, /- {2}MCP registration {2}\(no supported tool detected\)/, `with no tool on the PATH and none in the home, nothing is registered:\n${none.out}`);
+    // Cursor and Zed are detected by a folder in the home alone, on every platform.
+    fs.mkdirSync(path.join(HOME, '.cursor'), { recursive: true });
+    fs.mkdirSync(path.join(HOME, '.config', 'zed'), { recursive: true });
     const only = init(['--mcp-only', '--yes']);
     assert.strictEqual(only.code, 0, only.err);
-    assert.match(only.out, /- {2}cognitive protocol {2}\(skipped with --mcp-only\)/);
-    assert.match(only.out, /✓ {2}MCP registration {2}registered in .*Claude Code \(user scope\)/, `the first run writes the tools it always configures into the scratch home:\n${only.out}`);
-    assert.match(only.out, /Claude Code \(user scope\) {2}/, 'each tool is listed with the file it wrote');
+    assert.match(only.out, /✓ {2}MCP registration {2}registered in Cursor and Zed/, `the two tools whose folders exist are registered:\n${only.out}`);
+    assert.match(only.out, /Cursor {2}/, 'each tool is listed with the file it wrote');
+    assert.ok(fs.existsSync(path.join(HOME, '.cursor', 'mcp.json')), 'the Cursor file was written in the scratch home');
     const quiet = init(['--yes']);
     assert.strictEqual(quiet.code, 0, quiet.err);
-    assert.match(quiet.out, /- {2}cognitive protocol {2}\(no supported tool detected\)/);
-    assert.match(quiet.out, /✓ {2}MCP registration {2}\d+ tools? already registered/, `a second run finds them unchanged:\n${quiet.out}`);
+    assert.match(quiet.out, /- {2}cognitive protocol {2}\(no supported tool detected\)/, 'a quiet bootstrap reports no supported tool');
+    assert.match(quiet.out, /✓ {2}MCP registration {2}2 tools already registered/, `a second run finds the two unchanged:\n${quiet.out}`);
   });
 
   test('the memory line reads what the state store script reported: ready with its migrations, a warning, a failure, or nothing', () => {
