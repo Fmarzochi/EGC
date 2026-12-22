@@ -1,9 +1,10 @@
 /**
- * Tests for scripts/team.js against a memory server that fails: what the
- * command prints and how it exits when the server never answers, exits
- * early or refuses. The CLI finds the server by its path in the tree, so a
- * copy of the CLI runs in a temporary tree whose built server is the fake
- * of tests/fixtures/fake-memory-server.js.
+ * Tests for scripts/team.js against a memory server the suite controls:
+ * what the command prints and how it exits when the server never answers,
+ * exits early, refuses, or reports a sync and a status with every field.
+ * The CLI spawns the script EGC_MEMORY_SERVER names, so the CLI of the tree
+ * itself runs against the fake of tests/fixtures/fake-memory-server.js (a
+ * copy of the CLI in a temporary tree would not count for its coverage).
  *
  * Run with: node tests/team-cli-server-failures.test.js
  */
@@ -11,13 +12,26 @@
 'use strict';
 
 const assert = require('assert');
-const { spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const { suiteEnv } = require('./fixtures/suite-env');
+
 const ROOT = path.resolve(__dirname, '..');
+const CLI = path.join(ROOT, 'scripts', 'team.js');
+const FAKE_SERVER = path.join(ROOT, 'tests', 'fixtures', 'fake-memory-server.js');
 const TEAM_KEY = 'ab'.repeat(32);
+const TEST_ENV = suiteEnv(process.env);
+
+// Fixed git locations before a PATH lookup.
+const GIT_BIN = [
+  '/usr/bin/git',
+  '/usr/local/bin/git',
+  '/opt/homebrew/bin/git',
+  String.raw`C:\Program Files\Git\cmd\git.exe`,
+].find(candidate => fs.existsSync(candidate)) || 'git';
 
 const results = [];
 
@@ -33,50 +47,38 @@ function test(name, fn) {
   }
 }
 
-// The tree the copied CLI runs in: the CLI, its client, the package manifest
-// they read the version from, and the fake server where the built one lives.
-function makeTree(base) {
-  const tree = path.join(base, 'tree');
-  const copies = [
-    ['scripts/team.js', 'scripts/team.js'],
-    ['scripts/lib/team-mcp-client.js', 'scripts/lib/team-mcp-client.js'],
-    ['scripts/lib/team-remote-address.js', 'scripts/lib/team-remote-address.js'],
-    ['scripts/lib/team-config.js', 'scripts/lib/team-config.js'],
-    ['scripts/lib/team-autosync.js', 'scripts/lib/team-autosync.js'],
-    ['scripts/lib/relay-module.js', 'scripts/lib/relay-module.js'],
-    ['tests/fixtures/fake-memory-server.js', 'mcp/servers/egc-memory/build/index.js'],
-  ];
-  for (const [from, to] of copies) {
-    fs.mkdirSync(path.dirname(path.join(tree, to)), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, from), path.join(tree, to));
-  }
-  fs.writeFileSync(path.join(tree, 'package.json'), JSON.stringify({ name: 'egc-cli-under-test', version: '0.0.0-test' }));
-  return tree;
+function git(args, cwd) {
+  return execFileSync(GIT_BIN, args, { cwd, encoding: 'utf8', env: TEST_ENV, stdio: 'pipe' }).trim();
 }
 
 function runTests() {
   console.log('\n=== Testing the team CLI against a failing memory server ===\n');
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-team-cli-failures-'));
-  const tree = makeTree(base);
-  const cli = path.join(tree, 'scripts', 'team.js');
 
   const home = () => fs.mkdtempSync(path.join(base, 'home-'));
-  const configured = () => {
+  const configured = (extra = {}) => {
     const dir = home();
     fs.mkdirSync(path.join(dir, '.egc'), { recursive: true });
-    fs.writeFileSync(path.join(dir, '.egc', 'team.json'), JSON.stringify({ backend: 'git', remote: 'ssh://git@sync.example.invalid/team.git', branch: 'main', teamKey: TEAM_KEY }));
+    fs.writeFileSync(path.join(dir, '.egc', 'team.json'), JSON.stringify({ backend: 'git', remote: 'ssh://git@sync.example.invalid/team.git', branch: 'main', teamKey: TEAM_KEY, ...extra }));
     return dir;
   };
   // The budget the CLI gives the server: long enough for a slow runner to
   // start the CLI and the fake server and reach the hang, short enough to
   // keep the suite quick.
-  const run = (dir, args, mode, budget = '2000') => spawnSync(process.execPath, [cli, ...args], {
+  const run = (dir, args, mode, budget = '2000', server = FAKE_SERVER) => spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
     timeout: 60000,
-    env: { ...process.env, HOME: dir, USERPROFILE: dir, EGC_FAKE_MODE: mode, EGC_TEAM_CALL_TIMEOUT_MS: budget },
+    env: { ...TEST_ENV, HOME: dir, USERPROFILE: dir, EGC_MEMORY_SERVER: server, EGC_FAKE_MODE: mode, EGC_TEAM_CALL_TIMEOUT_MS: budget },
   });
 
   try {
+    test('a server EGC_MEMORY_SERVER names that is not there ends the command before anything runs: the server is not built', () => {
+      const result = run(configured(), ['sync'], 'answers', '2000', path.join(base, 'not-built', 'index.js'));
+      assert.strictEqual(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Memory server not built\. Run "npm run build" in mcp\/servers\/egc-memory\//);
+      assert.ok(!result.stdout.includes('Sync complete'), 'nothing ran without a server');
+    });
+
     test('sync against a server that never answers exits 1, names the budget and what the server wrote, and says what a git prompt is', () => {
       const result = run(configured(), ['sync'], 'hangs');
       assert.strictEqual(result.status, 1, result.stderr);
@@ -96,6 +98,17 @@ function runTests() {
       assert.strictEqual(result.status, 1, result.stderr);
       assert.match(result.stderr, /The memory server exited with code 3 before answering team_sync; the server wrote: \[memory\] store: cannot open \/nowhere\/state\.db/);
       assert.ok(!result.stderr.includes('git ls-remote'), 'an exit is not a prompt');
+    });
+
+    test('sync against a server that reports pulled, pushed, rejected and conflicting files prints each count and the warning, and completes', () => {
+      const result = run(configured(), ['sync'], 'sync-report');
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Sync complete:/);
+      assert.match(result.stdout, /Pulled: 2 files/);
+      assert.match(result.stdout, /Pushed: 1 commits/);
+      assert.match(result.stdout, /Rejected: 3 files \(not verified team envelopes\)/);
+      assert.match(result.stdout, /Conflicts: 1 \(resolve manually in ~\/\.egc\/team-sync\/\)/);
+      assert.match(result.stdout, /Warning: a document above the cap stayed home/);
     });
 
     test('init refused by the server exits 1 with the refusal and writes no configuration', () => {
@@ -136,6 +149,16 @@ function runTests() {
       }
     });
 
+    test('status against a server that reports prints the last sync, the uncommitted changes, the conflicts and the remote the server names', () => {
+      const result = run(configured(), ['status'], 'status-report');
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Last sync: 2026-12-22T10:00:00\.000Z/);
+      assert.match(result.stdout, /Uncommitted changes: false/);
+      assert.match(result.stdout, /Conflicts: 2/);
+      assert.match(result.stdout, /Remote: ssh:\/\/git@vault\.example\.invalid\/team\.git/);
+      assert.match(result.stdout, /Autosync: off/);
+    });
+
     test('status against a server that exits falls back to the local checkout instead of failing', () => {
       const result = run(configured(), ['status'], 'exits');
       assert.strictEqual(result.status, 0, result.stderr);
@@ -148,6 +171,34 @@ function runTests() {
       assert.strictEqual(result.status, 0, result.stderr);
       assert.match(result.stdout, /Remote:\s+ssh:\/\/git@sync\.example\.invalid\/team\.git/);
       assert.match(result.stdout, /Repo:\s+not initialized/);
+    });
+
+    test('the fallback status shows the checkout of the sync when there is one, with its last commit, and without one when it has no commit yet', () => {
+      const withCommit = configured();
+      const checkout = path.join(withCommit, '.egc', 'team-sync');
+      fs.mkdirSync(checkout, { recursive: true });
+      git(['init', '-q'], checkout);
+      git(['-c', 'user.name=EGC Test', '-c', 'user.email=egc-test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'sealed state'], checkout);
+      const committed = run(withCommit, ['status'], 'exits');
+      assert.strictEqual(committed.status, 0, committed.stderr);
+      assert.match(committed.stdout, /Repo:\s+initialized/);
+      assert.match(committed.stdout, /Last commit: \d{4}-\d{2}-\d{2} /);
+
+      const empty = configured();
+      fs.mkdirSync(path.join(empty, '.egc', 'team-sync'), { recursive: true });
+      git(['init', '-q'], path.join(empty, '.egc', 'team-sync'));
+      const uncommitted = run(empty, ['status'], 'exits');
+      assert.strictEqual(uncommitted.status, 0, uncommitted.stderr);
+      assert.match(uncommitted.stdout, /Repo:\s+initialized/);
+      assert.ok(!uncommitted.stdout.includes('Last commit:'), 'a checkout without a commit names none');
+    });
+
+    test('status shows the last automatic run beside the switch when the stamp of the autosync is there', () => {
+      const dir = configured({ autosync: true });
+      fs.writeFileSync(path.join(dir, '.egc', 'team-autosync.json'), JSON.stringify({ lastRun: '2026-12-22T09:00:00.000Z', reason: 'session-start', ok: true, detail: 'pulled 2 files, pushed 1 commits' }));
+      const result = run(dir, ['status'], 'exits');
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Autosync: on \(last run 2026-12-22T09:00:00\.000Z, session-start, ok: pulled 2 files, pushed 1 commits\)/);
     });
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
