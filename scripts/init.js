@@ -50,7 +50,11 @@ const c = {
   red:    isTTY ? '\x1b[31m' : '',
 };
 
-const ROOT_DIR = path.resolve(__dirname, '..');
+// The package this init belongs to; EGC_INIT_ROOT names another root, so
+// the tests run the paths of a broken or a repaired install (a build that
+// is missing, a bootstrap that fails, a doctor that finds errors) against a
+// scratch package instead of the one shipped.
+const ROOT_DIR = process.env.EGC_INIT_ROOT ? path.resolve(process.env.EGC_INIT_ROOT) : path.resolve(__dirname, '..');
 const GUARDIAN_BIN = path.join(ROOT_DIR, 'mcp', 'servers', 'egc-guardian', 'build', 'index.js');
 const MEMORY_BIN = path.join(ROOT_DIR, 'mcp', 'servers', 'egc-memory', 'build', 'index.js');
 const HOME = os.homedir();
