@@ -10,33 +10,39 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
-// Point HOME at a scratch directory before the server resolves it, so the
-// dashboard token it mints never touches the real ~/.egc.
-const SANDBOX_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'egc-dashboard-home-')));
-process.env.HOME = SANDBOX_HOME;
-process.env.USERPROFILE = SANDBOX_HOME;
-process.on('exit', () => {
-  try {
-    fs.rmSync(SANDBOX_HOME, { recursive: true, force: true });
-  } catch {
-    // best effort: a leftover scratch directory is not a test failure
-  }
-});
-
+// The harness points HOME at a scratch directory before anything resolves
+// it, so the dashboard token the server mints never touches the real ~/.egc.
+const {
+  TOKEN_HEADER,
+  PANEL_PORT,
+  dashboardToken,
+  runWithDashboardServer,
+  withDashboardServer,
+  requestDashboard,
+  getWithToken,
+  eventHeaders,
+} = require('./fixtures/dashboard-server-harness');
 const { createAccumulator } = require('../dashboard/accumulator');
-const { TOKEN_HEADER, resolveTokenPath } = require('../dashboard/ops');
-const { PORT: PANEL_PORT } = require('../dashboard/port');
 const WebSocket = require(require.resolve('ws', { paths: [path.join(__dirname, '..', 'dashboard')] }));
 
-function dashboardToken() {
-  return fs.readFileSync(resolveTokenPath(), 'utf8').trim();
+// A GET with no headers of its own, as a browser asks for a static file.
+function getStatic(port, reqPath) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port, path: reqPath, method: 'GET' }, (res) => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => resolve({ status: res.statusCode, data }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 // ---------------------------------------------------------------------------
-// Tests — every scenario that should be caught by the guard clause
+// Tests, every scenario that should be caught by the guard clause
 // ---------------------------------------------------------------------------
 
 test('valid event with ide string creates provider state and counts tool calls', () => {
@@ -134,93 +140,6 @@ test('replay stores file path from detail-shaped file-edit event', () => {
 // ---------------------------------------------------------------------------
 // HTTP Server Payload Cap Regression Test Case (Live POST verification)
 // ---------------------------------------------------------------------------
-
-function runWithDashboardServer(testFn, done) {
-  const originalCreateServer = http.createServer;
-  const originalSetInterval = global.setInterval;
-  const originalWatchFile = fs.watchFile;
-  
-  let serverHandler = null;
-  const activeIntervals = [];
-  const watchedFiles = [];
-
-  // Listeners the server attaches to its http.Server (the WebSocket upgrade
-  // among them) are replayed onto the real test server below.
-  const serverListeners = [];
-  http.createServer = (handler) => {
-    serverHandler = handler;
-    return { listen: () => {}, on: (event, listener) => { serverListeners.push([event, listener]); } };
-  };
-
-  global.setInterval = (cb, ms) => {
-    const timerId = originalSetInterval(cb, ms);
-    activeIntervals.push(timerId);
-    return timerId;
-  };
-
-  fs.watchFile = (filename, options, listener) => {
-    watchedFiles.push(filename);
-    if (typeof options === 'function') {
-      originalWatchFile(filename, {}, options);
-    } else {
-      originalWatchFile(filename, options, listener);
-    }
-  };
-
-  try {
-    delete require.cache[require.resolve('../dashboard/server.js')];
-    require('../dashboard/server.js');
-  } catch (err) {
-    http.createServer = originalCreateServer;
-    global.setInterval = originalSetInterval;
-    fs.watchFile = originalWatchFile;
-    return done(err);
-  } finally {
-    http.createServer = originalCreateServer;
-    global.setInterval = originalSetInterval;
-    fs.watchFile = originalWatchFile;
-  }
-
-  const cleanupHandles = () => {
-    activeIntervals.forEach(id => clearInterval(id));
-    watchedFiles.forEach(file => fs.unwatchFile(file));
-  };
-
-  if (typeof serverHandler !== 'function') {
-    cleanupHandles();
-    return done(new Error('Failed to intercept dashboard server route handler logic'));
-  }
-
-  const testServer = http.createServer(serverHandler);
-  // Only the WebSocket upgrade is replayed: the server's own 'error'
-  // listener exits the process, which would hide a failing test.
-  for (const [event, listener] of serverListeners) {
-    if (event === 'upgrade') testServer.on(event, listener);
-  }
-  let finished = false;
-
-  const cleanup = (err) => {
-    if (finished) return;
-    finished = true;
-    testServer.close(() => {
-      cleanupHandles();
-      done(err);
-    });
-  };
-
-  testServer.on('error', (err) => {
-    cleanup(err);
-  });
-
-  testServer.listen(0, '127.0.0.1', () => {
-    const DYNAMIC_PORT = testServer.address().port;
-    try {
-      testFn(DYNAMIC_PORT, cleanup);
-    } catch (err) {
-      cleanup(err);
-    }
-  });
-}
 
 test('POST /event rejects payloads larger than 256 KB with 413 status code', (t, done) => {
   runWithDashboardServer((port, cleanup) => {
@@ -357,10 +276,10 @@ test('POST /event still accepts valid JSON with 200 status code', (t, done) => {
 
 test('POST /event handles multi-byte UTF-8 character split across TCP chunks', (t, done) => {
   runWithDashboardServer((port, cleanup) => {
-    const payload = JSON.stringify({ ide: 'claude', event: 'pre_tool', text: '\u00E9' });
+    const payload = JSON.stringify({ ide: 'claude', event: 'pre_tool', text: 'é' });
     const buf = Buffer.from(payload, 'utf8');
 
-    const charIndex = payload.indexOf('\u00E9');
+    const charIndex = payload.indexOf('é');
     const byteBeforeChar = Buffer.byteLength(payload.slice(0, charIndex), 'utf8');
     const splitPoint = byteBeforeChar + 1;
 
@@ -412,16 +331,7 @@ test('static file added after startup is served, traversal still 404 (EGC#918)',
     const relPath = '/' + fileName;
     fs.writeFileSync(filePath, 'hello-after-startup', 'utf8');
 
-    const get = (p) => new Promise((resolve, reject) => {
-      const req = http.request({ hostname: '127.0.0.1', port, path: p, method: 'GET' }, (res) => {
-        let data = '';
-        res.setEncoding('utf8');
-        res.on('data', (c) => { data += c; });
-        res.on('end', () => resolve({ status: res.statusCode, data }));
-      });
-      req.on('error', reject);
-      req.end();
-    });
+    const get = (p) => getStatic(port, p);
 
     const finish = (err) => {
       try { fs.unlinkSync(filePath); } catch (_) { /* best-effort cleanup */ }
@@ -455,16 +365,7 @@ test('debounce: burst of misses triggers at most one rebuild per interval (EGC#9
     const filePath = path.join(PUBLIC, fileName);
     const relPath = '/' + fileName;
 
-    const get = (p) => new Promise((resolve, reject) => {
-      const req = http.request({ hostname: '127.0.0.1', port, path: p, method: 'GET' }, (res) => {
-        let data = '';
-        res.setEncoding('utf8');
-        res.on('data', (c) => { data += c; });
-        res.on('end', () => resolve({ status: res.statusCode, data }));
-      });
-      req.on('error', reject);
-      req.end();
-    });
+    const get = (p) => getStatic(port, p);
 
     const finish = (err) => {
       try { fs.unlinkSync(filePath); } catch (_) { /* best-effort cleanup */ }
@@ -473,21 +374,21 @@ test('debounce: burst of misses triggers at most one rebuild per interval (EGC#9
 
     (async () => {
       try {
-        // Miss 1 — triggers rebuild (before file exists → 404)
+        // Miss 1, triggers rebuild (before file exists → 404)
         const miss1 = await get(relPath);
         assert.equal(miss1.status, 404, 'Miss before file created should 404');
 
         // Create the file
         fs.writeFileSync(filePath, 'debounced', 'utf8');
 
-        // Miss 2 — inside debounce window, should NOT rebuild → 404
+        // Miss 2, inside debounce window, should NOT rebuild → 404
         const miss2 = await get(relPath);
         assert.equal(miss2.status, 404, 'Second miss inside debounce window should still 404');
 
         // Wait for debounce window to pass
         await new Promise(r => setTimeout(r, 3500));
 
-        // Miss 3 — after window, should rebuild and serve
+        // Miss 3, after window, should rebuild and serve
         const miss3 = await get(relPath);
         assert.equal(miss3.status, 200, 'Miss after debounce window should serve the file');
         assert.equal(miss3.data, 'debounced', 'Served content must match');
@@ -504,38 +405,6 @@ test('debounce: burst of misses triggers at most one rebuild per interval (EGC#9
 // POST /event authentication, ide allowlist, CORS pin, WebSocket origin
 // (security audit 2026-08-17, F1/F4/F9/F10)
 // ---------------------------------------------------------------------------
-
-function requestDashboard(port, { body, headers = {}, method = 'POST', path: reqPath = '/event' } = {}) {
-  return new Promise((resolve, reject) => {
-    const payload = body === undefined ? '' : body;
-    const req = http.request({
-      hostname: '127.0.0.1',
-      port,
-      path: reqPath,
-      method,
-      headers: { 'Content-Length': Buffer.byteLength(payload), ...headers },
-    }, res => {
-      let data = '';
-      res.setEncoding('utf8');
-      res.on('data', chunk => { data += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
-    });
-    req.on('error', reject);
-    req.end(payload);
-  });
-}
-
-function withDashboardServer(fn) {
-  return new Promise((resolve, reject) => {
-    runWithDashboardServer((port, cleanup) => {
-      fn(port).then(() => cleanup(), err => cleanup(err));
-    }, err => (err ? reject(err) : resolve()));
-  });
-}
-
-function eventHeaders(extra = {}) {
-  return { 'Content-Type': 'application/json', [TOKEN_HEADER]: dashboardToken(), ...extra };
-}
 
 const EVENT = JSON.stringify({ ide: 'claude', event: 'pre_tool', tool: 'Bash', detail: 'git status' });
 
@@ -700,20 +569,6 @@ const DATA_ROUTES = [
   ['/capabilities', 200], ['/telemetry', 200], ['/replay/sessions', 200], ['/replay/events?session=x', 400],
   ['/session-history', 200], ['/prices', 200], ['/cost-summary', 200], ['/cost-summary?range=7d', 200], ['/stats', 200],
 ];
-
-function getWithToken(port, reqPath, token) {
-  return new Promise((resolve, reject) => {
-    const headers = token === undefined ? {} : { [TOKEN_HEADER]: token };
-    const req = http.request({ hostname: '127.0.0.1', port, path: reqPath, method: 'GET', headers }, res => {
-      let data = '';
-      res.setEncoding('utf8');
-      res.on('data', chunk => { data += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode, body: data }));
-    });
-    req.on('error', reject);
-    req.end();
-  });
-}
 
 test('the data routes answer only a request that carries the dashboard token', () => withDashboardServer(async port => {
   for (const [reqPath, status] of DATA_ROUTES) {
