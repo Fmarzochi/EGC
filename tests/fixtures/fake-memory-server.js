@@ -73,7 +73,7 @@ rl.on('line', line => {
   }
   if (request.method !== 'tools/call') return;
   const name = request.params.name;
-  if (REPORTS[mode]) {
+  if (Object.hasOwn(REPORTS, mode)) {
     result(request.id, [{ type: 'text', text: JSON.stringify(REPORTS[mode]) }]);
     return;
   }
