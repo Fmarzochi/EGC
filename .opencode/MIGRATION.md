@@ -105,8 +105,6 @@ The EGC OpenCode configuration includes translated hooks:
 ```bash
 # Install OpenCode CLI
 npm install -g opencode-ai
-# or
-curl -fsSL https://opencode.ai/install | bash
 ```
 
 ### 2. Use the EGC OpenCode Configuration
