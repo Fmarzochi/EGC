@@ -48,6 +48,8 @@ function writeHooks(content) {
 // does not exist, so only its own rules run.
 function run(file, { withSchema = true } = {}) {
   const env = { ...process.env, EGC_HOOKS_FILE: file };
+  // Nothing ambient decides the schema: the shipped one, unless withheld here.
+  delete env.EGC_HOOKS_SCHEMA;
   if (!withSchema) env.EGC_HOOKS_SCHEMA = NO_SCHEMA;
   const result = spawnSync(process.execPath, [SCRIPT], { cwd: ROOT, env, encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
   if (result.error) throw result.error;
