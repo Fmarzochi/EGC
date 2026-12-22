@@ -82,8 +82,12 @@ function writeLock(lock) {
   fs.writeFileSync(registry.PLUGINS_LOCK_PATH, typeof lock === 'string' ? lock : JSON.stringify(lock));
 }
 
+// The tar of the system, at its fixed place, so no PATH entry decides which
+// program builds the archives here.
+const TAR = ['/usr/bin/tar', '/bin/tar'].find(candidate => fs.existsSync(candidate)) || null;
+
 function tarAvailable() {
-  return spawnSync('tar', ['--version'], { encoding: 'utf8', stdio: 'pipe' }).status === 0;
+  return TAR !== null && spawnSync(TAR, ['--version'], { encoding: 'utf8', stdio: 'pipe' }).status === 0;
 }
 
 // An archive built from a stage directory whose root entry is `root`.
@@ -92,7 +96,7 @@ function buildArchive(name, root, fill) {
   fs.mkdirSync(path.join(stage, root), { recursive: true });
   fill(path.join(stage, root));
   const archive = path.join(TMP, `${name}.tgz`);
-  const packed = spawnSync('tar', ['-czf', archive, '-C', stage, root], { encoding: 'utf8', stdio: 'pipe' });
+  const packed = spawnSync(TAR, ['-czf', archive, '-C', stage, root], { encoding: 'utf8', stdio: 'pipe' });
   assert.strictEqual(packed.status, 0, packed.stderr);
   return archive;
 }
