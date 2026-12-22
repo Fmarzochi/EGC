@@ -39,7 +39,7 @@ if (process.platform === 'win32') {
   } catch (error) {
     if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(error.code)) throw error;
     fs.copyFileSync(process.execPath, path.join(BIN, 'node'));
-    fs.chmodSync(path.join(BIN, 'node'), 0o755);
+    fs.chmodSync(path.join(BIN, 'node'), 0o700);
   }
 }
 fs.mkdirSync(PROJECT, { recursive: true });
