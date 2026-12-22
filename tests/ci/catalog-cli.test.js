@@ -33,8 +33,15 @@ function test(name, fn) {
   }
 }
 
+// The environment of the runs: nothing ambient turns the strict mode on.
+function childEnv(env = {}) {
+  const base = { ...process.env };
+  delete base.EGC_CATALOG_STRICT;
+  return { ...base, ...env };
+}
+
 function cli(args, env = {}) {
-  const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, env: { ...process.env, ...env }, encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, env: childEnv(env), encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
   if (result.error) throw result.error;
   return { code: result.status, out: result.stdout, err: result.stderr };
 }
@@ -60,7 +67,7 @@ function mainAgainst(root, outputMode) {
     `main({ root: ${JSON.stringify(root)}, outputMode: ${JSON.stringify(outputMode)} });`,
     '',
   ].join('\n'));
-  const result = spawnSync(process.execPath, [runner], { cwd: ROOT, encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
+  const result = spawnSync(process.execPath, [runner], { cwd: ROOT, env: childEnv(), encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
   if (result.error) throw result.error;
   return { code: result.status, out: result.stdout, err: result.stderr };
 }
@@ -104,8 +111,9 @@ try {
     assert.strictEqual(code, 1);
     assert.match(out, /^Catalog counts:\n- agents: 1\n- commands: 1\n- skills: 1\n- rules: 1\n\n$/);
     assert.match(err, /^Documentation count mismatches found:\n/);
-    assert.match(err, /- README\.md quick-start summary: agents documented = 9, actual 1\n/);
-    assert.match(err, /- README\.md quick-start summary: rules documented = 9, actual 1\n/);
+    for (const category of ['agents', 'skills', 'commands', 'rules']) {
+      assert.ok(err.includes(`- README.md quick-start summary: ${category} documented = 9, actual 1\n`), `${category} is listed`);
+    }
     assert.ok(!out.includes('match the repository catalog'));
   });
 
@@ -114,6 +122,9 @@ try {
     assert.strictEqual(code, 1);
     assert.match(out, /\| Agents \| 1 \| `agents\/\*\.md` \|\n/);
     assert.match(out, /\n## Mismatches\n\n- README\.md quick-start summary: agents documented = 9, actual 1\n/);
+    for (const category of ['agents', 'skills', 'commands', 'rules']) {
+      assert.ok(out.includes(`- README.md quick-start summary: ${category} documented = 9, actual 1\n`), `${category} is listed`);
+    }
     assert.ok(!out.includes('match the repository catalog'));
   });
 } finally {
