@@ -14,10 +14,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { skipIfMissing, finishValidation } = require('#lib/validator-cli');
 
-const ROOT = path.join(__dirname, '../..');
+// The root the README and the translations are read from, and the languages
+// compared: the repository and its languages, or what the environment names
+// (EGC_TRANSLATIONS_ROOT, EGC_TRANSLATION_LANGUAGES as a comma-separated
+// list), so a test runs this script as it is against a scratch root.
+const ROOT = process.env.EGC_TRANSLATIONS_ROOT ? path.resolve(process.env.EGC_TRANSLATIONS_ROOT) : path.join(__dirname, '../..');
 const README_PATH = path.join(ROOT, 'README.md');
 const TRANSLATIONS_DIR = path.join(ROOT, 'translations');
-const LANGUAGES = ['ar', 'es', 'hi', 'ja', 'ko', 'pt', 'ru', 'zh-CN'];
+const DEFAULT_LANGUAGES = ['ar', 'es', 'hi', 'ja', 'ko', 'pt', 'ru', 'zh-CN'];
+const LANGUAGES = process.env.EGC_TRANSLATION_LANGUAGES ? process.env.EGC_TRANSLATION_LANGUAGES.split(',').map(language => language.trim()).filter(Boolean) : DEFAULT_LANGUAGES;
 
 // Only ## and ### are part of the README's structural outline; deeper
 // headings are free-form prose inside a section, not the skeleton being
@@ -125,10 +130,6 @@ function validateTranslationFile(lang, sourceHeadings) {
   }
   for (const { index, heading } of extra) {
     console.error(`  - EXTRA heading at translation position ${index}: ${heading.level} "${heading.text}" in translations/${lang}/README.md has no counterpart in README.md`);
-  }
-  if (missing.length === 0 && extra.length === 0) {
-    // Same multiset of levels, different order.
-    console.error(`  - ORDER mismatch: same heading levels present but in a different order than README.md`);
   }
 
   return { valid: false };
