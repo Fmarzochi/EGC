@@ -7,7 +7,8 @@ import type { Service } from 'bonjour-service';
 
 import type { SyncConfig } from '../sync/SyncBackend';
 import { TEAM_CONFIG_PATH, writeTeamConfig } from '../sync/TeamSync';
-import { askAgain, askAgainInterval, pickAddress } from './discovery';
+import { answerOneShotQuestions, askAgain, askAgainInterval, oneShotSearch, pickAddress } from './discovery';
+import type { AnsweredService } from './discovery';
 import { clearMeshConfig, writeMeshConfig } from './mesh-config';
 import { newHexId, openBox, sealBox } from './protocol';
 
@@ -385,7 +386,11 @@ export interface FoundInvitation {
 function announceInvitation(port: number, name?: string): { stop(): Promise<void> } {
   const bonjour = new Bonjour({}, () => undefined);
   const label = (name ?? `EGC pairing on ${os.hostname().split('.')[0] || 'machine'}`).slice(0, MAX_SERVICE_NAME);
-  bonjour.publish({ name: label, type: PAIR_SERVICE_TYPE, protocol: 'tcp', port, txt: { v: String(PAIR_PROTOCOL_VERSION) } });
+  const service = bonjour.publish({ name: label, type: PAIR_SERVICE_TYPE, protocol: 'tcp', port, txt: { v: String(PAIR_PROTOCOL_VERSION) } });
+  // A question from a port of its own is answered to the asker alone, as
+  // the central answers it: a Wi-Fi that drops the multicast answer does
+  // not hide the invitation.
+  const oneShot = answerOneShotQuestions(service, () => undefined);
   return {
     stop: () => new Promise<void>(resolve => {
       let done = false;
@@ -393,7 +398,7 @@ function announceInvitation(port: number, name?: string): { stop(): Promise<void
         if (done) return;
         done = true;
         bonjour.destroy();
-        resolve();
+        oneShot.stop().then(resolve, resolve);
       };
       bonjour.unpublishAll(finish);
       setTimeout(finish, 1000).unref();
@@ -405,7 +410,7 @@ function announceInvitation(port: number, name?: string): { stop(): Promise<void
 export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS, askAgainMs?: number): Promise<FoundInvitation[]> {
   const bonjour = new Bonjour({}, () => undefined);
   const found = new Map<string, FoundInvitation>();
-  const browser = bonjour.find({ type: PAIR_SERVICE_TYPE, protocol: 'tcp' }, (service: Service) => {
+  const consider = (service: Service | AnsweredService): void => {
     // Only an invitation of this protocol version: a stale announcement of
     // another version is not an invitation this machine can take.
     const version = (service.txt as Record<string, unknown> | undefined)?.v;
@@ -413,14 +418,19 @@ export async function discoverInvitations(timeoutMs: number = PAIR_DISCOVERY_MS,
     const host = pickAddress(service);
     if (!host || !Number.isInteger(service.port) || service.port < 1) return;
     found.set(`${host}:${service.port}`, { name: service.name, address: `${host}:${service.port}` });
-  });
-  // Asked again every second, as the search for the central is: a question
-  // or its answer dropped on Wi-Fi does not hide the invitation.
-  const stopAsking = askAgain(browser, askAgainInterval(askAgainMs), () => undefined);
+  };
+  const browser = bonjour.find({ type: PAIR_SERVICE_TYPE, protocol: 'tcp' }, consider);
+  // Asked again every second, from the multicast port and from a port of
+  // its own, as the search for the central asks: a question or its answer
+  // dropped on Wi-Fi does not hide the invitation.
+  const oneShot = oneShotSearch(PAIR_SERVICE_TYPE, consider, () => undefined);
+  oneShot.ask();
+  const stopAsking = askAgain({ update: () => { browser.update(); oneShot.ask(); } }, askAgainInterval(askAgainMs), () => undefined);
   await new Promise(resolve => setTimeout(resolve, timeoutMs));
   stopAsking();
   browser.stop();
   bonjour.destroy();
+  await oneShot.stop();
   return [...found.values()].sort((left, right) => left.address.localeCompare(right.address));
 }
 
