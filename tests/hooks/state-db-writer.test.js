@@ -159,6 +159,121 @@ async function main() {
     }
   })) passed++; else failed++;
 
+  if (await test('a session_end event records the session with its tokens, its snapshot and its end, and the event itself', async () => {
+    await withSeededHome(async (homeDir, env) => {
+      const result = runWriter({
+        event_type: 'session_end',
+        session_id: 'ended-session',
+        ide: 'cursor',
+        harness: 'cursor-cli',
+        repo_root: '/work/app',
+        started_at: '2026-12-22T20:00:00.000Z',
+        model: 'gemini-2.5-pro',
+        workers: [{ id: 'w1' }],
+        usage: { input_tokens: 120, output_tokens: 30 },
+      }, env);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.deepStrictEqual(errorLines(result.stderr), [], `the writer reported an error: ${result.stderr}`);
+      const store = await createStateStore({ homeDir });
+      try {
+        const session = store.getSessionById('ended-session');
+        assert.ok(session, 'the session row lands');
+        assert.strictEqual(session.adapterId, 'cursor');
+        assert.strictEqual(session.harness, 'cursor-cli');
+        assert.strictEqual(session.state, 'ended');
+        assert.strictEqual(session.repoRoot, '/work/app');
+        assert.strictEqual(session.startedAt, '2026-12-22T20:00:00.000Z');
+        assert.match(session.endedAt, /^\d{4}-\d{2}-\d{2}T/, 'the end is the moment of the write');
+        assert.strictEqual(session.inputTokens, 120);
+        assert.strictEqual(session.outputTokens, 30);
+        assert.strictEqual(session.totalTokens, 150);
+        assert.strictEqual(session.tokenCost, null);
+        const snapshot = typeof session.snapshot === 'string' ? JSON.parse(session.snapshot) : session.snapshot;
+        assert.deepStrictEqual(snapshot, { ide: 'cursor', model: 'gemini-2.5-pro', workers: [{ id: 'w1' }] });
+        const events = store.listRecentEvents({ sessionId: 'ended-session' });
+        assert.strictEqual(events.length, 1, 'the event itself is recorded too');
+        assert.strictEqual(events[0].eventType, 'session_end');
+      } finally {
+        store.close();
+      }
+    });
+  })) passed++; else failed++;
+
+  if (await test('an event whose body says session_end ends the session too, as unknown adapter and harness, with no tokens when the usage is not numeric', async () => {
+    await withSeededHome(async (homeDir, env) => {
+      const result = runWriter({ event: 'session_end', session_id: 'bodily-ended', usage: { input_tokens: 'many', output_tokens: null } }, env);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.deepStrictEqual(errorLines(result.stderr), [], `the writer reported an error: ${result.stderr}`);
+      const store = await createStateStore({ homeDir });
+      try {
+        const session = store.getSessionById('bodily-ended');
+        assert.ok(session, 'the session row lands');
+        assert.strictEqual(session.adapterId, 'unknown');
+        assert.strictEqual(session.harness, 'unknown');
+        assert.strictEqual(session.repoRoot, null);
+        assert.strictEqual(session.startedAt, null);
+        assert.strictEqual(session.inputTokens, null);
+        assert.strictEqual(session.outputTokens, null);
+        assert.strictEqual(session.totalTokens, null);
+        assert.strictEqual(store.listRecentEvents({ sessionId: 'bodily-ended' })[0].eventType, 'observe', 'with no event type the event is an observation');
+      } finally {
+        store.close();
+      }
+    });
+  })) passed++; else failed++;
+
+  if (await test('a session_end without a session id records the event under the session of the environment and ends no session', async () => {
+    await withSeededHome(async (homeDir, env) => {
+      const result = runWriter({ event_type: 'session_end', usage: { input_tokens: 1, output_tokens: 1 } }, { ...env, EGC_SESSION_ID: 'from-environment' });
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.deepStrictEqual(errorLines(result.stderr), [], `the writer reported an error: ${result.stderr}`);
+      const store = await createStateStore({ homeDir });
+      try {
+        assert.strictEqual(store.listRecentEvents({ sessionId: 'from-environment' }).length, 1);
+        assert.ok(!store.getSessionById('from-environment'), 'no session is ended without an id in the payload');
+      } finally {
+        store.close();
+      }
+    });
+  })) passed++; else failed++;
+
+  if (await test('a session that does not fit the schema is said and not recorded, and the event still is', async () => {
+    await withSeededHome(async (homeDir, env) => {
+      const result = runWriter({ event_type: 'session_end', session_id: 'misshapen-session', repo_root: 42 }, env);
+      assert.strictEqual(result.status, 0);
+      assert.match(result.stderr, /\[state-db-writer\] Invalid session entity: .*\/repoRoot/);
+      const store = await createStateStore({ homeDir });
+      try {
+        assert.ok(!store.getSessionById('misshapen-session'), 'the misshapen session is not recorded');
+        assert.strictEqual(store.listRecentEvents({ sessionId: 'misshapen-session' }).length, 1, 'the event is recorded before the session');
+      } finally {
+        store.close();
+      }
+    });
+  })) passed++; else failed++;
+
+  if (await test('an event whose type is not a word is said and not recorded', async () => {
+    await withSeededHome(async (homeDir, env) => {
+      const result = runWriter({ event_type: 7, session_id: 'typeless-session' }, env);
+      assert.strictEqual(result.status, 0);
+      assert.match(result.stderr, /\[state-db-writer\] Invalid runtimeEvent entity: .*\/eventType/);
+      assert.strictEqual(await countEvents(homeDir, 'typeless-session'), 0);
+    });
+  })) passed++; else failed++;
+
+  if (await test('a store that cannot be opened is said, and the hook still exits 0', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-writer-home-'));
+    try {
+      // A directory where the store should be: it exists, and opening it fails.
+      fs.mkdirSync(path.join(homeDir, '.egc', 'egc', 'state.db'), { recursive: true });
+      const result = runWriter({ event_type: 'tool_use', session_id: 'no-store-session' }, { HOME: homeDir, USERPROFILE: homeDir });
+      assert.strictEqual(result.status, 0);
+      assert.ok(errorLines(result.stderr).length > 0, 'the failure to open the store is said');
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }
