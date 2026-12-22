@@ -136,8 +136,9 @@ function textOf(record: DnsRecord | undefined): Record<string, string> {
   for (const part of parts) {
     // A TXT record is a list of strings, as bytes or decoded; anything else
     // in its place is not a pair.
+    const bytes = Buffer.isBuffer(part) ? part : null;
     let text: string | null = null;
-    if (Buffer.isBuffer(part)) text = part.toString('utf8');
+    if (bytes) text = bytes.toString('utf8');
     else if (typeof part === 'string') text = part;
     if (text === null) continue;
     const equals = text.indexOf('=');
