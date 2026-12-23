@@ -607,9 +607,11 @@ export async function withBusTransaction<T>(db: BusDb, work: () => Promise<T>): 
 }
 
 // The identity of a lock within the locks of one machine: the key of its
-// project and the path relative to it, the primary key of the table.
+// project and the path relative to it, the primary key of the table, as a
+// structured pair, so two different pairs never read as one whatever the
+// fields hold.
 function remoteLockIdentity(projectKey: string, relativePath: string): string {
-  return `${projectKey}\u0000${relativePath}`;
+  return JSON.stringify([projectKey, relativePath]);
 }
 
 // What a machine says it holds replaces what it said before, every lock of
