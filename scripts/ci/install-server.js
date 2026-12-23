@@ -72,6 +72,7 @@ function sqliteFailure(dir) {
   const module = path.join(dir, 'node_modules', 'sqlite3');
   const probe = 'try { require(process.argv[1]); } catch (error) { console.error(String(error.message).split("\\n")[0]); process.exit(1); }';
   const result = spawnSync(process.execPath, ['-e', probe, module], { encoding: 'utf8' });
+  if (result.error) return `the probe could not be run: ${result.error.message}`;
   if (result.status === 0) return null;
   const reason = (result.stderr || '').trim().split('\n')[0];
   return reason || `the probe exited with ${exitOf(result)}`;

@@ -81,10 +81,14 @@ function makeCase({ server = true } = {}) {
   return { dir, log: path.join(dir, 'calls.log'), count: path.join(dir, 'count') };
 }
 
+// The environment of the suite without the variables of the stand-in, so a
+// shell that happens to carry one cannot steer a case.
+const AMBIENT = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('FAKE_NPM_') && !name.startsWith('FAKE_TOOL_')));
+
 // The script as a process, from the directory of the case, with the stand-in
-// as its npm.
+// as its npm and only the variables the case sets.
 function run(testCase, args, env = {}) {
-  const childEnv = { ...process.env, EGC_NPM: NPM, FAKE_TOOL_LOG: testCase.log, FAKE_NPM_COUNT: testCase.count, ...env };
+  const childEnv = { ...AMBIENT, EGC_NPM: NPM, FAKE_TOOL_LOG: testCase.log, FAKE_NPM_COUNT: testCase.count, ...env };
   const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: testCase.dir, env: childEnv, encoding: 'utf8', timeout: CLI_TIMEOUT_MS });
   if (result.error) throw result.error;
   return { code: result.status, out: result.stdout, err: result.stderr, calls: readCalls(testCase.log) };
