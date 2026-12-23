@@ -12,6 +12,9 @@
  *   init-error      a JSON-RPC error on initialize
  *   textless        a result with no text content
  *   raw-text        a text result that is not JSON
+ *   sync-report     a completed team_sync with pulled, pushed, rejected and
+ *                   conflicting counts and a warning
+ *   status-report   a team_status with every field the CLI prints
  *   noisy           log lines on stdout around the answer, the last one with
  *                   no trailing newline
  *   exits           a line on stderr, then exit 3 before answering
@@ -32,6 +35,13 @@ const fs = require('node:fs');
 const readline = require('node:readline');
 
 const mode = process.env.EGC_FAKE_MODE || 'answers';
+// The answers of the reporting modes, shaped as the tools of the server
+// shape them: a completed sync that pulled, pushed, refused files and met
+// conflicts, with a warning; a status with every field the CLI prints.
+const REPORTS = {
+  'sync-report': { success: true, result: { pulledCount: 2, pushedCount: 1, rejectedCount: 3, conflictCount: 1, warnings: ['a document above the cap stayed home'], errors: [] } },
+  'status-report': { success: true, status: { lastSyncTime: '2026-12-22T10:00:00.000Z', hasUncommittedChanges: false, conflictCount: 2, remoteUrl: 'ssh://git@vault.example.invalid/team.git' } },
+};
 const staysUp = mode === 'hangs' || mode === 'hangs-deaf' || mode === 'hangs-handshake' || mode === 'answers-linger';
 const reply = message => process.stdout.write(JSON.stringify(message) + '\n');
 const result = (id, content, extra = {}) => reply({ jsonrpc: '2.0', id, result: { content, ...extra } });
@@ -63,6 +73,10 @@ rl.on('line', line => {
   }
   if (request.method !== 'tools/call') return;
   const name = request.params.name;
+  if (Object.hasOwn(REPORTS, mode)) {
+    result(request.id, [{ type: 'text', text: JSON.stringify(REPORTS[mode]) }]);
+    return;
+  }
   switch (mode) {
     case 'exits':
       // The exit waits for the write, so the client always reads the line.
