@@ -260,8 +260,7 @@ async function handleHost(args) {
   const dirOption = optionWithValue(args, '--dir');
   const branchOption = optionWithValue(args, '--branch');
   const dir = path.resolve(dirOption.value ?? path.join(os.homedir(), '.egc', 'team-vault.git'));
-  // Every path of host needs git: a machine without it hears so before any
-  // directory is made or kept to the account.
+  // Every path of host needs git: a missing one is said before anything is made.
   gitBin();
   const state = vaultState(dir);
   if (state === 'other') {
@@ -369,9 +368,6 @@ function vaultState(dir) {
   }
   if (!stat.isDirectory()) return 'other';
   if (fs.readdirSync(dir).length === 0) return 'absent';
-  // A git that is missing is said as such, before the directory is judged:
-  // only a git that answered decides between a vault and something else.
-  gitBin();
   try {
     return safeGit(['--git-dir', '.', 'rev-parse', '--is-bare-repository'], dir) === 'true' ? 'bare' : 'other';
   } catch (_) {
@@ -381,7 +377,6 @@ function vaultState(dir) {
 
 // The branch a vault is on, from its HEAD.
 function vaultBranch(dir) {
-  gitBin();
   try {
     return safeGit(['--git-dir', '.', 'symbolic-ref', '--short', 'HEAD'], dir) || 'main';
   } catch (_) {
