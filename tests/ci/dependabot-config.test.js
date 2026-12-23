@@ -55,10 +55,15 @@ tally(test('the shared entry raises the range in every manifest, so the root mov
   assert.strictEqual(shared['versioning-strategy'], 'increase', `versioning-strategy is ${shared['versioning-strategy']}`);
 }));
 
-tally(test('the shared entry groups its updates by dependency name, so one dependency arrives as one pull request', () => {
+tally(test('the shared entry groups its minor and patch updates by dependency name, so one dependency arrives as one pull request', () => {
   assert.ok(shared, 'no shared entry');
   const groups = Object.values(shared.groups || {});
-  assert.ok(groups.some((group) => group['group-by'] === 'dependency-name'), 'no group of the shared entry is grouped by dependency name');
+  const coversMinorAndPatch = (group) => Array.isArray(group['update-types']) && ['minor', 'patch'].every((type) => group['update-types'].includes(type));
+  const minorAndPatch = groups.filter(coversMinorAndPatch);
+  assert.ok(minorAndPatch.length > 0, 'no group of the shared entry covers the minor and patch updates');
+  for (const group of minorAndPatch) {
+    assert.strictEqual(group['group-by'], 'dependency-name', `a group of the shared entry over minor and patch updates is grouped by ${group['group-by']}`);
+  }
 }));
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}\n`);
