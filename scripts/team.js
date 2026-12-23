@@ -48,14 +48,14 @@ function printPromptHint(err, print) {
   if (err.isTimeout && err.initialized) print(GIT_PROMPT_HINT);
 }
 
-// Resolve absolute git path once at startup to avoid PATH-reliance.
+// Resolve the absolute git path once, to avoid PATH-reliance on each call.
 function resolveGitBin() {
   const lookupCmd = process.platform === 'win32' ? 'where' : 'which';
   let output;
   try {
     output = execFileSync(lookupCmd, ['git'], { encoding: 'utf-8', stdio: 'pipe' });
   } catch (err) {
-    throw new Error(`git executable not found. Install git and ensure it is on PATH. ${err.message}`, { cause: err });
+    throw new Error('git executable not found. Install git and ensure it is on PATH.', { cause: err });
   }
   const gitPath = output.split('\n').map(s => s.trim()).find(Boolean);
   if (!gitPath || !path.isAbsolute(gitPath)) {
@@ -64,10 +64,18 @@ function resolveGitBin() {
   return gitPath;
 }
 
-const GIT_BIN = resolveGitBin();
+// The git binary, found on first use: a machine without git hears one
+// sentence from the command that needed it, through the error handling of
+// main, instead of a stack trace at load from a command that may never
+// need git.
+let gitBinary = null;
+function gitBin() {
+  gitBinary ??= resolveGitBin();
+  return gitBinary;
+}
 
 function safeGit(args, cwd) {
-  return execFileSync(GIT_BIN, args, {
+  return execFileSync(gitBin(), args, {
     cwd,
     stdio: 'pipe',
     encoding: 'utf-8',
@@ -252,6 +260,8 @@ async function handleHost(args) {
   const dirOption = optionWithValue(args, '--dir');
   const branchOption = optionWithValue(args, '--branch');
   const dir = path.resolve(dirOption.value ?? path.join(os.homedir(), '.egc', 'team-vault.git'));
+  // Every path of host needs git: a missing one is said before anything is made.
+  gitBin();
   const state = vaultState(dir);
   if (state === 'other') {
     console.error(`Error: ${dir} exists and is neither empty nor a bare git repository. Choose another place with --dir.`);
@@ -377,7 +387,7 @@ function vaultBranch(dir) {
 // Whether git takes the name as the name of a branch.
 function isBranchName(name) {
   if (!name || name.startsWith('-')) return false;
-  return spawnSync(GIT_BIN, ['check-ref-format', `refs/heads/${name}`], { stdio: 'ignore' }).status === 0;
+  return spawnSync(gitBin(), ['check-ref-format', `refs/heads/${name}`], { stdio: 'ignore' }).status === 0;
 }
 
 // A value in a command line printed to be copied: quoted unless every
