@@ -227,14 +227,17 @@ async function runTests() {
     assert.match(banner, /EGC mesh central listening on /, banner);
     const announced = /Announced on the local network as .* \(_egc-mesh\._tcp\)/.test(banner);
     // The probe of this host: a search that found nothing and had a question
-    // fail to go out (no route to the multicast group, as a runner with no
-    // network has) throws the reason, and the discovery cases cannot run here.
+    // fail to go out for want of a route to the multicast group (a runner
+    // with no network) throws that reason, and the discovery cases cannot
+    // run here. Any other failure of the search is a failure of the suite.
+    const NO_ROUTE_CODES = ['EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL'];
     let found = [];
     let probeFailure = '';
     if (announced) {
       try {
         found = await discoverCentrals({ teamKey, timeoutMs: 2500 });
       } catch (error) {
+        if (!NO_ROUTE_CODES.includes(error.code)) throw error;
         probeFailure = `: ${error.message}`;
       }
     }
