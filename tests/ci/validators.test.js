@@ -3106,7 +3106,7 @@ function runTests() {
       ''
     ].join('\n'));
 
-    const result = runValidatorWithDirs('validate-translation-structure', { ROOT: testDir, LANGUAGES: ['es'] });
+    const result = runValidatorWithDirs('validate-translation-structure', { env: { EGC_TRANSLATIONS_ROOT: testDir, EGC_TRANSLATION_LANGUAGES: 'es' } });
     assert.strictEqual(result.code, 1, 'Should exit 1 for missing heading');
     assert.ok(result.stderr.includes('MISSING heading at source position 2'),
       `Should report the missing heading position, got: ${result.stderr}`);
@@ -3129,7 +3129,7 @@ function runTests() {
       ''
     ].join('\n'));
 
-    const result = runValidatorWithDirs('validate-translation-structure', { ROOT: testDir, LANGUAGES: ['es'] });
+    const result = runValidatorWithDirs('validate-translation-structure', { env: { EGC_TRANSLATIONS_ROOT: testDir, EGC_TRANSLATION_LANGUAGES: 'es' } });
     assert.strictEqual(result.code, 1, 'Should exit 1 for extra heading');
     assert.ok(result.stderr.includes('EXTRA heading at translation position 1'),
       `Should report the extra heading position, got: ${result.stderr}`);
@@ -3141,7 +3141,7 @@ function runTests() {
     fs.writeFileSync(path.join(testDir, 'README.md'), '## Intro\n');
     fs.mkdirSync(path.join(testDir, 'translations'), { recursive: true });
 
-    const result = runValidatorWithDirs('validate-translation-structure', { ROOT: testDir, LANGUAGES: ['es'] });
+    const result = runValidatorWithDirs('validate-translation-structure', { env: { EGC_TRANSLATIONS_ROOT: testDir, EGC_TRANSLATION_LANGUAGES: 'es' } });
     assert.strictEqual(result.code, 1, 'Should exit 1 for missing translation file');
     assert.ok(result.stderr.includes('File not found'), `Should report file not found, got: ${result.stderr}`);
     cleanupTestDir(testDir);
@@ -3167,7 +3167,7 @@ function runTests() {
       ''
     ].join('\n'));
 
-    const result = runValidatorWithDirs('validate-translation-structure', { ROOT: testDir, LANGUAGES: ['es'] });
+    const result = runValidatorWithDirs('validate-translation-structure', { env: { EGC_TRANSLATIONS_ROOT: testDir, EGC_TRANSLATION_LANGUAGES: 'es' } });
     assert.strictEqual(result.code, 0, `Should pass when structure matches despite different text, got stderr: ${result.stderr}`);
     cleanupTestDir(testDir);
   }));
