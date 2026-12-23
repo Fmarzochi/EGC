@@ -7,7 +7,11 @@ updates:
   # them together: a bump of a shared dependency arrives as one pull request
   # for that dependency with every manifest in step, instead of one pull
   # request per directory that each fail that test (without group-by,
-  # Dependabot still opens one per directory).
+  # Dependabot still opens one per directory). The range has to rise in every
+  # manifest too: with the default strategy the servers (unpublished, so
+  # applications) got the new floor and the root (published, so a library
+  # whose range already allowed the version) kept the old one, and #2302 and
+  # #2306 failed that test on every lane (tests/ci/dependabot-config.test.js).
   - package-ecosystem: "npm"
     directories:
       - "/"
@@ -15,6 +19,7 @@ updates:
       - "/mcp/servers/egc-memory"
     schedule:
       interval: "weekly"
+    versioning-strategy: "increase"
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
