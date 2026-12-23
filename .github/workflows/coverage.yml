@@ -43,9 +43,9 @@ jobs:
       # under its own flag; Codecov adds the reports of one commit together.
       - name: Build MCP servers
         run: |
-          npm --prefix mcp/servers/egc-guardian ci
+          node scripts/ci/install-server.js mcp/servers/egc-guardian
           npm --prefix mcp/servers/egc-guardian run build
-          npm --prefix mcp/servers/egc-memory ci
+          node scripts/ci/install-server.js mcp/servers/egc-memory
           npm --prefix mcp/servers/egc-memory run build
 
       # The OpenCode suites skip without the built plugin; the test matrix
@@ -137,9 +137,9 @@ jobs:
       - name: Build MCP servers
         shell: bash
         run: |
-          npm --prefix mcp/servers/egc-guardian ci
+          node scripts/ci/install-server.js mcp/servers/egc-guardian
           npm --prefix mcp/servers/egc-guardian run build
-          npm --prefix mcp/servers/egc-memory ci
+          node scripts/ci/install-server.js mcp/servers/egc-memory
           npm --prefix mcp/servers/egc-memory run build
 
       # The OpenCode suites skip without the built plugin; the test matrix
