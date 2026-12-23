@@ -366,6 +366,9 @@ function vaultState(dir) {
   }
   if (!stat.isDirectory()) return 'other';
   if (fs.readdirSync(dir).length === 0) return 'absent';
+  // A git that is missing is said as such, before the directory is judged:
+  // only a git that answered decides between a vault and something else.
+  gitBin();
   try {
     return safeGit(['--git-dir', '.', 'rev-parse', '--is-bare-repository'], dir) === 'true' ? 'bare' : 'other';
   } catch (_) {
@@ -375,6 +378,7 @@ function vaultState(dir) {
 
 // The branch a vault is on, from its HEAD.
 function vaultBranch(dir) {
+  gitBin();
   try {
     return safeGit(['--git-dir', '.', 'symbolic-ref', '--short', 'HEAD'], dir) || 'main';
   } catch (_) {

@@ -242,7 +242,7 @@ async function runTests() {
       const { initFailureReason } = await import(pathToFileURL(path.join(BUILD, 'sync', 'TeamSync.js')).href);
       assert.strictEqual(
         initFailureReason(new Error('Error: spawn git ENOENT\n    at ChildProcess._handle.onexit (node:internal/child_process:287:19)')),
-        'git is not installed on this machine, so the vault is not synced; the memory still travels through the mesh and the context files',
+        'git is not installed on this machine, so the vault is not synced; the state documents still travel through the mesh, and the lessons, decisions and working memory wait for a machine with git',
       );
       assert.strictEqual(initFailureReason(new Error('The remote x cannot be read: repository not found\nmore lines git printed')), 'The remote x cannot be read: repository not found');
       assert.strictEqual(initFailureReason('  \nError: plain text, not an Error\n'), 'plain text, not an Error');

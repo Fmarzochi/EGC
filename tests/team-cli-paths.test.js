@@ -119,12 +119,17 @@ async function runTests() {
       assert.ok(!fs.existsSync(path.join(dir, '.egc', 'team.json')), 'an interrupted init writes no team.json');
     });
 
-    test('without git on the PATH the CLI says so before any subcommand runs', () => {
+    test('without git on the PATH, the command that needs git says so in one sentence, and a command that needs no git answers as usual', () => {
       const emptyPath = path.join(base, 'empty-path');
       fs.mkdirSync(emptyPath, { recursive: true });
-      const result = run(home(), ['status'], { env: { PATH: emptyPath, Path: emptyPath } });
-      assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /git executable not found\. Install git and ensure it is on PATH\./);
+      const needsGit = run(home(), ['host', '--dir', path.join(base, 'vault-without-git')], { env: { PATH: emptyPath, Path: emptyPath } });
+      assert.strictEqual(needsGit.status, 1, needsGit.stdout);
+      assert.strictEqual(needsGit.stderr.trim(), 'Error: git executable not found. Install git and ensure it is on PATH.');
+      assert.ok(!needsGit.stderr.includes('    at '), `no stack frame reaches the person:\n${needsGit.stderr}`);
+      const needsNone = run(home(), ['status'], { env: { PATH: emptyPath, Path: emptyPath } });
+      assert.strictEqual(needsNone.status, 1, needsNone.stdout);
+      assert.match(needsNone.stderr, /Team not initialized\. Run "egc team init" first\./);
+      assert.ok(!needsNone.stderr.includes('git executable'), 'a command that needs no git is not stopped by its absence');
     });
 
     if (IS_WINDOWS) {
@@ -134,7 +139,7 @@ async function runTests() {
         const fakeBin = path.join(base, 'relative-which');
         fs.mkdirSync(fakeBin, { recursive: true });
         fs.writeFileSync(path.join(fakeBin, 'which'), '#!/bin/sh\necho git\n', { mode: 0o700 });
-        const result = run(home(), ['status'], { env: { PATH: fakeBin } });
+        const result = run(home(), ['host', '--dir', path.join(base, 'vault-relative-which')], { env: { PATH: fakeBin } });
         assert.strictEqual(result.status, 1, result.stdout);
         assert.match(result.stderr, /git executable not found at an absolute path \(got: git\)/);
       });

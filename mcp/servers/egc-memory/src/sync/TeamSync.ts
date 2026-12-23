@@ -183,12 +183,13 @@ async function mergeTeamRecords(teamKey: Buffer, result: SyncResult): Promise<st
 // The reason a backend did not start, as one line: the first line of what
 // it said (the launcher of git attaches a stack to a failure to spawn it),
 // and a plain sentence when git itself is missing on this machine, where the
-// memory still travels through the mesh and the context files.
+// state documents still travel through the mesh while the lessons, the
+// decisions and the working memory wait for a machine with git.
 export function initFailureReason(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   const first = message.split('\n').map(line => line.trim()).find(line => line.length > 0) ?? 'unknown error';
   if (/spawn git ENOENT/.test(first)) {
-    return 'git is not installed on this machine, so the vault is not synced; the memory still travels through the mesh and the context files';
+    return 'git is not installed on this machine, so the vault is not synced; the state documents still travel through the mesh, and the lessons, decisions and working memory wait for a machine with git';
   }
   return first.replace(/^Error:\s*/, '');
 }
