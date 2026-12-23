@@ -738,10 +738,16 @@ export async function readEvents(
     projectFilter = ' AND (project_path IS NULL OR project_path = ?)';
     params.push(input.projectPath);
   }
+  // A session does not read what it said itself. The id of a session is
+  // unique on its machine alone (a process id on each), so an event that
+  // came in from another machine is never the reader's own, whatever id its
+  // sender bears there: those events are the ones filed in
+  // mesh_inbound_events.
   const events = await db.all(
     `SELECT id, from_session, to_session, project_path, kind, payload, created_at
      FROM bus_events
-     WHERE id > ? AND from_session != ?
+     WHERE id > ?
+       AND (from_session != ? OR id IN (SELECT event_id FROM mesh_inbound_events))
        AND (to_session IS NULL OR to_session = ?)${projectFilter}
      ORDER BY id ASC
      LIMIT ${MAX_EVENTS_PER_READ}`,
