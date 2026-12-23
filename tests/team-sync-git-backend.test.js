@@ -238,6 +238,17 @@ async function runTests() {
       await assert.rejects(async () => backend.status(), /GitBackend not initialized/);
     });
 
+    await run('the reason a backend did not start is one line: the first line of what it said, and a plain sentence when git itself is missing', async () => {
+      const { initFailureReason } = await import(pathToFileURL(path.join(BUILD, 'sync', 'TeamSync.js')).href);
+      assert.strictEqual(
+        initFailureReason(new Error('Error: spawn git ENOENT\n    at ChildProcess._handle.onexit (node:internal/child_process:287:19)')),
+        'git is not installed on this machine, so the vault is not synced; the memory still travels through the mesh and the context files',
+      );
+      assert.strictEqual(initFailureReason(new Error('The remote x cannot be read: repository not found\nmore lines git printed')), 'The remote x cannot be read: repository not found');
+      assert.strictEqual(initFailureReason('  \nError: plain text, not an Error\n'), 'plain text, not an Error');
+      assert.strictEqual(initFailureReason(new Error('')), 'unknown error');
+    });
+
     await run('init refuses a remote it cannot read and names the reason, instead of swallowing the failed pull', async () => {
       const backend = new GitBackend(path.join(tempBase, 'repo-unreachable'));
       await assert.rejects(
