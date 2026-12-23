@@ -201,7 +201,7 @@ jobs:
       - name: Build the Guardian
         shell: bash
         run: |
-          npm --prefix mcp/servers/egc-guardian ci
+          node scripts/ci/install-server.js mcp/servers/egc-guardian
           npm --prefix mcp/servers/egc-guardian run build
           test -f mcp/servers/egc-guardian/build/validator.js
 
@@ -211,11 +211,16 @@ jobs:
       # every lane: Windows joined in #2101 and #2104, and Yarn 4 joins here
       # (2026-11-15, #2102). Under yarn's node-modules linker the root sqlite3
       # resolves without a native build, so #2102 has the server prefer the
-      # copy this step's own install leaves in its node_modules.
+      # copy this step's own install leaves in its node_modules. sqlite3 is
+      # optional in the manifests, so an npm whose prebuilt binary does not
+      # download drops it in silence and exits 0, and the suites that read
+      # the store through the native module crash (the Windows Node 22 npm
+      # lane of #2293 and #2296, 2026-12-23): install-server.js repeats the
+      # install until the module loads and fails aloud when it never does.
       - name: Build the memory server
         shell: bash
         run: |
-          npm --prefix mcp/servers/egc-memory ci
+          node scripts/ci/install-server.js mcp/servers/egc-memory
           npm --prefix mcp/servers/egc-memory run build
           test -f mcp/servers/egc-memory/build/index.js
 
