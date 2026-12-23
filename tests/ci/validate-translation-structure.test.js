@@ -122,6 +122,41 @@ try {
     }
   });
 
+  test('a language named twice is checked once, and importing the module reads nothing from the environment', () => {
+    const dir = scratchRoot({ readme: README, translations: { es: ['## Introducción', '## Instalación', '### Sub A', '## Cierre'] } });
+    const twice = runValidator(dir, ['es', 'es', ' es ']);
+    assert.strictEqual(twice.status, 0, twice.stderr);
+    assert.strictEqual(twice.stdout.trim(), 'Validated heading structure for 1 translation files against README.md (4 headings)');
+    const before = process.env.EGC_TRANSLATION_LANGUAGES;
+    process.env.EGC_TRANSLATION_LANGUAGES = '..';
+    try {
+      const helpers = require(SCRIPT);
+      assert.strictEqual(typeof helpers.extractHeadings, 'function', 'the helpers load with a malformed list in the environment, and the process goes on');
+    } finally {
+      if (before === undefined) delete process.env.EGC_TRANSLATION_LANGUAGES;
+      else process.env.EGC_TRANSLATION_LANGUAGES = before;
+    }
+  });
+
+  if (process.platform === 'win32') {
+    console.log('  [SKIP] a symbolic link needs a privilege on Windows: the case of a translation that leaves translations/ through a link runs on POSIX systems');
+  } else {
+    test('a translation that leaves translations/ through a link is refused, so the README cannot count as its own translation', () => {
+      const dir = scratchRoot({ readme: README, translations: { es: ['## Introducción', '## Instalación', '### Sub A', '## Cierre'] } });
+      try {
+        fs.symlinkSync(dir, path.join(dir, 'translations', 'fr'), 'dir');
+      } catch (error) {
+        if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(error.code)) throw error;
+        console.log(`  [SKIP] this runner refuses to make a symbolic link (${error.code})`);
+        return;
+      }
+      const result = runValidator(dir, ['es', 'fr']);
+      assert.strictEqual(result.status, 1);
+      assert.match(result.stderr, /ERROR: translations\/fr\/README\.md - Leaves translations\/ through a link/);
+      assert.ok(!result.stderr.includes('translations/es/'), 'the real translation is not reported');
+    });
+  }
+
   test('a translation that is missing and one that cannot be read are each reported, and the other languages are still checked', () => {
     const dir = scratchRoot({ readme: README, translations: { es: ['## Introducción', '## Instalación', '### Sub A', '## Cierre'], ja: null } });
     // A directory where the file should be: it exists, and reading it fails.

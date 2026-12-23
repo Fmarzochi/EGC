@@ -24,11 +24,13 @@ const TRANSLATIONS_DIR = path.join(ROOT, 'translations');
 const DEFAULT_LANGUAGES = ['ar', 'es', 'hi', 'ja', 'ko', 'pt', 'ru', 'zh-CN'];
 
 // The languages the environment names, each the name of a directory under
-// translations/: a list that names none would validate nothing and pass,
-// and a name with a separator or a parent reference would reach outside
-// translations/ (the README itself, say), so both end the run as an error.
+// translations/, each once: a list that names none would validate nothing
+// and pass, and a name with a separator or a parent reference would reach
+// outside translations/ (the README itself, say), so both end the run as an
+// error. Read when the validation runs, not when the module loads, so a
+// process that imports the helpers is never ended by the environment.
 function languagesNamed(value) {
-  const names = value.split(',').map(language => language.trim()).filter(Boolean);
+  const names = [...new Set(value.split(',').map(language => language.trim()).filter(Boolean))];
   if (names.length === 0) {
     console.error('ERROR: EGC_TRANSLATION_LANGUAGES names no language');
     process.exit(1);
@@ -41,7 +43,21 @@ function languagesNamed(value) {
   return names;
 }
 
-const LANGUAGES = process.env.EGC_TRANSLATION_LANGUAGES === undefined ? DEFAULT_LANGUAGES : languagesNamed(process.env.EGC_TRANSLATION_LANGUAGES);
+function languagesToCheck() {
+  return process.env.EGC_TRANSLATION_LANGUAGES === undefined ? DEFAULT_LANGUAGES : languagesNamed(process.env.EGC_TRANSLATION_LANGUAGES);
+}
+
+// Whether the path, once links are followed, is still under translations/:
+// a translations/<lang> that is a link to the root, or a README that is a
+// link to the README of the repository, would make the source count as its
+// own translation.
+function staysInTranslations(filePath) {
+  try {
+    return fs.realpathSync(filePath).startsWith(`${fs.realpathSync(TRANSLATIONS_DIR)}${path.sep}`);
+  } catch {
+    return false;
+  }
+}
 
 // Only ## and ### are part of the README's structural outline; deeper
 // headings are free-form prose inside a section, not the skeleton being
@@ -124,6 +140,10 @@ function validateTranslationFile(lang, sourceHeadings) {
     console.error(`ERROR: translations/${lang}/README.md - File not found`);
     return { valid: false };
   }
+  if (!staysInTranslations(translationPath)) {
+    console.error(`ERROR: translations/${lang}/README.md - Leaves translations/ through a link`);
+    return { valid: false };
+  }
 
   let translationContent;
   try {
@@ -173,7 +193,7 @@ function validateTranslationStructure() {
   let hasErrors = false;
   let validCount = 0;
 
-  for (const lang of LANGUAGES) {
+  for (const lang of languagesToCheck()) {
     const { valid } = validateTranslationFile(lang, sourceHeadings);
     if (valid) {
       validCount++;
