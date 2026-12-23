@@ -113,15 +113,26 @@ async function runTests() {
     });
 
     test('the limit cuts the list and not the total, in text and in JSON', () => {
+      // The store lists the newest first, by its start or, without one, its
+      // end: the bare session ended after the full one started.
       const text = runCli(['--db', dbPath, '--limit', '1']);
       assert.strictEqual(text.status, 0, text.stderr);
-      assert.strictEqual(lines(text.stdout).filter(line => line.startsWith('- ')).length, 1);
+      const listed = lines(text.stdout).filter(line => line.startsWith('- '));
+      assert.strictEqual(listed.length, 1);
+      assert.ok(listed[0].startsWith('- sess-bare (egc://session/sess-bare) [egc/dmux-tmux] recorded'), listed[0]);
       assert.ok(text.stdout.endsWith('Total sessions: 2\n'));
       const json = runCli(['--db', dbPath, '--limit', '1', '--json']);
       assert.strictEqual(json.status, 0, json.stderr);
       const payload = JSON.parse(json.stdout);
       assert.strictEqual(payload.sessions.length, 1);
       assert.strictEqual(payload.totalCount, 2);
+      const [kept] = payload.sessions;
+      assert.strictEqual(kept.id, 'sess-bare');
+      assert.strictEqual(kept.harness, 'egc');
+      assert.strictEqual(kept.adapterId, 'dmux-tmux');
+      assert.strictEqual(kept.state, 'recorded');
+      assert.strictEqual(kept.workerCount, 0);
+      assert.strictEqual(kept.totalTokens, null);
     });
 
     test('an empty store says so', () => {
