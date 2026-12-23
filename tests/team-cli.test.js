@@ -157,6 +157,18 @@ function runTests() {
     bareRemote(REMOTE);
     fs.mkdirSync(PROJECT, { recursive: true });
 
+    run('a machine without git hears one sentence from the command that needed it, not a stack trace', () => {
+      const noGit = fs.mkdtempSync(path.join(HOME, 'no-git-'));
+      const without = spawnSync(process.execPath, [TEAM_CLI, 'host', '--dir', path.join(noGit, 'vault')], {
+        encoding: 'utf8',
+        env: { ...TEST_ENV, PATH: noGit, Path: noGit },
+        timeout: CLI_TIMEOUT_MS,
+      });
+      assert.strictEqual(without.status, 1, `${without.stdout}\n${without.stderr}`);
+      assert.strictEqual(without.stderr.trim(), 'Error: git executable not found. Install git and ensure it is on PATH.');
+      assert.ok(!without.stderr.includes('    at '), `no stack frame reaches the person:\n${without.stderr}`);
+    });
+
     run('team init configures the sync backend through the memory server', () => {
       const run = teamCli(['init', '--backend', 'git', '--remote', REMOTE]);
       assert.strictEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);

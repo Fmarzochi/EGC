@@ -11,7 +11,10 @@ const Ajv = require('ajv');
 const { skipIfMissing, finishValidation } = require('#lib/validator-cli');
 const { escapesRepoThroughLink, isUnsafeManifestPath } = require('#lib/install-manifests');
 
-const REPO_ROOT = path.join(__dirname, '../..');
+// The root the manifests, the schemas and the module paths are read from:
+// the repository, or what EGC_MANIFESTS_ROOT names, so a test runs this
+// script as it is against a scratch root.
+const REPO_ROOT = process.env.EGC_MANIFESTS_ROOT ? path.resolve(process.env.EGC_MANIFESTS_ROOT) : path.join(__dirname, '../..');
 const MODULES_MANIFEST_PATH = path.join(REPO_ROOT, 'manifests/install-modules.json');
 const PROFILES_MANIFEST_PATH = path.join(REPO_ROOT, 'manifests/install-profiles.json');
 const COMPONENTS_MANIFEST_PATH = path.join(REPO_ROOT, 'manifests/install-components.json');
