@@ -567,6 +567,11 @@ try {
   // upgrade must carry the panel's own origin, so a page elsewhere in the
   // same browser cannot read commands, paths and URLs off the stream.
   const wss = new WebSocketServer({ server, verifyClient: info => isLoopbackHost(info.req.headers.host) && isPanelOrigin(info.origin, PORT) });
+  // ws repeats an error of the HTTP server on the WebSocket server, before
+  // the handler of the HTTP server below gets it: with nobody listening
+  // here, a port already in use ended the process with a stack trace and
+  // the reason was never printed.
+  wss.on('error', () => undefined);
   wss.on('connection', ws => {
     clients.add(ws);
     ws.on('close', () => clients.delete(ws));
