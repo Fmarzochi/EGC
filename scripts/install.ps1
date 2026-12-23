@@ -199,8 +199,6 @@ if (-not $DryRun) {
     Write-Host "  initializing database..."
     Set-Location -Path $RootDir
     node $BootstrapDb
-    Write-Host "  bootstrapping cognitive protocol..."
-    node (Join-Path $RootDir (Join-Path "scripts" "bootstrap-cognitive.js"))
 
     # README promises memory "never gets committed to git" unconditionally,
     # but only `egc init` configured the filter that keeps that promise --
@@ -300,6 +298,14 @@ if (-not $DryRun) {
     } finally {
         Pop-Location
     }
+
+    # The cognitive protocol comes after the registration, as in install.sh:
+    # the registration creates the configuration of a tool that is on PATH
+    # but has never been run, and the bootstrap finds the tools by those
+    # folders. Before this order a first install registered the servers and
+    # only the second run wrote the protocol.
+    Write-Host "  bootstrapping cognitive protocol..."
+    node (Join-Path $RootDir (Join-Path "scripts" "bootstrap-cognitive.js"))
 
     # Install git pre-commit hook in a clone (strips egc:state blocks before
     # commits), through the helper install.sh runs as well.

@@ -567,8 +567,11 @@ if (flags.mcpOnly) console.log(`  ${c.dim}mcp-only mode -- cognitive bootstrap w
 async function main() {
   checkNode();
   checkMcpBuilds();
-  await runBootstrap();
+  // The registration goes first: it creates the configuration of a tool that
+  // is on PATH but has never been run, and the bootstrap finds the tools by
+  // those folders.
   registerMcpServers();
+  await runBootstrap();
   await runStateDbBootstrap();
   configureCommitPrivacyFilter();
   reportCrusherStatus();

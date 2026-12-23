@@ -239,8 +239,6 @@ if [[ "$DRY_RUN" = false ]]; then
   echo "  initializing database..."
   cd "$ROOT_DIR"
   node scripts/bootstrap-state-db.js
-  echo "  bootstrapping cognitive protocol..."
-  node "$ROOT_DIR/scripts/bootstrap-cognitive.js"
 
   # README promises memory "never gets committed to git" unconditionally,
   # but only `egc init` configured the filter that keeps that promise --
@@ -307,14 +305,6 @@ if [[ ! -f "$ROOT_DIR/mcp/servers/egc-memory/build/index.js" ]]; then
 fi
 echo "  ✓ egc-memory build verified"
 
-# Final validation. `egc doctor` exits 1 on warnings, not just errors (by
-# design, for standalone/CI use) -- under this script's `set -e`, an
-# untreated non-zero exit here would silently abort the rest of the install
-# (MCP registration, ecosystem install, the Token Crusher shim below) on any
-# warning, however minor. This is a status report, not a gate: never let it
-# be fatal to the install.
-node scripts/egc.js doctor --repo-root "$ROOT_DIR" || true
-
 # Prompt library: opt-in. The question is asked only at an interactive
 # terminal and defaults to no; --prompt-library answers yes without asking
 # and --no-prompt-library skips the question. A headless run (CI, piped
@@ -365,6 +355,14 @@ echo "  registering MCP servers..."
 
 set -e
 
+# The cognitive protocol comes after the registration: the registration is
+# what creates the configuration of a tool that is on PATH but has never been
+# run (Claude Code through its own CLI, OpenCode), and the bootstrap finds the
+# tools by those folders. Before this order a first install registered the
+# servers and only the second run wrote the protocol.
+echo "  bootstrapping cognitive protocol..."
+node "$ROOT_DIR/scripts/bootstrap-cognitive.js"
+
 # Install git pre-commit hook in a clone (strips egc:state blocks before
 # commits), through the helper install.ps1 runs as well.
 if [[ "$DRY_RUN" = false ]]; then
@@ -380,6 +378,15 @@ if [[ "$DRY_RUN" = false ]]; then
   echo "Installing Token Crusher binary shim..."
   node "$ROOT_DIR/scripts/crusher-shim.js" install || echo "  note: crusher-shim install failed (non-fatal). Run 'node scripts/crusher-shim.js install' manually to retry."
 fi
+
+# Final validation, after everything this install writes (registration,
+# protocol, shim), so the report describes the install that just finished.
+# `egc doctor` exits 1 on warnings, not just errors (by design, for
+# standalone and CI use): under this script's `set -e` an untreated non-zero
+# exit would abort the lines below on any warning, however minor. This is a
+# status report, not a gate: never let it be fatal to the install.
+echo ""
+node scripts/egc.js doctor --repo-root "$ROOT_DIR" || true
 
 echo ""
 echo "Installation complete."
