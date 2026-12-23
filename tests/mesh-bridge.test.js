@@ -185,6 +185,24 @@ async function runTests() {
       assert.strictEqual(refused.ok, false, 'a session on no machine is still refused');
     });
 
+    await test('a broadcast from a session of another machine that bears the same id as a session here still reaches it: the id of a session is unique on its machine alone', async () => {
+      await bus.announce(a.db, { sessionId: 'tab', projectPath: projectOnA, territory: 'the same name on A' });
+      await bus.announce(b.db, { sessionId: 'tab', projectPath: projectOnB, territory: 'the same name on B' });
+      await until(async () => (await bus.listRemoteSessions(a.db)).some(session => session.id === 'tab'), 'the presence of the namesake on B to land on A');
+      const sent = await bus.sendEvent(b.db, { fromSession: 'tab', projectPath: projectOnB, kind: 'namesake', payload: 'from the tab on B' });
+      assert.strictEqual(sent.ok, true, sent.reason);
+      let received = [];
+      await until(async () => {
+        received = await bus.readEvents(a.db, { sessionId: 'tab', projectPath: projectOnA });
+        return received.some(event => event.kind === 'namesake');
+      }, 'the broadcast of the namesake on B to reach the tab on A');
+      assert.strictEqual(received.find(event => event.kind === 'namesake').payload, 'from the tab on B');
+      const own = await bus.sendEvent(a.db, { fromSession: 'tab', projectPath: projectOnA, kind: 'own-words', payload: 'said here' });
+      assert.strictEqual(own.ok, true, own.reason);
+      const after = await bus.readEvents(a.db, { sessionId: 'tab', projectPath: projectOnA });
+      assert.ok(!after.some(event => event.kind === 'own-words'), 'a session still does not read what it said itself');
+    });
+
     await test('a path a session of another machine holds is refused here, naming the machine, and is free again once it is released', async () => {
       const claimedOnB = await bus.claimPath(b.db, { sessionId: 'tab-on-b', path: 'src/parser.ts' });
       assert.strictEqual(claimedOnB.ok, true);
