@@ -164,6 +164,7 @@ async function main() {
 
   await run('a session_end event records the session with its tokens, its snapshot and its end, and the event itself', async () => {
     await withSeededHome(async (homeDir, env) => {
+      const before = Date.now();
       const result = runWriter({
         event_type: 'session_end',
         session_id: 'ended-session',
@@ -186,7 +187,8 @@ async function main() {
         assert.strictEqual(session.state, 'ended');
         assert.strictEqual(session.repoRoot, '/work/app');
         assert.strictEqual(session.startedAt, '2026-12-22T20:00:00.000Z');
-        assert.match(session.endedAt, /^\d{4}-\d{2}-\d{2}T/, 'the end is the moment of the write');
+        const endedAt = Date.parse(session.endedAt);
+        assert.ok(endedAt >= before && endedAt <= Date.now(), `the end is the moment of the write, not a value carried in: ${session.endedAt}`);
         assert.strictEqual(session.inputTokens, 120);
         assert.strictEqual(session.outputTokens, 30);
         assert.strictEqual(session.totalTokens, 150);
@@ -211,6 +213,7 @@ async function main() {
       try {
         const session = store.getSessionById('bodily-ended');
         assert.ok(session, 'the session row lands');
+        assert.strictEqual(session.state, 'ended', 'the body alone ends the session');
         assert.strictEqual(session.adapterId, 'unknown');
         assert.strictEqual(session.harness, 'unknown');
         assert.strictEqual(session.repoRoot, null);
