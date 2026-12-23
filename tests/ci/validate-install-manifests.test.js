@@ -171,7 +171,15 @@ try {
       const dir = scratchRoot({ modules: { version: 1, modules: [moduleOf('a', { paths: ['linked/inside'] })] }, profiles: { version: 1, profiles: profilesOf(['a']) } });
       const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'egc-install-manifests-outside-'));
       try {
-        fs.symlinkSync(outside, path.join(dir, 'linked'), 'dir');
+        // A runner that refuses to make a link cannot run this case; any
+        // other failure of the link is a failure of the suite.
+        try {
+          fs.symlinkSync(outside, path.join(dir, 'linked'), 'dir');
+        } catch (error) {
+          if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(error.code)) throw error;
+          console.log(`  [SKIP] this runner refuses to make a symbolic link (${error.code})`);
+          return;
+        }
         const result = runValidator(dir);
         assert.strictEqual(result.status, 1);
         assert.deepStrictEqual(errorLines(result), ["ERROR: Module a path 'linked/inside' resolves outside the repository through a link"]);

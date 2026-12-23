@@ -108,6 +108,20 @@ try {
     assert.match(result.stderr, /EXTRA heading at translation position 3: ## "Cierre"/);
   });
 
+  test('a list that names no language, and a name that is not a language directory, each end with the reason before any file is read', () => {
+    const dir = scratchRoot({ readme: README, translations: { es: ['## Introducción', '## Instalación', '### Sub A', '## Cierre'] } });
+    const none = runValidator(dir, ['', ' ']);
+    assert.strictEqual(none.status, 1);
+    assert.strictEqual(none.stderr.trim(), 'ERROR: EGC_TRANSLATION_LANGUAGES names no language');
+    assert.strictEqual(none.stdout, '', 'nothing is validated and nothing passes');
+    for (const name of ['..', 'es/../..', 'a\\b']) {
+      const outside = runValidator(dir, ['es', name]);
+      assert.strictEqual(outside.status, 1, name);
+      assert.strictEqual(outside.stderr.trim(), `ERROR: EGC_TRANSLATION_LANGUAGES holds a name that is not a language directory: ${name}`);
+      assert.strictEqual(outside.stdout, '', `nothing is validated for ${name}`);
+    }
+  });
+
   test('a translation that is missing and one that cannot be read are each reported, and the other languages are still checked', () => {
     const dir = scratchRoot({ readme: README, translations: { es: ['## Introducción', '## Instalación', '### Sub A', '## Cierre'], ja: null } });
     // A directory where the file should be: it exists, and reading it fails.

@@ -22,7 +22,26 @@ const ROOT = process.env.EGC_TRANSLATIONS_ROOT ? path.resolve(process.env.EGC_TR
 const README_PATH = path.join(ROOT, 'README.md');
 const TRANSLATIONS_DIR = path.join(ROOT, 'translations');
 const DEFAULT_LANGUAGES = ['ar', 'es', 'hi', 'ja', 'ko', 'pt', 'ru', 'zh-CN'];
-const LANGUAGES = process.env.EGC_TRANSLATION_LANGUAGES ? process.env.EGC_TRANSLATION_LANGUAGES.split(',').map(language => language.trim()).filter(Boolean) : DEFAULT_LANGUAGES;
+
+// The languages the environment names, each the name of a directory under
+// translations/: a list that names none would validate nothing and pass,
+// and a name with a separator or a parent reference would reach outside
+// translations/ (the README itself, say), so both end the run as an error.
+function languagesNamed(value) {
+  const names = value.split(',').map(language => language.trim()).filter(Boolean);
+  if (names.length === 0) {
+    console.error('ERROR: EGC_TRANSLATION_LANGUAGES names no language');
+    process.exit(1);
+  }
+  const outside = names.find(name => name === '.' || name === '..' || /[\\/]/.test(name));
+  if (outside) {
+    console.error(`ERROR: EGC_TRANSLATION_LANGUAGES holds a name that is not a language directory: ${outside}`);
+    process.exit(1);
+  }
+  return names;
+}
+
+const LANGUAGES = process.env.EGC_TRANSLATION_LANGUAGES === undefined ? DEFAULT_LANGUAGES : languagesNamed(process.env.EGC_TRANSLATION_LANGUAGES);
 
 // Only ## and ### are part of the README's structural outline; deeper
 // headings are free-form prose inside a section, not the skeleton being
