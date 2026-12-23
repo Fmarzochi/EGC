@@ -14,7 +14,12 @@ const { NOT_BUILT, loadRelay } = require('./lib/relay-module');
 const { teamConfigPath, readTeamConfig, publishTeamConfigText, writeTeamConfig, makePrivate } = require('./lib/team-config');
 const { lastAutosync, clearAutosyncStamp } = require('./lib/team-autosync');
 
-const MEMORY_SERVER_SCRIPT = path.join(__dirname, '..', 'mcp', 'servers', 'egc-memory', 'build', 'index.js');
+// The built memory server the team commands talk to: the one of this
+// package, or the script EGC_MEMORY_SERVER names, which is how the suite
+// drives the CLI against a server that fails, refuses or reports.
+const MEMORY_SERVER_SCRIPT = process.env.EGC_MEMORY_SERVER
+  ? path.resolve(process.env.EGC_MEMORY_SERVER)
+  : path.join(__dirname, '..', 'mcp', 'servers', 'egc-memory', 'build', 'index.js');
 const TEAM_CONFIG_PATH = teamConfigPath();
 // The sync checkout the memory server keeps next to the configuration.
 const TEAM_SYNC_DIR = path.join(os.homedir(), '.egc', 'team-sync');
