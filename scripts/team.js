@@ -260,6 +260,9 @@ async function handleHost(args) {
   const dirOption = optionWithValue(args, '--dir');
   const branchOption = optionWithValue(args, '--branch');
   const dir = path.resolve(dirOption.value ?? path.join(os.homedir(), '.egc', 'team-vault.git'));
+  // Every path of host needs git: a machine without it hears so before any
+  // directory is made or kept to the account.
+  gitBin();
   const state = vaultState(dir);
   if (state === 'other') {
     console.error(`Error: ${dir} exists and is neither empty nor a bare git repository. Choose another place with --dir.`);
