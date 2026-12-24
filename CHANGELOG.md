@@ -2,6 +2,12 @@
 
 All notable changes to EGC are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **Minotauris is the thirtieth tool**: `egc init` registers the two MCP servers in `runtime/mcp.json` under the app data folder of Minotauris, the desktop agent platform (`~/Library/Application Support/app.minotauris.desktop` on macOS, `%LOCALAPPDATA%\app.minotauris.desktop` on Windows, `$XDG_DATA_HOME/app.minotauris.desktop`, by default `~/.local/share/app.minotauris.desktop`, on Linux; a relative value of either variable is ignored), in the standard `mcpServers` shape with `transport: "stdio"` on each entry, the shape its runtime documents; the gate opens on the data folder alone, which the app creates on first launch, since it has no CLI on PATH. The memory protocol, the Guardian and the Token Crusher are not wired: no instructions file is documented and its hooks run only inside a manifest v2 extension. The integration tiers, the support levels and the README count 30 tools.
+
 ## [1.1.26] - 2026-12-24
 
 ### Added

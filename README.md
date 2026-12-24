@@ -10,7 +10,7 @@
 
 # EGC - Give Every AI Agent the Same Brain
 
-**One local engine that gives the 29 AI coding tools on your machine the same memory, the same guardrails and the same context, in every session.**
+**One local engine that gives the 30 AI coding tools on your machine the same memory, the same guardrails and the same context, in every session.**
 
 [Install](#install) · [How it works](#how-it-works) · [Prompt Library](#prompt-library-optional) · [Docs](#documentation)
 
@@ -111,7 +111,7 @@ Separate from the engine and off by default, EGC also ships a library written fr
 ## Documentation
 
 - [Installation](docs/installation.md)
-- [Integration tiers: what each of the 29 tools gets](docs/spec/integration-tiers.md)
+- [Integration tiers: what each of the 30 tools gets](docs/spec/integration-tiers.md)
 - [Team Brain: memory and real time across your machines](docs/TEAM-BRAIN.md)
 - [Security assessment](docs/security/SECURITY-ASSESSMENT.md)
 - [Token optimization](docs/token-optimization.md)

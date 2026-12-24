@@ -42,8 +42,10 @@ function parseJsonObject(targetPath, rawContent, rootEntityName = 'config') {
  * A target may name the object the servers live under (`jsonRootKey`,
  * mcpServers by default) and the keys a tool wants on every server entry
  * besides command and args (`jsonServerKeys`, such as Copilot CLI's type and
- * tools); those keys go on the entries this function creates, and an entry
- * the person already has keeps its own.
+ * tools, or Minotauris's transport); those keys go on the entries this
+ * function creates and on an entry of ours that lacks them (written before
+ * the tool asked for them, or by hand), while a key the entry already has
+ * keeps its value, whatever it is.
  */
 function registerJson(targetPath, bins, target = {}) {
   const { guardianBin, memoryBin } = bins;
@@ -64,15 +66,23 @@ function registerJson(targetPath, bins, target = {}) {
       changed = true;
       continue;
     }
-    const refreshed = refreshEntryScript(current, 'args', bin);
-    if (refreshed) {
-      obj[rootKey][name] = refreshed;
+    const completed = completeServerKeys(refreshEntryScript(current, 'args', bin) || current, serverKeys);
+    if (completed !== current) {
+      obj[rootKey][name] = completed;
       changed = true;
     }
   }
   if (!changed) return false;
   writeConfig(targetPath, JSON.stringify(obj, null, 2) + '\n');
   return true;
+}
+
+// Returns the entry with the keys of `serverKeys` it lacks added, or the
+// same entry when it has them all; a key already present is never replaced.
+function completeServerKeys(entry, serverKeys) {
+  const missing = Object.entries(serverKeys).filter(([key]) => !Object.hasOwn(entry, key));
+  if (missing.length === 0) return entry;
+  return { ...Object.fromEntries(missing), ...entry };
 }
 
 function hasEntries(value) {

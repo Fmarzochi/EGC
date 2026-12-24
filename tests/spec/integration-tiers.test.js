@@ -1,7 +1,8 @@
 /**
  * Validates docs/spec/integration-tiers.md matches reality:
  *   - All harnesses are listed, and the list's length matches SUPPORTED_INSTALL_TARGETS
- *   - Public English metadata advertises the same harness count
+ *   - The registration-only tools (Tier 3) are registration targets of egc init and Tier 3 rows
+ *   - Public English metadata advertises the install targets plus the registration-only tools
  *   - Every Tier 1 target named in the doc is in SUPPORTED_INSTALL_TARGETS
  *   - No tool directory at the repository root carries a per-tool install script (Tier 2 is retired)
  *   - Tier 3 entries reference real injection paths in bootstrap-cognitive.js
@@ -55,6 +56,12 @@ const EXPECTED_HARNESSES = [
 
 const EXPECTED_TIER1_TARGETS = ['egc', 'claude', 'cursor', 'antigravity', 'auggie', 'codex', 'qwen', 'opencode', 'codebuddy', 'windsurf', 'amp', 'copilot', 'zed', 'kiro', 'trae', 'junie', 'goose', 'openhands', 'aider', 'cline', 'warp', 'kimi', 'crush', 'vibe', 'grok', 'kilo', 'mimo', 'pi', 'droid', 'letta'];
 
+// Tools that get the MCP registration of `egc init` and nothing to install
+// (Tier 3): they are counted in the public tool count next to the install
+// targets, each one a registration target by this display name and a Tier 3
+// row of the table.
+const REGISTRATION_ONLY_HARNESSES = ['Minotauris'];
+
 function loadDoc() {
   assert.ok(fs.existsSync(DOC_PATH), `integration-tiers.md must exist at ${DOC_PATH}`);
   return fs.readFileSync(DOC_PATH, 'utf8');
@@ -65,6 +72,25 @@ function getSupportedHarnessCount() {
     path.join(REPO_ROOT, 'scripts', 'lib', 'install-manifests.js'),
   );
   return SUPPORTED_INSTALL_TARGETS.filter(target => target !== 'egc').length;
+}
+
+function getPublicToolCount() {
+  return getSupportedHarnessCount() + REGISTRATION_ONLY_HARNESSES.length;
+}
+
+function testRegistrationOnlyHarnessesAreTier3Rows() {
+  const { buildMcpRegistrationTargets } = require(path.join(REPO_ROOT, 'scripts', 'lib', 'mcp-register-targets.js'));
+  const registrationNames = new Set(buildMcpRegistrationTargets(path.join(REPO_ROOT, 'tmp-registration-home')).map(target => target.name));
+  const rows = loadDoc().split(/\r?\n/);
+  for (const harness of REGISTRATION_ONLY_HARNESSES) {
+    assert.ok(registrationNames.has(harness), `${harness} must be a registration target of egc init`);
+    const row = rows.find(line => line.includes(`**${harness}**`));
+    assert.ok(row, `the harness table must have a ${harness} row`);
+    const cells = row.split('|').map(cell => cell.trim());
+    assert.strictEqual(cells[3], '3', `the ${harness} row must be Tier 3`);
+    assert.ok(!EXPECTED_HARNESSES.includes(harness), `${harness} is counted once, as a registration-only tool`);
+  }
+  console.log(`  ✓ ${REGISTRATION_ONLY_HARNESSES.length} registration-only tool(s) registered by egc init and listed as Tier 3`);
 }
 
 function testDocListsAllHarnesses() {
@@ -96,7 +122,7 @@ function testDocListsAllHarnesses() {
 }
 
 function testPublicHarnessCountMatchesRegistry() {
-  const realHarnessCount = getSupportedHarnessCount();
+  const realHarnessCount = getPublicToolCount();
   const expectedPhrase = `${realHarnessCount} AI coding tools`;
   const sources = [
     ['README.md', fs.readFileSync(README_PATH, 'utf8')],
@@ -288,6 +314,7 @@ let passed = 0;
 let failed = 0;
 for (const test of [
   testDocListsAllHarnesses,
+  testRegistrationOnlyHarnessesAreTier3Rows,
   testPublicHarnessCountMatchesRegistry,
   testTier1TargetsMatchSupportedInstallTargets,
   testTier2InstallersRetired,
