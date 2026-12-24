@@ -393,7 +393,7 @@ function runTests() {
       'install.sh must bootstrap the cognitive protocol after the MCP registration'
     );
     assert.ok(
-      shim > 0 && doctor > shim,
+      shim > 0 && doctor > registration && doctor > shim,
       'install.sh must run the final doctor after the registration and the shim'
     );
   })) passed++; else failed++;

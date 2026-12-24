@@ -7,11 +7,12 @@
  * point invoked by `npx @egchq/egc init`.
  *
  * Steps:
- *   1. Verify Node >= 18
+ *   1. Verify Node >= 20
  *   2. Verify MCP server builds exist (built during prepack)
- *   3. Run cognitive bootstrap (writes the memory protocol into each
- *      detected tool's instruction file)
- *   4. Register MCP servers in detected tool configs
+ *   3. Register MCP servers in detected tool configs (this creates the
+ *      configuration of a tool that is on PATH but has never been run)
+ *   4. Run cognitive bootstrap (writes the memory protocol into each
+ *      detected tool's instruction file, found by those folders)
  *   5. Run `egc doctor` as the final check
  *
  * Flags:
