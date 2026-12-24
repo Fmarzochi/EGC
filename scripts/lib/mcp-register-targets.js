@@ -3,7 +3,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { resolveMimoConfigDir } = require('./mimo-paths');
-const { resolveMinotaurisDataDir, resolveMinotaurisMcpPath } = require('./minotauris-paths');
 const { resolvePiAgentDir } = require('./pi-paths');
 // A tool the person installed but never launched owns no config directory,
 // so an existence check alone would skip it. The shell installers used to
@@ -395,25 +394,6 @@ function buildMcpRegistrationTargets(homeDir) {
       gate: () => clineInstalled(homeDir),
       allowedRoot: process.env.CLINE_MCP_SETTINGS_PATH ? path.dirname(resolveClineMcpSettingsPath(homeDir)) : undefined,
       format: 'json',
-    },
-    {
-      // Minotauris, the desktop agent platform, reads its MCP servers from
-      // runtime/mcp.json under its app data folder (see minotauris-paths.js
-      // for the folder per operating system; minotauris.app/docs/runtime,
-      // read on 2026-12-24): the standard mcpServers object, each entry
-      // naming its transport, "stdio" for a local command with command and
-      // args, "streamable-http" for a url (http and sse are read as that).
-      // The app mirrors the file into runtime/settings.json by itself, so
-      // only mcp.json is written. It is a desktop app with no CLI on PATH,
-      // so the gate opens on the data folder alone, which the app creates
-      // on first launch; that folder may sit outside the home on Linux
-      // (XDG_DATA_HOME) and on Windows (LOCALAPPDATA), hence the root.
-      name: 'Minotauris',
-      path: resolveMinotaurisMcpPath(homeDir),
-      gate: () => fs.existsSync(resolveMinotaurisDataDir(homeDir)),
-      allowedRoot: resolveMinotaurisDataDir(homeDir),
-      format: 'json',
-      jsonServerKeys: { transport: 'stdio' },
     },
   ];
 }
