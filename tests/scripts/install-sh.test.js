@@ -380,6 +380,22 @@ function runTests() {
       /crusher-shim\.js" install \|\|/.test(script),
       'the crusher-shim install call must be wired with a || fallback so a failure never aborts the install'
     );
+    // The order of the tail of the install: the registration creates the
+    // folders of the tools that were never run and the cognitive bootstrap
+    // finds the tools by those folders, and the final doctor comes after the
+    // registration and the shim, so its report describes the finished install.
+    const registration = script.indexOf('scripts/lib/mcp-register-cli.js');
+    const bootstrap = script.indexOf('scripts/bootstrap-cognitive.js');
+    const shim = script.indexOf('crusher-shim.js" install');
+    const doctor = script.indexOf('node scripts/egc.js doctor');
+    assert.ok(
+      registration > 0 && bootstrap > registration,
+      'install.sh must bootstrap the cognitive protocol after the MCP registration'
+    );
+    assert.ok(
+      shim > 0 && doctor > registration && doctor > shim,
+      'install.sh must run the final doctor after the registration and the shim'
+    );
   })) passed++; else failed++;
 
   if (test('ensures telemetry consent upfront before builds (#1730)', () => {

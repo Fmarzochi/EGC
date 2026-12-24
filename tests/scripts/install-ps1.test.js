@@ -354,6 +354,15 @@ function runTests() {
       !bashSource.includes('[[mcp_servers]]'),
       'install.sh must not carry its own TOML writer any more'
     );
+    // The registration creates the folders of the tools that were never
+    // run, and the cognitive bootstrap finds the tools by those folders, so
+    // the bootstrap comes after it, as in install.sh.
+    const registration = scriptSource.indexOf('scripts/lib/mcp-register-cli.js');
+    const bootstrap = scriptSource.indexOf('bootstrap-cognitive.js');
+    assert.ok(
+      registration > 0 && bootstrap > registration,
+      'install.ps1 must bootstrap the cognitive protocol after the MCP registration'
+    );
   })) passed++; else failed++;
 
   if (test('only builds egc-guardian/egc-memory when src/ is present (published tarball has none)', () => {

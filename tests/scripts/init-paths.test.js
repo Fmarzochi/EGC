@@ -177,7 +177,8 @@ try {
     assert.match(out, /cognitive protocol {2}the bootstrap did not finish/);
     assert.match(out, /\[cognitive\] claude: could not write/);
     assert.match(out, /permission denied on the instruction file/);
-    assert.ok(!out.includes('MCP registration'), 'nothing runs after the failed bootstrap');
+    assert.match(out, /MCP registration/, 'the registration runs before the bootstrap, so a tool that was never run has its folder when the protocol is written');
+    assert.ok(!out.includes('state store'), 'nothing runs after the failed bootstrap: the state store step is not reached');
   });
 
   test('--mcp-only skips the cognitive protocol, and the registration reports no tool, then the tools whose folders exist, then the same tools unchanged', () => {
