@@ -300,6 +300,41 @@ async function runTests() {
       await until(async () => (await bus.listRemoteSessions(a.db)).some(session => session.id === 'tab-on-b'), 'the presence of B to reach A again');
     });
 
+    await test('a central that falls silent is taken as lost within the liveness window, and the bridge reconnects by itself', async () => {
+      // A central that never pings within the test stands for a network that
+      // went away under the machine: nothing closes the socket, nothing
+      // arrives, and without a watchdog the bridge would stay "connected"
+      // until the kernel gave up on the connection many minutes later.
+      const silent = await startHub({ authKey, port: 0, host: '127.0.0.1', heartbeatMs: 600_000 });
+      const h = await machine('home-h');
+      const heard = [];
+      const bridgeH = bridgeFor(h, { central: `ws://127.0.0.1:${silent.port}`, livenessMs: 400, presenceMs: 60_000, log: line => heard.push(line) });
+      bridgeH.start();
+      await until(() => bridgeH.connected, 'H to connect to the silent central');
+      // The notice has to come within the window and a scheduling margin, not
+      // within the budget of the suite: a watchdog late by seconds is no watchdog.
+      const connectedAt = Date.now();
+      await until(() => heard.some(line => line.includes('nothing heard from') && line.includes('taken as lost')), 'the bridge to take the silent link as lost within the window', 2000);
+      assert.ok(Date.now() - connectedAt < 2000, 'the silent link was taken as lost within the window and a margin');
+      await until(() => heard.filter(line => line.startsWith('mesh: connected to')).length >= 2, 'the bridge to reconnect after the silence');
+      await bridgeH.stop();
+      await silent.close();
+    });
+
+    await test('a central that pings keeps the link alive past the liveness window', async () => {
+      const lively = await startHub({ authKey, port: 0, host: '127.0.0.1', heartbeatMs: 100 });
+      const i = await machine('home-i');
+      const heard = [];
+      const bridgeI = bridgeFor(i, { central: `ws://127.0.0.1:${lively.port}`, livenessMs: 400, presenceMs: 60_000, log: line => heard.push(line) });
+      bridgeI.start();
+      await until(() => bridgeI.connected, 'I to connect to the central that pings');
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      assert.ok(bridgeI.connected, 'the bridge stays connected while the central pings');
+      assert.ok(!heard.some(line => line.includes('taken as lost')), `no liveness notice while the central pings: ${heard.join(' | ')}`);
+      await bridgeI.stop();
+      await lively.close();
+    });
+
     await test('a machine that leaves is forgotten by the others', async () => {
       await bridgeB.stop();
       await until(async () => (await bus.listRemoteSessions(a.db)).every(session => session.machine_id !== b.identity.id), 'B to leave the peers of A');
@@ -429,6 +464,19 @@ async function runTests() {
       assert.match(status.stdout, new RegExp(`Machine: desk at home \\(${id}\\)`));
       assert.match(status.stdout, /Central: ws:\/\/192\.168\.1\.50:47470/);
       assert.match(status.stdout, /Bridge: {2}not running/);
+      // A live bridge of this very process with no connection: the Bridge line
+      // states the fact alone, and the Memory line reads the team configuration.
+      fs.writeFileSync(path.join(home, '.egc', 'team.json'), JSON.stringify({ backend: 'git', remote: 'https://example.com/team.git', branch: 'main', teamKey: 'ab'.repeat(32), autosync: true }), { mode: 0o600 });
+      fs.mkdirSync(path.join(home, '.egc', 'mesh'), { recursive: true });
+      const configuredCentral = /Central: (\S+)/.exec(status.stdout)[1];
+      fs.writeFileSync(path.join(home, '.egc', 'mesh', 'bridge.json'), JSON.stringify({ pid: process.pid, machine: { id, label: 'desk at home' }, central: configuredCentral, connected: false, online: [], updatedAt: new Date().toISOString() }));
+      const away = run(['status']);
+      assert.strictEqual(away.status, 0, away.stderr);
+      assert.match(away.stdout, /Bridge: {2}reconnecting \(pid \d+\): no connection to the central/);
+      assert.match(away.stdout, /Memory: {2}still travels through the team vault \(autosync on\)/);
+      fs.writeFileSync(path.join(home, '.egc', 'team.json'), JSON.stringify({ backend: 'git', remote: 'https://example.com/team.git', branch: 'main', teamKey: 'ab'.repeat(32), autosync: false }), { mode: 0o600 });
+      assert.match(run(['status']).stdout, /Memory: {2}autosync is off: egc team sync carries the state/);
+      fs.rmSync(path.join(home, '.egc', 'mesh', 'bridge.json'));
       const off = run(['disconnect']);
       assert.strictEqual(off.status, 0, off.stderr);
       assert.match(off.stdout, /Central forgotten/);

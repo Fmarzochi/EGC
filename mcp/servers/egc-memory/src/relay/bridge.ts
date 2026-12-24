@@ -74,6 +74,9 @@ export interface BridgeOptions {
   // The credentials file of this machine on a NATS server, when the central
   // is one; the central of egc mesh serve takes none.
   authFile?: string | null;
+  // How long the link to the central may stay silent before the bridge takes
+  // it as lost and reconnects; a test shortens it.
+  livenessMs?: number;
   // How the link to the central is opened; a test hands in a stand-in.
   openLink?: LinkOpener;
 }
@@ -419,7 +422,7 @@ export class MeshBridge {
     };
     const open = this.options.openLink ?? openLinkFor;
     try {
-      link = open({ central: this.options.central, machineId: this.identity.id, authKey: this.authKey, teamKey: this.options.teamKey, authFile: this.options.authFile ?? null, log: this.log }, events);
+      link = open({ central: this.options.central, machineId: this.identity.id, authKey: this.authKey, teamKey: this.options.teamKey, authFile: this.options.authFile ?? null, livenessMs: this.options.livenessMs, log: this.log }, events);
     } catch (error) {
       this.log(`mesh: the central address is not usable: ${error instanceof Error ? error.message : String(error)}`);
       return;
