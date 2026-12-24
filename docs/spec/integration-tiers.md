@@ -90,10 +90,10 @@ Tier 3 (protocol-only) is the entry point for any tool that supports MCP. Claude
 
 For all 30 harnesses, EGC guarantees:
 
-- The install path is documented above
-- MCP server registration (if the tool supports MCP)
-- Memory protocol injection (the `get_state` / `update_state` instructions reach the AI)
-- An uninstall path exists
+- The install path is documented above (for a registration-only tool such as Minotauris, the registration path: nothing else is written)
+- MCP server registration (if the tool supports MCP and documents where it reads the servers)
+- Memory protocol injection (the `get_state` / `update_state` instructions reach the AI) where the tool reads a context file; Letta Code and Minotauris document none, and their rows say so
+- An uninstall path exists for what the install wrote (`egc uninstall` removes what the install-state recorded); the MCP entries `egc init` writes stay in the tool's own config, for every tool, until the person removes them, and a registration-only tool has nothing else to remove
 
 For Tier 1 only:
 

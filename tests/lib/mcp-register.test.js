@@ -1229,7 +1229,7 @@ function runTests() {
     }
   }))));
 
-  (tally(test('Minotauris: registration keeps the servers the person added, with their transport, and refreshes a stale script path of ours without losing the transport', () => runWithoutConfigHomeVariables(() => {
+  (tally(test('Minotauris: registration keeps the servers the person added, refreshes a stale script path of ours without losing the transport, and gives the transport to an entry of ours that lacks it without touching its other keys', () => runWithoutConfigHomeVariables(() => {
     const tmpHome = makeTempDir();
     try {
       const target = buildMcpRegistrationTargets(tmpHome).find(t => t.name === 'Minotauris');
@@ -1238,6 +1238,7 @@ function runTests() {
         mcpServers: {
           docs: { transport: 'streamable-http', url: 'https://docs.example.test/mcp' },
           'egc-guardian': { transport: 'stdio', command: 'node', args: [path.join(tmpHome, 'gone', 'mcp', 'servers', 'egc-guardian', 'build', 'index.js')] },
+          'egc-memory': { command: 'node', args: [bins.memoryBin], env: { EGC_LOG_LEVEL: 'warn' } },
         },
       };
       fs.writeFileSync(target.path, JSON.stringify(own, null, 2));
@@ -1245,7 +1246,8 @@ function runTests() {
       const written = JSON.parse(fs.readFileSync(target.path, 'utf8'));
       assert.deepStrictEqual(written.mcpServers.docs, own.mcpServers.docs, 'a server of the person is left as it was');
       assert.deepStrictEqual(written.mcpServers['egc-guardian'], { transport: 'stdio', command: 'node', args: [bins.guardianBin] }, 'our stale path is refreshed and the transport kept');
-      assert.deepStrictEqual(written.mcpServers['egc-memory'], { transport: 'stdio', command: 'node', args: [bins.memoryBin] });
+      assert.deepStrictEqual(written.mcpServers['egc-memory'], { transport: 'stdio', command: 'node', args: [bins.memoryBin], env: { EGC_LOG_LEVEL: 'warn' } }, 'an entry of ours without the transport gains it and keeps its env');
+      assert.strictEqual(registerJson(target.path, bins, target), false, 'a second run is idempotent');
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
