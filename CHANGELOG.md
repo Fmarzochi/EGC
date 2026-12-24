@@ -2,7 +2,7 @@
 
 All notable changes to EGC are documented here.
 
-## [Unreleased]
+## [1.1.26] - 2026-12-24
 
 ### Added
 
