@@ -93,10 +93,11 @@ function describeBridge(status, live, central) {
   const pid = `pid ${status.pid}`;
   if (status.central !== central) return `moving to the new central (pid ${status.pid}, still on ${status.central}; the move can take up to a minute)`;
   if (status.connected === true) return `connected (${pid})`;
-  // Away from the central (another network, a central that is down) the bridge
-  // keeps trying with a growing wait; the memory still travels through the
-  // team vault, so the person knows nothing is lost meanwhile.
-  return `reconnecting (${pid}): the central is not answering; the memory still travels through the team vault`;
+  // The status file does not say why the link is down (another network, a
+  // central that is off, a key the central refused), so the line states the
+  // fact alone; egc mesh status adds what the memory does meanwhile from the
+  // team configuration.
+  return `reconnecting (${pid}): no connection to the central`;
 }
 
 function onlineCount(status, live) {

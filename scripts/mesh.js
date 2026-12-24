@@ -31,6 +31,17 @@ const { NOT_BUILT, loadRelay } = require('./lib/relay-module');
 
 const { readStatusFile, isLiveStatus, describeBridge, describeOnline } = require('./lib/mesh-status');
 const { installService, uninstallService, serviceStatus, describeService } = require('./lib/mesh-service');
+const { readTeamConfig, isAutosyncOn } = require('./lib/team-config');
+
+// What the memory does while the bridge has no connection to the central,
+// read from the team configuration rather than promised: with the sync around
+// the session on, the state still travels through the team vault; with it
+// off, a sync by hand carries it.
+function describeMemoryWithoutCentral() {
+  return isAutosyncOn(readTeamConfig())
+    ? 'still travels through the team vault (autosync on); the mesh resumes when the central answers'
+    : 'autosync is off: egc team sync carries the state through the team vault while the central is away';
+}
 
 function showStatus() {
   // The service is read from the files and tools of the platform alone, so
@@ -56,6 +67,7 @@ function showStatus() {
     const live = isLiveStatus(status);
     lines.push(`Bridge:  ${describeBridge(status, live, config.central)}`);
     lines.push(`Online:  ${describeOnline(status, live)}`);
+    if (live && status.connected !== true && status.central === config.central) lines.push(`Memory:  ${describeMemoryWithoutCentral()}`);
     if (config.authFile) lines.push(`Auth:    ${config.authFile}`);
   }
   lines.push(serviceLine);

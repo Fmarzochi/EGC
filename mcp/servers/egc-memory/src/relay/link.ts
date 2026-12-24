@@ -75,8 +75,10 @@ export function openWebSocketLink(options: LinkOptions, events: LinkEvents): Cen
   socket.on('open', heard);
   socket.on('ping', heard);
   socket.on('pong', heard);
+  // A handshake that never completes is silence too: a socket still
+  // connecting after the window is terminated like an open one.
   const watchdog = setInterval(() => {
-    if (socket.readyState !== WebSocket.OPEN) return;
+    if (socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) return;
     const silence = Date.now() - lastHeard;
     if (silence < livenessMs) return;
     options.log(`mesh: nothing heard from ${options.central} for ${Math.round(silence / 1000)} s; the connection is taken as lost`);
@@ -107,6 +109,7 @@ export function openWebSocketLink(options: LinkOptions, events: LinkEvents): Cen
       return true;
     },
     close() {
+      clearInterval(watchdog);
       if (socket.readyState !== WebSocket.OPEN) {
         socket.terminate();
         return Promise.resolve();
