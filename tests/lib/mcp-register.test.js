@@ -32,6 +32,7 @@ const {
   registerAmpSettings,
   registerMcpServers,
 } = require('../../scripts/lib/mcp-register');
+const { resolveMinotaurisDataDir, resolveMinotaurisMcpPath } = require('../../scripts/lib/minotauris-paths');
 
 function test(name, fn) {
   try {
@@ -160,7 +161,7 @@ function runTests() {
     const targets = buildMcpRegistrationTargets('/home/person');
     assert.deepStrictEqual(targets.map(t => t.name), [
       'Antigravity', 'Antigravity CLI (pre-migration path)', 'Claude Code (user scope)', 'Cursor',
-      'Kiro', 'Codex CLI', 'OpenCode', 'Zed', 'Auggie', 'Kimi Code CLI', 'Crush', 'Mistral Vibe', 'Qwen Code', 'Grok Build', 'Kilo Code CLI', 'MiMo Code', 'Pi', 'Droid (Factory)', 'Goose', 'OpenHands', 'Junie', 'GitHub Copilot CLI', 'Warp', 'Amp', 'CodeBuddy', 'Cline CLI',
+      'Kiro', 'Codex CLI', 'OpenCode', 'Zed', 'Auggie', 'Kimi Code CLI', 'Crush', 'Mistral Vibe', 'Qwen Code', 'Grok Build', 'Kilo Code CLI', 'MiMo Code', 'Pi', 'Droid (Factory)', 'Goose', 'OpenHands', 'Junie', 'GitHub Copilot CLI', 'Warp', 'Amp', 'CodeBuddy', 'Cline CLI', 'Minotauris',
     ]);
   })));
 
@@ -1181,6 +1182,71 @@ function runTests() {
     } finally {
       if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
       if (savedPathExt === undefined) delete process.env.PATHEXT; else process.env.PATHEXT = savedPathExt;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  }))));
+
+  (tally(test('Minotauris: the data folder follows the operating system, LOCALAPPDATA on Windows and an absolute XDG_DATA_HOME on Linux, a relative one ignored', () => {
+    const home = path.join(path.sep, 'home', 'person');
+    const under = (...segments) => path.join(home, ...segments);
+    assert.strictEqual(resolveMinotaurisDataDir(home, { platform: 'darwin', env: {} }), under('Library', 'Application Support', 'app.minotauris.desktop'));
+    assert.strictEqual(resolveMinotaurisDataDir(home, { platform: 'win32', env: {} }), under('AppData', 'Local', 'app.minotauris.desktop'));
+    const localAppData = path.join(path.sep, 'profiles', 'person', 'Local');
+    assert.strictEqual(resolveMinotaurisDataDir(home, { platform: 'win32', env: { LOCALAPPDATA: localAppData } }), path.join(localAppData, 'app.minotauris.desktop'));
+    assert.strictEqual(resolveMinotaurisDataDir(home, { platform: 'linux', env: {} }), under('.local', 'share', 'app.minotauris.desktop'));
+    const dataHome = path.join(path.sep, 'data', 'person');
+    assert.strictEqual(resolveMinotaurisDataDir(home, { platform: 'linux', env: { XDG_DATA_HOME: dataHome } }), path.join(dataHome, 'app.minotauris.desktop'));
+    assert.strictEqual(resolveMinotaurisDataDir(home, { platform: 'linux', env: { XDG_DATA_HOME: 'relative/data' } }), under('.local', 'share', 'app.minotauris.desktop'));
+    assert.strictEqual(resolveMinotaurisMcpPath(home, { platform: 'linux', env: {} }), under('.local', 'share', 'app.minotauris.desktop', 'runtime', 'mcp.json'));
+  })));
+
+  (tally(test('Minotauris: the servers go under mcpServers in runtime/mcp.json under the app data folder, each naming transport stdio, gated on that folder alone, and a second run changes nothing', () => runWithoutConfigHomeVariables(() => {
+    const tmpHome = makeTempDir();
+    const savedPath = process.env.PATH;
+    try {
+      process.env.PATH = tmpHome;
+      const dataDir = resolveMinotaurisDataDir(tmpHome);
+      const absent = buildMcpRegistrationTargets(tmpHome).find(t => t.name === 'Minotauris');
+      assert.ok(absent, 'Minotauris must be a registration target');
+      assert.strictEqual(absent.gate(), false, 'without the data folder the gate stays closed');
+      fs.mkdirSync(dataDir, { recursive: true });
+      const target = buildMcpRegistrationTargets(tmpHome).find(t => t.name === 'Minotauris');
+      assert.strictEqual(target.path, path.join(dataDir, 'runtime', 'mcp.json'));
+      assert.strictEqual(target.format, 'json', 'Minotauris reads the standard mcpServers shape');
+      assert.strictEqual(target.allowedRoot, dataDir);
+      assert.deepStrictEqual(target.jsonServerKeys, { transport: 'stdio' });
+      assert.strictEqual(target.gate(), true, 'the data folder alone opens the gate');
+      const registered = [];
+      registerIsolated(tmpHome, { onRegister: t => registered.push(t.name) });
+      assert.ok(registered.includes('Minotauris'), 'the orchestrator writes the Minotauris file');
+      const written = JSON.parse(fs.readFileSync(target.path, 'utf8'));
+      assert.deepStrictEqual(written.mcpServers['egc-guardian'], { transport: 'stdio', command: 'node', args: [bins.guardianBin] });
+      assert.deepStrictEqual(written.mcpServers['egc-memory'], { transport: 'stdio', command: 'node', args: [bins.memoryBin] });
+      assert.strictEqual(registerJson(target.path, bins, target), false, 'a second run is idempotent');
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  }))));
+
+  (tally(test('Minotauris: registration keeps the servers the person added, with their transport, and refreshes a stale script path of ours without losing the transport', () => runWithoutConfigHomeVariables(() => {
+    const tmpHome = makeTempDir();
+    try {
+      const target = buildMcpRegistrationTargets(tmpHome).find(t => t.name === 'Minotauris');
+      fs.mkdirSync(path.dirname(target.path), { recursive: true });
+      const own = {
+        mcpServers: {
+          docs: { transport: 'streamable-http', url: 'https://docs.example.test/mcp' },
+          'egc-guardian': { transport: 'stdio', command: 'node', args: [path.join(tmpHome, 'gone', 'mcp', 'servers', 'egc-guardian', 'build', 'index.js')] },
+        },
+      };
+      fs.writeFileSync(target.path, JSON.stringify(own, null, 2));
+      assert.strictEqual(registerJson(target.path, bins, target), true);
+      const written = JSON.parse(fs.readFileSync(target.path, 'utf8'));
+      assert.deepStrictEqual(written.mcpServers.docs, own.mcpServers.docs, 'a server of the person is left as it was');
+      assert.deepStrictEqual(written.mcpServers['egc-guardian'], { transport: 'stdio', command: 'node', args: [bins.guardianBin] }, 'our stale path is refreshed and the transport kept');
+      assert.deepStrictEqual(written.mcpServers['egc-memory'], { transport: 'stdio', command: 'node', args: [bins.memoryBin] });
+    } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
   }))));
