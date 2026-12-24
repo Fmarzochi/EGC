@@ -12,7 +12,7 @@
 
 # EGC - Gib jedem KI-Agent das gleiche Gehirn
 
-**Eine lokale Engine, die den 30 KI-Codierwerkzeugen auf Ihrem Rechner den gleichen Speicher gibt, die gleichen Wächter und den gleichen Kontext in jeder Sitzung.**
+**Eine lokale Engine, die den 29 KI-Codierwerkzeugen auf Ihrem Rechner den gleichen Speicher gibt, die gleichen Wächter und den gleichen Kontext in jeder Sitzung.**
 
 [Install](#install) · [Wie es funktioniert](#how-it-works) · [Prompt Library](#prompt-library-optional) · [Docs](#documentation)
 
@@ -113,7 +113,7 @@ Separate from the engine and off by default, EGC liefert auch eine Bibliothek au
 ## Dokumentation
 
 - [Installation](../../docs/installation.md)
-- [Integrationsstufen: was jedes der 30 Tools erhält](../../docs/spec/integration-tiers.md)
+- [Integrationsstufen: was jedes der 29 Tools erhält](../../docs/spec/integration-tiers.md)
 - [Team Gehirn: Speicher und Echtzeit auf deinen Rechnern](../../docs/TEAM-BRAIN.md)
 - [Sicherheitsbewertung](../../docs/security/SECURITY-ASSESSMENT.md)
 - [Tokenoptimierung](../../docs/token-optimization.md)

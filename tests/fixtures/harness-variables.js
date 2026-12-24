@@ -46,11 +46,6 @@ const CONFIG_HOME_VARIABLES = Object.freeze([
   'MIMOCODE_HOME',
   'PI_CODING_AGENT_DIR',
   'XDG_CONFIG_HOME',
-  // Minotauris keeps its data under $XDG_DATA_HOME on Linux and under
-  // %LOCALAPPDATA% on Windows (scripts/lib/minotauris-paths.js); a runner
-  // that exports either would move a test's temporary home out of itself.
-  'XDG_DATA_HOME',
-  'LOCALAPPDATA',
   // Goose's config.yaml on Windows resolves under %APPDATA%\Block\goose
   // (scripts/lib/mcp-register-targets.js); a CI runner exports a real
   // APPDATA, which would otherwise make a test writing into a temporary
