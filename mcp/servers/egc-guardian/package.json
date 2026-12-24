@@ -11,7 +11,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "sqlite": "^5.1.1",
-    "tar": "^8.0.2",
+    "tar": "^8.1.10",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
