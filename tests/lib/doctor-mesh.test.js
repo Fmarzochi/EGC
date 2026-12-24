@@ -117,7 +117,7 @@ function runTests() {
       const report = buildMeshReport(home);
       assert.strictEqual(report.warningCount, 1);
       const text = lines(report);
-      assert.ok(text.includes(`Bridge: reconnecting (pid ${process.pid})`), text);
+      assert.ok(text.includes(`Bridge: reconnecting (pid ${process.pid}): the central is not answering; the memory still travels through the team vault`), text);
       assert.ok(text.includes(`[WARNING] the bridge is not connected to ${CENTRAL}`), text);
     })),
 

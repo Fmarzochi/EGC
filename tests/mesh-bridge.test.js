@@ -300,6 +300,37 @@ async function runTests() {
       await until(async () => (await bus.listRemoteSessions(a.db)).some(session => session.id === 'tab-on-b'), 'the presence of B to reach A again');
     });
 
+    await test('a central that falls silent is taken as lost within the liveness window, and the bridge reconnects by itself', async () => {
+      // A central that never pings within the test stands for a network that
+      // went away under the machine: nothing closes the socket, nothing
+      // arrives, and without a watchdog the bridge would stay "connected"
+      // until the kernel gave up on the connection many minutes later.
+      const silent = await startHub({ authKey, port: 0, host: '127.0.0.1', heartbeatMs: 600_000 });
+      const h = await machine('home-h');
+      const heard = [];
+      const bridgeH = bridgeFor(h, { central: `ws://127.0.0.1:${silent.port}`, livenessMs: 400, presenceMs: 60_000, log: line => heard.push(line) });
+      bridgeH.start();
+      await until(() => bridgeH.connected, 'H to connect to the silent central');
+      await until(() => heard.some(line => line.includes('nothing heard from') && line.includes('taken as lost')), 'the bridge to take the silent link as lost');
+      await until(() => heard.filter(line => line.startsWith('mesh: connected to')).length >= 2, 'the bridge to reconnect after the silence');
+      await bridgeH.stop();
+      await silent.close();
+    });
+
+    await test('a central that pings keeps the link alive past the liveness window', async () => {
+      const lively = await startHub({ authKey, port: 0, host: '127.0.0.1', heartbeatMs: 100 });
+      const i = await machine('home-i');
+      const heard = [];
+      const bridgeI = bridgeFor(i, { central: `ws://127.0.0.1:${lively.port}`, livenessMs: 400, presenceMs: 60_000, log: line => heard.push(line) });
+      bridgeI.start();
+      await until(() => bridgeI.connected, 'I to connect to the central that pings');
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      assert.ok(bridgeI.connected, 'the bridge stays connected while the central pings');
+      assert.ok(!heard.some(line => line.includes('taken as lost')), `no liveness notice while the central pings: ${heard.join(' | ')}`);
+      await bridgeI.stop();
+      await lively.close();
+    });
+
     await test('a machine that leaves is forgotten by the others', async () => {
       await bridgeB.stop();
       await until(async () => (await bus.listRemoteSessions(a.db)).every(session => session.machine_id !== b.identity.id), 'B to leave the peers of A');

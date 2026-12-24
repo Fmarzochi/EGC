@@ -92,7 +92,11 @@ function describeBridge(status, live, central) {
   if (!live) return 'not running (starts with the next memory server)';
   const pid = `pid ${status.pid}`;
   if (status.central !== central) return `moving to the new central (pid ${status.pid}, still on ${status.central}; the move can take up to a minute)`;
-  return status.connected === true ? `connected (${pid})` : `reconnecting (${pid})`;
+  if (status.connected === true) return `connected (${pid})`;
+  // Away from the central (another network, a central that is down) the bridge
+  // keeps trying with a growing wait; the memory still travels through the
+  // team vault, so the person knows nothing is lost meanwhile.
+  return `reconnecting (${pid}): the central is not answering; the memory still travels through the team vault`;
 }
 
 function onlineCount(status, live) {

@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
 import type { RawData } from 'ws';
 
-import { CLOSE_REPLACED } from './hub';
+import { CLOSE_REPLACED, HEARTBEAT_MS } from './hub';
 import { openNatsLink } from './link-nats';
 import { centralKind } from './mesh-config';
 import { MESH_PROTOCOL_VERSION, helloProof, parseHubFrame } from './protocol';
@@ -30,6 +30,9 @@ export interface LinkOptions {
   // egc mesh serve takes none, the team key answers its challenge.
   authFile: string | null;
   log: (line: string) => void;
+  // How long the link to the central may stay silent before it is taken as
+  // lost; a test shortens it.
+  livenessMs?: number;
 }
 
 export interface CentralLink {
@@ -46,6 +49,13 @@ export interface CentralLink {
 export type LinkOpener = (options: LinkOptions, events: LinkEvents) => CentralLink;
 
 const CLOSE_WAIT_MS = 1000;
+// The central pings every machine once per HEARTBEAT_MS; a link that hears
+// nothing at all (no ping, no frame) for two of those periods and a margin is
+// gone, whatever the socket believes. A network that went away under the
+// machine (a hotspot, a cable, a sleep) never closes the socket: the kernel
+// keeps retransmitting for many minutes before it gives up, and until then the
+// bridge would report itself connected and the status would say so.
+export const LIVENESS_MS = 2 * HEARTBEAT_MS + 15_000;
 
 // The link to the central of egc mesh serve: it answers the challenge with
 // the key derived from the team key and passes every other frame on.
@@ -57,7 +67,24 @@ export function openWebSocketLink(options: LinkOptions, events: LinkEvents): Cen
     told = true;
     events.closed(cause);
   };
+  const livenessMs = options.livenessMs ?? LIVENESS_MS;
+  let lastHeard = Date.now();
+  const heard = (): void => {
+    lastHeard = Date.now();
+  };
+  socket.on('open', heard);
+  socket.on('ping', heard);
+  socket.on('pong', heard);
+  const watchdog = setInterval(() => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const silence = Date.now() - lastHeard;
+    if (silence < livenessMs) return;
+    options.log(`mesh: nothing heard from ${options.central} for ${Math.round(silence / 1000)} s; the connection is taken as lost`);
+    socket.terminate();
+  }, Math.max(50, Math.min(Math.floor(livenessMs / 4), 5_000)));
+  watchdog.unref();
   socket.on('message', (data: RawData, isBinary: boolean) => {
+    heard();
     if (isBinary) return;
     const frame = parseHubFrame(data.toString());
     if (!frame) return;
@@ -67,7 +94,10 @@ export function openWebSocketLink(options: LinkOptions, events: LinkEvents): Cen
     }
     events.frame(frame);
   });
-  socket.on('close', code => tellClosed(code === CLOSE_REPLACED ? { kind: 'replaced' } : { kind: 'lost', reason: `the connection closed (${code})` }));
+  socket.on('close', code => {
+    clearInterval(watchdog);
+    tellClosed(code === CLOSE_REPLACED ? { kind: 'replaced' } : { kind: 'lost', reason: `the connection closed (${code})` });
+  });
   socket.on('error', error => options.log(`mesh: connection error: ${error.message}`));
   return {
     tellsPresence: true,
