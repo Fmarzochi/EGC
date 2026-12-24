@@ -2,7 +2,7 @@
 
 This document is the release-by-release record of EGC (Extended Global Context): what shipped in each version and what is queued under Unreleased. The direction, the milestones and the non-goals live in [VISION.md](VISION.md).
 
-## Unreleased
+## v1.1.26: Team Brain for One Person, Complete (Released 2026-12-24)
 - The central of the mesh between your machines, `egc mesh serve`: a small WebSocket server that lets a machine in only when it answers a challenge with a key derived from the team key, passes each sealed box to the machine it is addressed to or to every machine of the team, keeps a box for a machine that is off for up to a day (200 per sender, 1000 per machine) and gives way to a newer connection of the same machine (#2164); those limits are proven between machines in CI, with a clock of their own (#2229).
 - Each machine joins the mesh through a bridge: `egc mesh connect <address>` points a machine at the central, the memory servers of the machine elect one of themselves to hold the one connection and replace a holder that froze within 90 s, and `session_peers` sees the sessions of your other machines (#2166).
 - Events and locks cross the machines: `session_send` to a session of another machine and a broadcast reach the sessions that have the repository open within a second, an event that came from another machine is never sent back out, and `claim_path` refuses a path a session on another machine holds, naming the session and its machine (#2167), in any case of its letters, as a Mac or a Windows machine keeps its locks in one case (#2266); the locks another machine holds are written before the ones it released are removed, so a claim that lands while they are refreshed is refused as any other (#2293).
