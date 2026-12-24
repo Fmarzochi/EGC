@@ -12,7 +12,7 @@
 
 # EGC - Dare ad ogni agente AI lo stesso cervello
 
-**Un motore locale che fornisce 29 strumenti di codifica AI sulla tua macchina la stessa memoria, le stesse guardie e lo stesso contesto, in ogni sessione.**
+**Un motore locale che fornisce 30 strumenti di codifica AI sulla tua macchina la stessa memoria, le stesse guardie e lo stesso contesto, in ogni sessione.**
 
 [Install](#install) · [Come funziona](#how-it-works) · [Libreria pronta](#prompt-library-optional) · [Docs](#documentation)
 
@@ -113,7 +113,7 @@ Separato dal motore e spento per impostazione predefinita, EGC fornisce anche un
 ## Documentazione
 
 - [Installation](../../docs/installation.md)
-- [Livelli di integrazione: ciò che ognuno dei 29 strumenti ottiene](../../docs/spec/integration-tiers.md)
+- [Livelli di integrazione: ciò che ciascuno dei 30 strumenti ottiene](../../docs/spec/integration-tiers.md)
 - [Team Brain: memoria e tempo reale attraverso le tue macchine](../../docs/TEAM-BRAIN.md)
 - [Valutazione della sicurezza](../../docs/security/SECURITY-ASSESSMENT.md)
 - [Ottimizzazione del token](../../docs/token-optimization.md)
