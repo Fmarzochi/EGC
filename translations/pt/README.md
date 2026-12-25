@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 O EGC é um primeiro tempo de execução local para ferramentas de codificação AI. Instale uma vez e Cursor, Claude Code, Codex, Copilot, Aider e o resto das 29 ferramentas de programação de IA que suporta compartilham uma memória criptografada de seus projetos, um filtro que mantém a saída ruidosa longe do modelo, e um ônibus ao vivo que permite que os seus períodos de sessões abertas se vejam um ao outro. A maioria delas também obtém uma camada de segurança diante de todos os comandos; alguns, como Auggie, não expõe nenhuma superfície de gancho para ela ainda, e [os níveis de integração](../../docs/spec/integration-tiers.md) dizem exatamente quem. Funciona nativamente com Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere e Vertex AI, além do OpenRouter para Qwen3, Llama 4 e mais.

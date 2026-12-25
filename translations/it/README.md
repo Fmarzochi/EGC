@@ -18,6 +18,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 Ogni strumento di codifica AI parte da zero. Cursore non sa cosa hai deciso in Claude Code un'ora fa. Un secondo terminale non sa cosa stia modificando il primo. Ogni strumento esegue qualsiasi comando scrive, e legge ogni riga di rumore che una build stampa.

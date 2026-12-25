@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 EGC, AI kodlama araçları için yerel öncelikli bir çalışma zamanıdır. Bir kez kurun; Cursor, Claude Code, Codex, Copilot, Aider ve desteklediği 20 AI kodlama aracının geri kalanı, projelerinizin tek bir şifreli belleğini, her komutun önünde duran tek bir güvenlik katmanını, gürültülü çıktıyı modelden uzak tutan tek bir filtreyi ve açık oturumlarınızın birbirini görmesini sağlayan tek bir canlı veri yolunu paylaşır. Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere ve Vertex AI ile doğrudan çalışır; ayrıca Qwen3, Llama 4 ve daha fazlası için OpenRouter'ı destekler.

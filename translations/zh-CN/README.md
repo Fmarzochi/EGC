@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 EGC 是 AI 编码工具的本地第一个运行时间。安装一次，Cursor, Claude Codex, Codex, Copilot, 艾德和它支持的21个AI编码工具的其余部分共享您项目的一个加密记忆。 每个命令前面的一个安全层，一个能使噪音输出远离模型的滤镜。 和一辆实时客车，让您打开的会话能够相互看到。原生支持 Claude、GPT-4o、Gemini、DeepSeek、Mistral、Groq、Cohere 和 Vertex AI，还可通过 OpenRouter 接入 Qwen3、Llama 4 等更多模型。

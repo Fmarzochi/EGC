@@ -18,6 +18,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 Jedes KI-Codierungswerkzeug beginnt bei Null. Cursor weiß nicht, was Sie vor einer Stunde in Claude Code beschlossen haben. Ein zweites Terminal weiß nicht, was das erste ist, zu bearbeiten. Jedes Werkzeug führt den Befehl aus, den es schreibt, und liest jede Zeile von Rauschen aus, die ein Build ausgibt.

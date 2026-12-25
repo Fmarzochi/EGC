@@ -18,6 +18,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 Cada herramienta de codificación de IA parte de cero. El cursor no sabe lo que usted decidió en Claude Code hace una hora. Un segundo terminal no sabe lo que está editando el primero. Cada herramienta ejecuta cualquier comando que escriba, y lee cada línea de ruido que una compilación imprime.

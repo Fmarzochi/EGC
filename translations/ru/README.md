@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 EGC: локальная среда выполнения для ИИ-инструментов программирования. Установите его один раз и Cursor, Claude Code, Copilot, Aider и остальные 29 инструментов ИИ кодирования он поддерживает совместное использование одной зашифрованной памяти ваших проектов, один фильтр, который позволяет вывести шумную отдачу от модели, и один живой автобус, позволяющий вашим открытым сессиям видеть друг друга. Большинство из них также получают слой безопасности перед каждой командой; немногие, как и Auggie, пока не обнаружили для него поверхности крючка, и [интеграционные тиры](../../docs/spec/integration-tiers.md) говорят точно. Нативно работает с Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere и Vertex AI, плюс OpenRouter для Qwen3, Llama 4 и других.

@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 EGC는 AI 코딩 도구를 위한 로컬 우선 런타임입니다. 한 번 설치하면 Cursor, Claude Code, Codex, Copilot, Aider를 비롯해 지원하는 20개의 AI 코딩 도구 전부가 암호화된 프로젝트 메모리 하나, 모든 명령 앞에 서는 안전 레이어 하나, 시끄러운 출력을 모델에서 떼어 놓는 필터 하나, 그리고 열려 있는 세션들이 서로를 볼 수 있게 하는 라이브 버스 하나를 공유합니다. Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere, Vertex AI를 기본 지원하며, OpenRouter를 통해 Qwen3, Llama 4 등도 지원합니다.

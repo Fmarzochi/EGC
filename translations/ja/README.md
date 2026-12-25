@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 EGCは、AIコーディングツールのローカル初のランタイムです。一度インストールし、カーソル、クロードコード、コーデックス、コピロットをインストールします。 Aider および残りの 20 の AI コーディングツールは、プロジェクトの 1 つの暗号化されたメモリを共有します。 すべてのコマンドの前にある安全層モデルからノイズの出力を遠ざけるフィルターを ライブバスの1つでセッションが開かれています Claude、GPT-4o、Gemini、DeepSeek、Mistral、Groq、Coher、Vertex AI、加えてQwen3、Lama 4などのOpenRouterでネイティブに動作します。

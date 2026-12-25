@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 EGC AI कोडिंग टूलों के लिए एक लोकल-फ़र्स्ट रनटाइम है। इसे एक बार इंस्टॉल कीजिए, और Cursor, Claude Code, Codex, Copilot, Aider और इसके समर्थित 20 AI कोडिंग टूलों में से बाक़ी सब आपके प्रोजेक्टों की एक एन्क्रिप्टेड मेमोरी, हर कमांड के आगे खड़ी एक सुरक्षा परत, शोर भरे आउटपुट को मॉडल से दूर रखने वाला एक फ़िल्टर, और एक लाइव बस साझा करते हैं जिससे आपके खुले सत्र एक-दूसरे को देख पाते हैं। Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere और Vertex AI के साथ नेटिव रूप से काम करता है, साथ ही OpenRouter के ज़रिये Qwen3, Llama 4 और अधिक।

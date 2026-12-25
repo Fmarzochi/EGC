@@ -18,6 +18,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 كل أداة برمجة الذكاء الاصطناعي تبدأ من الصفر. المؤشر لا يعرف ما قررته في "كلود" قبل ساعة. ولا يعرف المحطة الطرفية الثانية ما هو المحرر الأول. وتدير كل أداة أي أمر تكتبه، وتقرأ كل سطر من الضوضاء مطبوعات البناء.

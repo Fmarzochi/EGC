@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 EGC est un premier runtime local pour les outils de codage IA. Installez-le une fois et Curseur, Claude Code, Codex, Copilot, Aider et le reste des 29 outils de codage IA qu'il supporte partager une mémoire chiffrée de vos projets, un filtre qui empêche les sorties bruyantes du modèle, et un bus qui permet à vos sessions ouvertes de se voir les unes les autres. La plupart d'entre eux obtiennent également une couche de sécurité devant chaque commande; quelques-uns, comme Auggie, n'exposent pas encore de surface de crochet et [les niveaux d'intégration](../../docs/spec/integration-tiers.md) disent exactement qui. Fonctionne nativement avec Claude, GPT-4o, Gemini, DeepSeek, Mistral, Groq, Cohere et Vertex AI, plus OpenRouter pour Qwen3, Llama 4, et plus.

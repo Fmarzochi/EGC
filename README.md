@@ -16,6 +16,9 @@
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fmarzochi-egc-06dd6e7d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fmarzochi-egc-06dd6e7d)
+
+
 ---
 
 Every AI coding tool starts from zero. Cursor does not know what you decided in Claude Code an hour ago. A second terminal does not know what the first one is editing. Each tool runs whatever command it writes, and reads every line of noise a build prints.
