@@ -106,7 +106,7 @@ jobs:
           subject-path: ${{ steps.pack.outputs.tarball }}
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
@@ -117,7 +117,7 @@ jobs:
         run: npm publish --access public --provenance --tag "${{ steps.npm_publish_state.outputs.dist_tag }}"
 
       - name: Trigger EGCSite rebuild
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
+        uses: peter-evans/repository-dispatch@3f40440ec41d4ddbb8d5547227de8c83cd0ca85d # v4.0.2
         with:
           token: ${{ secrets.EGCSITE_DISPATCH_TOKEN }}
           repository: Fmarzochi/EGCSite
