@@ -5,22 +5,30 @@
 <!-- LANGUAGE-SELECTOR-END -->
 
 <div align="center">
-<img src="../../assets/images/hero.png" alt="EGC - Extended Global Context" width="100%" />
+<img src="../../assets/images/hero.png" alt="EGC: give every AI agent the same brain" width="100%" />
 </div>
 
 <div align="center">
 
 # EGC - 每个 AI Agent 的共享智脑
 
-**一个本地引擎，在每个会话中，给每个机器上的 AI 编码工具一个内存、同一个防护栏和同一个上下文。**
+**一个本地引擎，给您机器上的 29 AI编码工具同一个内存， 在每次会议上都有相同的警卫和环境。**
+
+[Install](#install) · [它如何工作](#how-it-works) · [提示库](#prompt-library-optional) · [Docs](#documentation)
 
 </div>
 
 ---
 
-EGC 是 AI 编码工具的本地第一个运行时间。安装一次，Cursor, Claude Codex, Codex, Copilot, 艾德和它支持的21个AI编码工具的其余部分共享您项目的一个加密记忆。 每个命令前面的一个安全层，一个能使噪音输出远离模型的滤镜。 和一辆实时客车，让您打开的会话能够相互看到。原生支持 Claude、GPT-4o、Gemini、DeepSeek、Mistral、Groq、Cohere 和 Vertex AI，还可通过 OpenRouter 接入 Qwen3、Llama 4 等更多模型。
+每一个 AI 编码工具从零开始。光标不知道您一个小时前在 Claude 代码中决定了什么。第二个终端不知道第一个终端在编辑什么。每个工具运行它写的任何命令，并读取每条噪音线的构建图纸。
 
-没有你的机器留下任何东西。内存生活在"~/.egc"中，使用AES-256-GCM加密，每个项目和分支保存，永远不承诺git。
+EGC 用一个安装来修复这四个。它保存一个你每个支持的工具读写的项目加密内存， 在您的工具运行的命令前面进行安全检查。 一个在达到模型之前压缩噪音输出的滤镜，以及一个让您打开的会话相互见到的实时客车。
+
+所有东西都停留在您的机器上：`~/.egc`, 使用 AES-256-GCM 加密, 每个项目和每个分支, 从不承诺到您的仓库。只有当你打开机器：团队大脑封存你的团队密钥，然后才能到达你自己的地狱。 和Session Mesh穿过机器印章结束时到达你的中心位置， 不论谁在观看路径，都仍然看到哪个机器会说什么、什么时候和多少， 所以您不信任的网络使用`wss://`地址 ([旅行次数和停留时间](../../docs/TEAM-BRAIN.md#what-travels-and-what-stays))。原生支持 Claude、GPT-4o、Gemini、DeepSeek、Mistral、Groq、Cohere 和 Vertex AI，还可通过 OpenRouter 接入 Qwen3、Llama 4 等更多模型。
+
+<div align="center">
+  <img src="../../assets/gifs/sharedbrain.gif" alt="A decision saved in Cursor is restored in Claude Code" width="900" />
+</div>
 
 ---
 
@@ -30,53 +38,86 @@ EGC 是 AI 编码工具的本地第一个运行时间。安装一次，Cursor, C
 npm install -g @egchq/egc && egc install
 ```
 
-这就是整个引擎。 `egc install` 检测到您拥有的工具，在其中每个工具中注册两个本地 MCP 服务器。 写下每个代理读取的内存协议，并设置令牌碎纸器。它提出了一个问题，您是否也想要可选的提示库，默认是否。
+`egc install` 检测到您拥有的工具，准备两个本地 MCP 服务器，写入每个代理读取的内存协议， 注册两个本地的 MCP 服务器，然后安装 Token 粉碎器。在交互式终端中，它提出了一个问题，您是否也想要可选的 [提示库](#prompt-library-optional)；默认是否。
 
 <div align="center">
-  <img src="../../assets/gifs/install.gif" alt="One command installs EGC across 21 AI coding tools" width="800" />
+  <img src="../../assets/gifs/install.gif" alt="egc install on a Windows machine" width="800" />
 </div>
 
-[完整安装指南](../../docs/installation.md)
+然后以任何语言打开您的任何工具并照常工作：“记住这个决定”、“我们对自己做出什么决定？”没有要学习的命令。本地仪表板的活动、令牌和成本始于安装。
+
+[完整安装指南](../../docs/installation.md) · [哪些工具得到什么](../../docs/spec/integration-tiers.md)
 
 ---
 
-## 工程：EGC 如何工作
+## 它的工作方式
 
-ETC是一个大脑，有四个系。每个人都从第一次安装开始，在每个支持的工具上运行，没有任何命令可以学习。
+### 共享内存
+
+决定、项目背景、工作记忆和吸取的教训在您工作时被抓住并回到任何其他工具中。 您在同一项目上打开的终端或IDE。内存是每个项目和每个分支的范围，而一个名为同一个远程的仓库的两次校验是一个项目。
+
+[内存交换旁观](../../docs/spec/agent-memory-interchange.md)
+
+#### 团队大脑(可选)
+
+要在您自己的机器中一步步保持内存，请在git远程您控制的 EGC 位置：git主机上的存储库， 或者在家中的机器，`egc 团队主机`可以在一个步骤中制造保险库。状态在离开机器之前用团队密钥密封，不涉及我们的服务器。 和一个不打开已经在远程推送上的状态文件的密钥(空遥控用第一个密钥)。使用一台机器上的`egc mesh serve`，会话公共汽车也跨越其他机器。
+
+```bash
+egc team host                 # 在保存 Vault 的机器上执行
+egc team invite               # 在该机器上执行，当你的另一台机器加入时；在另一台机器上执行：egc team join
+egc team sync                 # 手动同步；会话也会自行同步
+```
+
+[团队布局指南](../../docs/TEAM-BRAIN.md)
+
+### 会话网格
+
+两个光标标签，一个Claude Code 终端和一个Codex 会话共用一辆实时客车。他们宣布他们正在做什么，声称他们编辑的文件并将工作交给对方。 一个停在`session_wait`中的会话将在事件发生地时唤醒。带有转向钩子的工具 (粗略代码、粗心、编码、Trae、Amp、Kiro、Droid、Pi 和 OpenCode 2) 在下次转向时收到通知； 其他人在他们的MCP 支持允许的情况下通过会话工具阅读公共汽车，[集成层级](../../docs/spec/integration-tiers.md) 则说。
 
 <div align="center">
-  <img src="../../assets/gifs/sharedbrain.gif" alt="A decision made in Cursor is already known in Claude Code" width="900" />
+  <img src="../../assets/gifs/mesh.gif" alt="Three sessions announce, claim a file and see each other on the session bus" width="900" />
 </div>
 
-### 内存：每个代理人都知道什么
+[Team Brain 指南中的 Session Mesh](../../docs/TEAM-BRAIN.md#your-machines-in-real-time-the-mesh-first-steps)
 
-决定、会话背景、工作记忆和学到的教训在您工作时被抓取，并且可以在任何其他终端、IDE或您打开的代理中使用。你用任何语言说话都很自然：“保存本届会议”，“我们对自己做出什么决定？” “记住这个决定”。环境产品总分类理解意图，储存或回顾上下文情况。没有命令进行内存。
+### 守卫者
 
-### Session Mesh: your open sessions see each Other
+守卫者在命令运行前检查一个命令，拒绝破坏性命令，在后台隐藏危险的写字并防止环境过多。覆盖范围取决于各个工具对 Hook 的支持情况：大多数工具会在每个命令之前向 Guardian 提供 Hook，少数工具尚未公开任何 Hook，具体请参阅[集成层级](../../docs/spec/integration-tiers.md)。
 
-两个光标标签、一个Claude Code 终端和一个抗重力会话共用一个实时客车。他们宣布他们正在进行的工作，声称他们所编辑的档案， 携手合作，一旦事件降临，平行的会议合作而不是碰撞。
+<div align="center">
+  <img src="../../assets/gifs/guardian.gif" alt="Guardian refuses a destructive command and the agent finds a safe one" width="900" />
+</div>
 
-### 守卫者：每个命令前面的安全图层
+[安全评估](../../docs/security/SECURITY-ASSESSMENT.md)
 
-守卫者在运行前验证命令，将冒险写入，并且在后台不需要任何动作的情况下保持上下文不会溢出。覆盖面取决于每个工具自己的钩子支持。[安全评估](../../docs/security/SECURITY-ASSESSMENT.md#known-limitations)记录例外情况。
+### 令牌宝箱
 
-### 令牌十字架：噪音永远不会达到模型
+Shell 输出到模型之前，令牌压缩机日志，测试运行， 安装噪音和大型JSON高达90%，并保留每个错误和警告。 `egc gain` 读取您本地分类账中的储蓄。
 
-Shell 输出到模型之前，令牌压缩机日志，测试垃圾邮件， 安装噪音和巨型JSON，最多可达90%，同时保持每个错误和警告。问“我保存多少？”任何语言，答案都直接来自您的本地分类帐。
+<div align="center">
+  <img src="../../assets/gifs/crusher.gif" alt="The same test run with and without the Token Crusher" width="900" />
+</div>
 
----
-
-## 快速上手
-
-没有第二步。打开任意一款 AI 工具，直接用任何语言对它说：“你好”、“继续刚才的内容”或“记住这个决定”即可。会话连接、内存加载以及每个打开的标签已经知道其他人在做什么。
-
-一个包含代理活动、令牌和成本的实时仪表板在安装后立即开始。喜欢显式控制吗？所有命令都记录在[安装指南](../../docs/installation.md)中，不过你可能永远都不需要手动输入它们。
+[令牌优化](../../docs/token-optimization.md)
 
 ---
 
 ## 提示库(可选)
 
-与引擎分开，默认情况下关闭EGC 也会投放一个书库，书库来自真正的工程会议：您可以访问61个代理人。 • 232种技能和77种命令，加上109条规则。专家自行审查您的代码，为每种语言和情况提供最佳做法指南。 运行整个任务序列的快捷方式，以及保持代码一致性的风格规则。将其添加到每个检测到的工具中，使用 `egc 安装 --mitt-library`，或使用 `egc 安装 --target <tool> --profile full`的工具。跳过它，引擎也完全一样工作。
+与引擎分开或默认关闭，EGC 也会投放一个书库，书库来自真正的工程会议：您可以访问61个代理人。 • 232种技能和77种命令，加上109条规则。审阅者自己阅读您的代码，每种语言和情况下的导游。 运行一系列任务的快捷方式，以及保持代码一致性的风格规则。将其添加到每个检测到的工具中，使用 `egc 安装 --mitt-library`，或使用 `egc 安装 --target <tool> --profile full`的工具。没有它，引擎就完全一样工作。
+
+[安装指南中的提示库](../../docs/installation.md#3-full-profile)
+
+---
+
+## 文件
+
+- [Installation](../../docs/installation.md)
+- [集成层级：29 个工具各自支持的功能](../../docs/spec/integration-tiers.md)
+- [Team Brain：跨机器的内存与实时同步](../../docs/TEAM-BRAIN.md)
+- [安全评估](../../docs/security/SECURITY-ASSESSMENT.md)
+- [令牌优化](../../docs/token-optimization.md)
+- [Vision and roadmap](../../docs/VISION.md) · [Changelog](CHANGELOG.md)
 
 ---
 

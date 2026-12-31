@@ -5,22 +5,30 @@
 <!-- LANGUAGE-SELECTOR-END -->
 
 <div align="center">
-<img src="../../assets/images/hero.png" alt="EGC - Extended Global Context" width="100%" />
+<img src="../../assets/images/hero.png" alt="EGC: give every AI agent the same brain" width="100%" />
 </div>
 
 <div align="center">
 
 # EGC - すべてのAIエージェントに同じ脳を
 
-**1つのローカルエンジンは、すべてのセッションにおいて、あなたのマシン上のすべてのAIコーディングツールに同じメモリ、同じガードレール、同じコンテキストを与えます。**
+\*\*マシン上の29個のAIコーディングツールを同じメモリに提供するローカルエンジンの1つです。 同じガードレールと同じ状況の全セッションで
+
+[Install](#install) · [How it works](#how-it-works) · [Prompt Library](#prompt-library-optional) · [Docs](#documentation)
 
 </div>
 
 ---
 
-EGCは、AIコーディングツールのローカル初のランタイムです。一度インストールし、カーソル、クロードコード、コーデックス、コピロットをインストールします。 Aider および残りの 20 の AI コーディングツールは、プロジェクトの 1 つの暗号化されたメモリを共有します。 すべてのコマンドの前にある安全層モデルからノイズの出力を遠ざけるフィルターを ライブバスの1つでセッションが開かれています Claude、GPT-4o、Gemini、DeepSeek、Mistral、Groq、Coher、Vertex AI、加えてQwen3、Lama 4などのOpenRouterでネイティブに動作します。
+すべてのAIコーディングツールはゼロから始まります。カーソルは1時間前にクロード・コードで何を決めたのか分かりません。 2番目の端末は、最初の端末が何を編集しているのか分かりません。各ツールは、それが書くコマンドを実行し、ビルドプリントのノイズのすべての行を読み込みます。
 
-あなたの機械には何も残っていない。メモリは AES-256-GCM で暗号化された `~/.egc` に保存され、プロジェクトやブランチごとに保存され、gitにコミットすることはありません。
+EGCは、1回のインストールで4つを修正します。サポートされているすべてのツールが読み書きできるように、プロジェクトの暗号化されたメモリを1つ保持します。 ツールのコマンドの前の安全チェック モデルに到達する前にノイズの出力を圧縮するフィルターと、ライブバスでセッションを開いてお互いを見ることができます
+
+`~/.egc`、AES-256-GCMで暗号化された、プロジェクトごととブランチごとに保持され、リポジトリにコミットすることはありません。それをオンにすると、マシンはそのまま残ります:チームブレインは、自分のgitリモコンに到達する前にチームキーで状態を密封します。 そしてセッションメッシュはマシンの中心に向かう途中で終わりを告げます 道を見る人は誰でもマシンがどの程度に話すか ですから、信頼しないネットワーク全体で `wss://` アドレスを使用してください ([何が移動し、何が滞在するのか](../../docs/TEAM-BRAIN.md#what-travels-and-what-stays) )。 Claude、GPT-4o、Gemini、DeepSeek、Mistral、Groq、Coher、Vertex AI、加えてQwen3、Lama 4などのOpenRouterでネイティブに動作します。
+
+<div align="center">
+  <img src="../../assets/gifs/sharedbrain.gif" alt="A decision saved in Cursor is restored in Claude Code" width="900" />
+</div>
 
 ---
 
@@ -30,53 +38,86 @@ EGCは、AIコーディングツールのローカル初のランタイムです
 npm install -g @egchq/egc && egc install
 ```
 
-それがエンジン全体です。 `egc install` はツールを検出し、それぞれに2つのローカルMCPサーバーを登録します。 すべてのエージェントが読み取るメモリプロトコルを書き込み、トークンクラッシャーを設定します。オプションのプロンプトライブラリを使用するかどうかは、一つの質問をします。デフォルトは no です。
+`egc install` は、2つのローカルMCPサーバを準備するツールを検出し、エージェントが読むすべてのメモリプロトコルを書き込みます。 2つのローカルMCPサーバーをそれぞれに登録し、トークンクラッシャーをインストールします。インタラクティブターミナルでは、オプションの [Prompt Library](#prompt-library-optional)を使用するかどうかを1つの質問をします。デフォルトは no です。
 
 <div align="center">
-  <img src="../../assets/gifs/install.gif" alt="One command installs EGC across 20 AI coding tools" width="800" />
+  <img src="../../assets/gifs/install.gif" alt="egc install on a Windows machine" width="800" />
 </div>
 
-[インストールガイド全文](../../docs/installation.md)
+次に、あなたのツールを開き、いつものように動作します:「この決定を覚えておいてください」、「私たちは何を決めましたか?」、任意の言語で。学ぶためのコマンドはありません。アクティビティ、トークン、コストを含むローカルダッシュボードは、インストールから始まります。
+
+[Full installation guide](../../docs/installation.md) · [What tools get what](../../docs/spec/integration-tiers.md)
 
 ---
 
-## 脳の中身: EGCの仕組み
+## 仕組み
 
-EGCは4つの学部を持つ1つの脳です。それぞれが最初のインストールから、サポートされているすべてのツールで、学習するコマンドがありません。
+### 共有メモリ
+
+意思決定、プロジェクトコンテキスト、作業記憶、学習したレッスンは、作業中にキャプチャされ、他のツールに戻ってきます ターミナルまたはIDEで同じプロジェクトを開きます。メモリはプロジェクトごととブランチごとにスコープされ、同じリモートに名前を付けるリポジトリの 2 つのチェックアウトは 1 つのプロジェクトです。
+
+[メモリ相互交換の仕様](../../docs/spec/agent-memory-interchange.md)
+
+#### チームブレイン (オプション)
+
+自分のマシン上でメモリをステップ状に保つために、EGCをgitリモコンに指定します:Gitホスト上のリポジトリ。 「egcチームホスト」が保管庫をワンステップで作る自宅のマシン。ステートは、マシンを離れる前にチームキーで密封されます。私達のサーバーは関係しません。 そして、リモートで既に状態ファイルを開かないキーは何もプッシュしません(空のリモートは最初のキーを取ります)。 1台のマシンで「egcメッシュサーブ」を使用すると、セッションバスも他のマシンと交差します。
+
+```bash
+egc team host                 # ボールトを保持するマシン上
+egc team invite               # そこで、別のマシンが参加する際。そのマシン上: egc team join
+egc team sync                 # 手動。セッションは自動的にも同期されます
+```
+
+[Team Brain ガイド](../../docs/TEAM-BRAIN.md)
+
+### セッションメッシュ
+
+2つのカーソルタブ、Claude Codeターミナル、Codexセッションは1つのライブバスを共有します。彼らは、彼らが何に取り組むかを発表し、彼らが編集し、互いに手作業ファイルを主張します; `session_wait`に駐車されたセッションはイベントが始まった瞬間を覚醒させます。ターンフックを備えたツール（Claude Code、Antigravity、Codex、Trae、Amp、Kiro、Droid、Pi、OpenCode 2）は、次のターンで通知を受け取ります。その他のツールは、MCPサポートが許可する範囲でセッションツールを介してバスを読み取り、どのツールが対応しているかは[統合ティア](../../docs/spec/integration-tiers.md)に記載されています。
 
 <div align="center">
-  <img src="../../assets/gifs/sharedbrain.gif" alt="A decision made in Cursor is already known in Claude Code" width="900" />
+  <img src="../../assets/gifs/mesh.gif" alt="Three sessions announce, claim a file and see each other on the session bus" width="900" />
 </div>
 
-### メモリ: エージェントが学ぶこと、すべてのエージェントが知っていること
+[Team Brainガイド内のSession Mesh](../../docs/TEAM-BRAIN.md#your-machines-in-real-time-the-mesh-first-steps)
 
-意思決定、セッションコンテキスト、作業メモリ、学習済みのレッスンは、作業中にキャプチャされ、他の端末、IDE、またはエージェントで使用できます。「このセッションを保存する」、「私たちは何を決めたのか?」、「この決定を覚えておく」、どの言語でも自然に話すことができます。 EGCは、意図を理解し、文脈を保存またはリコールします。暗記するコマンドはありません。
+### 守護者
 
-### セッションメッシュ:オープンセッションはお互いを見ることができます
+Guardianはコマンドが実行される前にコマンドをチェックし、破壊的なものを拒否し、gatiskyはバックグラウンドでコンテキストがオーバーフローすることを防ぎます。カバレッジは各ツールのフックサポートに従います:ほとんどのツールはGuardianにすべてのコマンドの前にフックを与えます [integration tiers](../../docs/spec/integration-tiers.md)はまだどれも公開していないと言います。
 
-2つのカーソルタブ、Claude Codeターミナル、抗重力セッションは1つのライブバスを共有しています。彼らは、彼らが作業しているものを発表し、彼らが編集したファイルを主張します。 お互いに手を取り合って着陸した瞬間の出来事を拾って 並行セッションは衝突する代わりに協力する
+<div align="center">
+  <img src="../../assets/gifs/guardian.gif" alt="Guardian refuses a destructive command and the agent finds a safe one" width="900" />
+</div>
 
-### Guardian: 組み込みの安全ガードレール
+[セキュリティ評価](../../docs/security/SECURITY-ASSESSMENT.md)
 
-Guardianは、コマンドが実行される前にコマンドを検証し、ゲートが危険な書き込みを行い、バックグラウンドでコンテキストがオーバーフローしないようにします。カバー範囲は各ツールのフック対応に依存し、例外は[セキュリティ評価](../../docs/security/SECURITY-ASSESSMENT.md#known-limitations)に記録されています。
+### トークンクラッシャー
 
-### トークンクラッシャー: ノイズはモデルに到達しない
+シェル出力がモデルに到達する前に、Token Crusherはgit ログを圧縮し、テスト実行します。 最大90%のノイズと大きなJSONをインストールし、すべてのエラーと警告を保持します。 `egc gain`は、ローカルの元帳から節約を読み取ります。
 
-シェル出力がモデルに到達する前に、Token Crusherはgit ログを圧縮し、テストスパムを実行します。 すべてのエラーと警告を維持しながら、最大90%のノイズと巨大なJSONをインストールします。任意の言語で「どのくらい保存しましたか?」と尋ねると、答えはあなたの地元の台帳からまっすぐに来ます。
+<div align="center">
+  <img src="../../assets/gifs/crusher.gif" alt="The same test run with and without the Token Crusher" width="900" />
+</div>
 
----
-
-## クイックスタート
-
-ステップ２がない。 AIツールのいずれかを開き、「こんにちは」、「続けましょう」、「この決定を覚えておきましょう」、「どんな言語でも。セッション接続、メモリロード、およびすべての開いているタブは、他のタブが何を行っているかすでに知っています。
-
-エージェントの活動・トークン・コストを映すライブパネルは、インストール直後に自動で立ち上がります。手動で操作したい場合は、すべてのコマンドが[インストールガイド](../../docs/installation.md)に記載されています。おそらく一度も入力する必要はないでしょう。明示的なコントロールを好みますか？ [installation guide](../../docs/installation.md)には、すべてのコマンドが記載されています。
+[トークンの最適化](../../docs/token-optimization.md)
 
 ---
 
-## プロンプトライブラリ
+## プロンプトライブラリ (オプション)
 
-エンジンとは別に、デフォルトではEGCは実際のエンジニアリングセッションから書かれたライブラリも出荷しています。61人のエージェントにアクセスできます。 232のスキルと77のコマンドに109のルールを加えましたあなたのコードを自分自身で確認するスペシャリスト、すべての言語と状況のためのベストプラクティスガイド 一連のタスクを実行するショートカットと、コードの一貫性を保つスタイルルールがあります。 `egc install --prompt-library` で検出されたすべてのツールに追加するか、 `egc install --target <tool> --profile full` で1つのツールに追加します。それをスキップすると、エンジンはまったく同じ動作します。
+エンジンとは別に、デフォルトでは、EGCは実際のエンジニアリングセッションから書かれたライブラリも出荷します。61人のエージェントにアクセスできます。 232のスキルと77のコマンドに109のルールを加えました自分でコードを読み取るレビューア、言語や状況ごとのガイド 一連のタスクを実行するショートカットと、コードの一貫性を保つスタイルルール。 `egc install --prompt-library` で検出されたすべてのツールに追加するか、 `egc install --target <tool> --profile full` で1つのツールに追加します。それがなければ、エンジンはまったく同じ動作します。
+
+[インストールガイド内のPrompt Library](../../docs/installation.md#3-full-profile)
+
+---
+
+## ドキュメント
+
+- [Installation](../../docs/installation.md)
+- [統合ティア: 29の各ツールに提供される機能](../../docs/spec/integration-tiers.md)
+- [Team Brain: memory and realtime over your machine](../../docs/TEAM-BRAIN.md)
+- [セキュリティ評価](../../docs/security/SECURITY-ASSESSMENT.md)
+- [トークンの最適化](../../docs/token-optimization.md)
+- [Vision and roadmap](../../docs/VISION.md) · [Changelog](CHANGELOG.md)
 
 ---
 
