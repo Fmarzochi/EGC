@@ -133,6 +133,97 @@ jobs:
             exit 1
           fi
 
+      # The memory engine only suggests what the global translation memory
+      # already holds, so it leaves strings behind and skips the languages it
+      # does not cover, and the download below withholds every file that is
+      # not fully translated. An AI prompt of the account finishes the job for
+      # every language the repository ships. A prompt whose provider is a
+      # Crowdin app (custom_ai) has no model of its own and does not count.
+      # Without a usable prompt the step says so and the run goes on with
+      # what the engine did; a refused request fails the run.
+      - name: Pre-translate via AI
+        id: ai-pretranslate
+        env:
+          CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
+          CROWDIN_PROJECT_ID: ${{ secrets.CROWDIN_PROJECT_ID }}
+        run: |
+          api="https://api.crowdin.com/api/v2"
+          auth="Authorization: Bearer $CROWDIN_PERSONAL_TOKEN"
+          response="$RUNNER_TEMP/crowdin-ai-response.json"
+          crowdin_get() {
+            local status
+            status=$(curl -s -o "$response" -w '%{http_code}' -H "$auth" "$api/$1")
+            if [ "${status#2}" = "$status" ]; then
+              echo "::error::Crowdin refused GET $1 (HTTP $status): $(cat "$response")"
+              exit 1
+            fi
+          }
+          crowdin_get "user"
+          user_id=$(jq -r '.data.id' "$response")
+          crowdin_get "users/${user_id}/ai/providers?limit=50"
+          provider_ids=$(jq -c '[.data[].data | select(.type != "custom_ai" and .isEnabled == true) | .id]' "$response")
+          crowdin_get "users/${user_id}/ai/prompts?limit=50"
+          prompt_id=$(jq -r --argjson providers "$provider_ids" \
+            '[.data[].data | select(.action == "pre_translate" and .isEnabled == true and ((.aiProviderId as $p | $providers | index($p)) != null))] | sort_by(.name | startswith("EGC") | not) | .[0].id // empty' "$response")
+          if [ -z "$prompt_id" ]; then
+            echo "::notice::No AI pre-translation prompt with a real provider. Skipping AI pre-translation."
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "AI prompt: $prompt_id"
+          crowdin_get "projects/${CROWDIN_PROJECT_ID}"
+          targets=$(jq -c '.data.targetLanguageIds // []' "$response")
+          shipped=$(find translations -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | jq -R . | jq -sc .)
+          language_ids=$(jq -cn --argjson targets "$targets" --argjson shipped "$shipped" \
+            '[$targets[] | select((. as $id | $shipped | index($id)) != null or ((split("-")[0]) as $two | $shipped | index($two)) != null)]')
+          crowdin_get "projects/${CROWDIN_PROJECT_ID}/files?limit=500"
+          file_ids=$(jq -c '[.data[].data.id]' "$response")
+          echo "Languages for the AI pre-translation: $language_ids"
+          if [ "$language_ids" = "[]" ] || [ "$file_ids" = "[]" ]; then
+            echo "::error::Nothing to pre-translate with AI: the project reports no target language the repository ships, or no source file."
+            exit 1
+          fi
+          body=$(jq -cn --argjson prompt "$prompt_id" --argjson languages "$language_ids" --argjson files "$file_ids" \
+            '{method: "ai", aiPromptId: $prompt, languageIds: $languages, fileIds: $files, autoApproveOption: "all", scope: "untranslated", duplicateTranslations: false}')
+          http_status=$(curl -s -o "$response" -w '%{http_code}' -X POST \
+            -H "$auth" -H "Content-Type: application/json" \
+            "$api/projects/${CROWDIN_PROJECT_ID}/pre-translations" -d "$body")
+          pre_id=$(jq -r '.data.identifier // empty' "$response")
+          if [ -z "$pre_id" ]; then
+            echo "::error::Pre-translation request refused (HTTP $http_status): $(cat "$response")"
+            exit 1
+          fi
+          echo "AI pre-translation started: $pre_id"
+          echo "pre_id=${pre_id}" >> "$GITHUB_OUTPUT"
+          echo "skipped=false" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for AI pre-translation to finish
+        if: steps.ai-pretranslate.outputs.skipped != 'true'
+        env:
+          CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
+          CROWDIN_PROJECT_ID: ${{ secrets.CROWDIN_PROJECT_ID }}
+          PRE_ID: ${{ steps.ai-pretranslate.outputs.pre_id }}
+        run: |
+          status=unknown
+          for i in $(seq 1 60); do
+            result=$(curl -sf \
+              -H "Authorization: Bearer $CROWDIN_PERSONAL_TOKEN" \
+              "https://api.crowdin.com/api/v2/projects/${CROWDIN_PROJECT_ID}/pre-translations/${PRE_ID}")
+            status=$(echo "$result" | jq -r '.data.status')
+            echo "Status: $status (attempt $i/60)"
+            if [ "$status" = "finished" ]; then
+              break
+            elif [ "$status" = "failed" ] || [ "$status" = "canceled" ]; then
+              echo "::error::Pre-translation ended as $status, so the translations were not updated."
+              exit 1
+            fi
+            sleep 10
+          done
+          if [ "$status" != "finished" ]; then
+            echo "::error::Pre-translation did not finish within ten minutes (last status: $status)."
+            exit 1
+          fi
+
       - name: Download translations
 
         uses: crowdin/github-action@c056ce8775da27bb0648edc1b2164349b2a25cc0 # v3.6.1
