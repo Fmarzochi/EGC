@@ -12,6 +12,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+const { CLI_TIMEOUT_MS } = require('./fixtures/subprocess-timeouts');
 
 const NODE = process.execPath;
 const SHIM = path.join(__dirname, '..', 'dashboard', 'shim.js');
@@ -56,10 +57,22 @@ function runShim(payload, port, extraEnv = {}) {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stderr = '';
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      const detail = stderr.trim() ? `: ${stderr.trim()}` : '';
+      finish(reject, new Error(`dashboard/shim.js timed out after ${CLI_TIMEOUT_MS}ms${detail}`));
+    }, CLI_TIMEOUT_MS);
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { stderr += chunk; });
-    child.once('error', reject);
-    child.once('close', code => resolve({ code, stderr }));
+    child.once('error', err => finish(reject, err));
+    child.once('close', code => finish(resolve, { code, stderr }));
     child.stdin.end(typeof payload === 'string' ? payload : JSON.stringify(payload));
   });
 }
