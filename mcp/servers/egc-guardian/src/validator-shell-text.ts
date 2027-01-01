@@ -464,7 +464,8 @@ export function stripTrailingComment(command: string): string {
 }
 
 // The word at `start`, leading blanks skipped, up to the next unquoted blank
-// or shell metacharacter: as typed, and as the shell would hand it over.
+// or shell metacharacter: as typed, and as the shell would hand it over,
+// ANSI-C quoting decoded as unquoteWord decodes it for an argument.
 function readWord(command: string, start: number): ShellWord {
   let i = start;
   while (i < command.length && (command[i] === ' ' || command[i] === '\t')) i += 1;
@@ -472,7 +473,11 @@ function readWord(command: string, start: number): ShellWord {
   let value = '';
   while (i < command.length && !WORD_BREAKS.has(command[i])) {
     const ch = command[i];
-    if (ch === '"' || ch === "'") {
+    if (ch === '$' && command[i + 1] === "'") {
+      const ansi = readAnsiC(command, i + 1);
+      value += ansi.value;
+      i = ansi.end;
+    } else if (ch === '"' || ch === "'") {
       const quoted = readQuoted(command, i);
       value += quoted.value;
       i = quoted.end;
