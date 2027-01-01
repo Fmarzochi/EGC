@@ -30,6 +30,10 @@ const BLOCK_KEYWORDS = new Set(['else', 'do', 'try', 'finally']);
 const DECL_START = new Set(['export', 'import', 'const', 'let', 'var', 'function', 'class', 'interface', 'type', 'enum', 'abstract', 'declare', 'async', 'module', 'exports', 'namespace']);
 const DECL_MODIFIERS = new Set(['declare', 'abstract', 'async']);
 const CONTINUATION = new Set(['=', '+', '-', '*', '/', '%', '&', '|', '^', '?', ':', ',', '.', '<', '>', '!', '~', '(', '[', '{']);
+// A line that starts with one of these goes on with the expression or type of the line above.
+const INFIX_WORDS = new Set(['in', 'instanceof', 'as', 'satisfies', 'is', 'extends']);
+// A type follows each of these, so a { after one opens an object type.
+const TYPE_OPERATORS = new Set(['keyof', 'typeof', 'readonly', 'infer', 'unique', 'is', 'extends', 'asserts', 'new', 'in']);
 const NON_REF = new Set([
   'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'export', 'extends', 'finally', 'for',
   'function', 'if', 'import', 'in', 'instanceof', 'let', 'new', 'of', 'return', 'static', 'super', 'switch', 'this', 'throw', 'try', 'typeof',
@@ -345,10 +349,100 @@ export function extractFile(source: string): ExtractResult {
     return at;
   };
 
-  const methodEnd = (k: number, bodyClose: number): number => {
-    if (!isId(toks[k]) || !isP(toks[k + 1], '(') || match[k + 1] < 0) return -1;
-    const m = skipUntil(match[k + 1] + 1, bodyClose, ['{', ';']);
-    return m < bodyClose && isP(toks[m], '{') ? close(m) : -1;
+  const isArrow = (k: number): boolean => isP(toks[k], '=') && isP(toks[k + 1], '>');
+  const endsArrow = (k: number): boolean => isP(toks[k], '>') && isP(toks[k - 1], '=');
+
+  // True when the token at k starts a line that the code before it does not run on to.
+  const startsMember = (k: number): boolean => {
+    const tk = toks[k];
+    const prev = toks[k - 1];
+    if (tk.line === prev.line) return false;
+    if (tk.t === 'id' ? INFIX_WORDS.has(tk.v) : tk.t !== 'str' && !isP(tk, '#') && !isP(tk, '@')) return false;
+    // At the end of a line void is a type, as in `stop(): void`.
+    if (prev.t === 'id') return prev.v === 'void' || !REGEX_AFTER_KEYWORD.has(prev.v);
+    if (isP(prev, '>')) return !endsArrow(k - 1);
+    return prev.t !== 'p' || !CONTINUATION.has(prev.v);
+  };
+
+  // Where the code after <...> starts. When the list never closes, where the search stopped, so that no
+  // token is read twice.
+  const afterTypeParams = (open: number, limit: number): number => {
+    let depth = 0;
+    let at = open;
+    while (at < limit && !isP(toks[at], ';')) {
+      if (isP(toks[at], '<')) depth++;
+      else if (isP(toks[at], '>') && !endsArrow(at) && --depth === 0) return at + 1;
+      at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
+    }
+    return at;
+  };
+
+  // True when a type goes on after the token at k, so that a { there opens an object type and not a body.
+  const typeContinues = (k: number): boolean => {
+    const tk = toks[k];
+    if (tk.t === 'id') return TYPE_OPERATORS.has(tk.v);
+    if (isP(tk, '>')) return endsArrow(k);
+    return tk.t === 'p' && CONTINUATION.has(tk.v);
+  };
+
+  // What follows a parameter list: an optional return type, then a body or nothing (an overload, an
+  // abstract method). end is the last token of it all, and body is -1 when there is none.
+  const readBody = (from: number, limit: number): { body: number; end: number } => {
+    if (isP(toks[from], ':')) {
+      let at = from + 1;
+      while (at < limit) {
+        if (isP(toks[at], ';')) return { body: -1, end: at };
+        if (isP(toks[at], '{') && !typeContinues(at - 1)) return { body: at, end: close(at) };
+        if (startsMember(at)) return { body: -1, end: at - 1 };
+        at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
+      }
+      return { body: -1, end: limit - 1 };
+    }
+    if (from < limit && isP(toks[from], '{')) return { body: from, end: close(from) };
+    return { body: -1, end: from < limit && isP(toks[from], ';') ? from : from - 1 };
+  };
+
+  // The last token of a field whose type or value starts after the : or = at from.
+  const fieldEnd = (from: number, limit: number): number => {
+    let at = from + 1;
+    while (at < limit) {
+      if (isP(toks[at], ';')) return at;
+      if (startsMember(at)) return at - 1;
+      at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
+    }
+    return limit - 1;
+  };
+
+  // True when the value of a field, after the = between from and end, is a function.
+  const holdsFunction = (from: number, end: number): boolean => {
+    let eq = from;
+    while (eq < end && (!isP(toks[eq], '=') || isArrow(eq))) eq = isOpen(toks[eq]) ? close(eq) + 1 : eq + 1;
+    if (eq >= end) return false;
+    let at = eq + 1;
+    if (isId(toks[at], 'async') && !isArrow(at + 1)) at++;
+    if (isId(toks[at], 'function') || (isId(toks[at]) && isArrow(at + 1))) return true;
+    if (isP(toks[at], '<')) at = afterTypeParams(at, end);
+    // A : after the parentheses is the return type of an arrow function.
+    return isP(toks[at], '(') && match[at] >= 0 && (isArrow(match[at] + 1) || isP(toks[match[at] + 1], ':'));
+  };
+
+  // Records the member named at k, if it is a method or holds a function, and returns where the next one starts.
+  const readMember = (cls: string, k: number, bodyClose: number, exported: boolean): number => {
+    const name = toks[k].v;
+    const add = (end: number): void => addSymbol(`${cls}.${name}`, 'method', exported, k, end, name);
+    let at = isP(toks[k + 1], '?') || isP(toks[k + 1], '!') ? k + 2 : k + 1;
+    if (isP(toks[at], '<')) at = afterTypeParams(at, bodyClose);
+    if (isP(toks[at], '(') && match[at] >= 0) {
+      const { body, end } = readBody(match[at] + 1, bodyClose);
+      if (body >= 0) add(end);
+      return end + 1;
+    }
+    if (isP(toks[at], '=') || isP(toks[at], ':')) {
+      const end = fieldEnd(at, bodyClose);
+      if (holdsFunction(at, end)) add(end);
+      return end + 1;
+    }
+    return at;
   };
 
   const addMethods = (cls: string, bodyOpen: number, exported: boolean): void => {
@@ -356,13 +450,10 @@ export function extractFile(source: string): ExtractResult {
     let k = bodyOpen + 1;
     while (k < bodyClose) {
       const tk = toks[k];
-      const end = methodEnd(k, bodyClose);
-      if (end >= 0) {
-        addSymbol(`${cls}.${tk.v}`, 'method', exported, k, end, tk.v);
-        k = end + 1;
-      } else {
-        k = isOpen(tk) ? close(k) + 1 : k + 1;
-      }
+      if (isId(tk)) k = readMember(cls, k, bodyClose, exported);
+      // The value of a field with a quoted or computed name.
+      else if (isP(tk, '=') || isP(tk, ':')) k = fieldEnd(k, bodyClose) + 1;
+      else k = isOpen(tk) ? close(k) + 1 : k + 1;
     }
   };
 
@@ -521,8 +612,7 @@ export function extractFile(source: string): ExtractResult {
     const nameTok = isId(toks[k]) ? toks[k] : undefined;
     let p = nameTok ? k + 1 : k;
     while (p <= last && !isP(toks[p], '(')) p++;
-    const b = skipUntil(p <= last ? close(p) + 1 : last + 1, last + 1, ['{', ';']);
-    const end = isP(toks[b], '{') ? close(b) : Math.min(b, last);
+    const end = p <= last ? readBody(close(p) + 1, last + 1).end : last;
     const name = nameTok?.v ?? (isDefault ? 'default' : null);
     if (name) addSymbol(name, 'function', exported, i, end);
     if (name && nameTok && isDefault) addExportAlias('default', name);
