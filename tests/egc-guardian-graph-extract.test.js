@@ -211,8 +211,44 @@ run('overloads, abstract and decorated members, accessors, generators and privat
   ]);
 });
 
+run('a line break ends a type and not a value, so the member after a field without a semicolon is kept', () => {
+  const kept = [
+    ['x: string', '*next() { yield 1; }'], ['x?: string', '*next() { yield 1; }'], ['x: string', 'in() {}', 'in'], ['x: string', 'as() {}', 'as'],
+    ['x = a', 'is() {}', 'is'], ['x = a', 'as() {}', 'as'], ['x = a', 'satisfies() {}', 'satisfies'], ['x: A', 'extends() {}', 'extends'],
+    ['x = counter++', 'next() {}'], ['x = list[0]--', 'next() {}'], ['x = value!', 'next() {}'], ['x = find()!', 'next() {}'],
+    ['x: keyof Foo', 'next() {}'], ['x = y as Foo', 'next() {}']
+  ];
+  for (const [field, member, name = 'next'] of kept) {
+    assert.deepStrictEqual(methodsOf(`class A {\n  ${field}\n  ${member}\n}\n`), [[`A.${name}`, 3, 3]], `${field} / ${member}`);
+  }
+  const goesOn = ['x = a\n    * b(1)', 'x = a\n    in b(1)', 'x = a\n    instanceof B', 'x = a +\n    b(1)', 'x = !\n    b(1)', 'x = a + -\n    b(1)', 'x = y as\n    Foo', 'x: keyof\n    Foo', 'x: A extends\n    B ? C : D'];
+  for (const field of goesOn) {
+    assert.deepStrictEqual(methodsOf(`class A {\n  ${field}\n  next() {}\n}\n`), [['A.next', 4, 4]], field);
+  }
+});
+
+run('a return type that runs on to the next line keeps the body', () => {
+  for (const type of ['keyof\n  Foo', 'x is\n  Foo', 'A |\n  B', 'Map<string,\n  Foo>', 'asserts x is\n  Foo']) {
+    const r = extractFile(`function run(x): ${type} {\n  return helper();\n}\n`);
+    assert.strictEqual(sym(r, 'run').endLine, 4, type);
+    assert.ok(sym(r, 'run').refs.includes('helper'), type);
+    assert.deepStrictEqual(methodsOf(`class A {\n  run(x): ${type} {\n    return 1;\n  }\n  next() {}\n}\n`), [['A.run', 2, 5], ['A.next', 6, 6]], type);
+  }
+});
+
+run('the = and the ( inside type parameters are not those of the field or the function', () => {
+  assert.deepStrictEqual(methodsOf('class A {\n  run: <T = () => void>(x: T) => void;\n  next() {}\n}\n'), [['A.next', 3, 3]]);
+  assert.deepStrictEqual(methodsOf('class A {\n  run: <T = string>(x: T) => T = x => x\n  next() {}\n}\n'), [['A.run', 2, 2], ['A.next', 3, 3]]);
+  assert.deepStrictEqual(methodsOf('class A {\n  run: Foo<() => void> = make(1)\n  next() {}\n}\n'), [['A.next', 3, 3]]);
+  for (const head of ['function run', 'export default function run', 'export async function run', 'function* run']) {
+    const r = extractFile(`${head}<T extends (x: number) => void>(f: T) {\n  helper(f);\n}\n`);
+    assert.strictEqual(sym(r, 'run').endLine, 3, head);
+    assert.ok(sym(r, 'run').refs.includes('helper'), head);
+  }
+});
+
 run('a class body made of unfinished members is read in linear time', () => {
-  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n']) {
+  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n', 'a\n*', 'a:b\n*', 'a:<', 'a++\n', 'a:b<', 'a!\n']) {
     const started = Date.now();
     extractFile(`class A {${piece.repeat(60000)}}`);
     const ms = Date.now() - started;

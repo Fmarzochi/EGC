@@ -30,8 +30,8 @@ const BLOCK_KEYWORDS = new Set(['else', 'do', 'try', 'finally']);
 const DECL_START = new Set(['export', 'import', 'const', 'let', 'var', 'function', 'class', 'interface', 'type', 'enum', 'abstract', 'declare', 'async', 'module', 'exports', 'namespace']);
 const DECL_MODIFIERS = new Set(['declare', 'abstract', 'async']);
 const CONTINUATION = new Set(['=', '+', '-', '*', '/', '%', '&', '|', '^', '?', ':', ',', '.', '<', '>', '!', '~', '(', '[', '{']);
-// A line that starts with one of these goes on with the expression or type of the line above.
-const INFIX_WORDS = new Set(['in', 'instanceof', 'as', 'satisfies', 'is', 'extends']);
+// Words that carry a value on from the line before. as, satisfies, is and extends do not: a line break ends the expression or the type there.
+const INFIX_WORDS = new Set(['in', 'instanceof']);
 // A type follows each of these, so a { after one opens an object type.
 const TYPE_OPERATORS = new Set(['keyof', 'typeof', 'readonly', 'infer', 'unique', 'is', 'extends', 'asserts', 'new', 'in']);
 const NON_REF = new Set([
@@ -352,16 +352,37 @@ export function extractFile(source: string): ExtractResult {
   const isArrow = (k: number): boolean => isP(toks[k], '=') && isP(toks[k + 1], '>');
   const endsArrow = (k: number): boolean => isP(toks[k], '>') && isP(toks[k - 1], '=');
 
-  // True when the token at k starts a line that the code before it does not run on to.
-  const startsMember = (k: number): boolean => {
+  // True when an expression can end with the token at k.
+  const endsOperand = (k: number): boolean => {
     const tk = toks[k];
-    const prev = toks[k - 1];
-    if (tk.line === prev.line) return false;
-    if (tk.t === 'id' ? INFIX_WORDS.has(tk.v) : tk.t !== 'str' && !isP(tk, '#') && !isP(tk, '@')) return false;
-    // At the end of a line void is a type, as in `stop(): void`.
-    if (prev.t === 'id') return prev.v === 'void' || !REGEX_AFTER_KEYWORD.has(prev.v);
-    if (isP(prev, '>')) return !endsArrow(k - 1);
-    return prev.t !== 'p' || !CONTINUATION.has(prev.v);
+    if (tk.t === 'id') return !REGEX_AFTER_KEYWORD.has(tk.v);
+    return tk.t !== 'p' || isP(tk, ')') || isP(tk, ']') || isP(tk, '}');
+  };
+
+  // True when the token at k is the end of a postfix operator: `n++`, `n--`, `value!`.
+  const endsPostfix = (k: number): boolean => {
+    if (isP(toks[k], '!')) return endsOperand(k - 1);
+    return (isP(toks[k], '+') || isP(toks[k], '-')) && isP(toks[k - 1], toks[k].v) && endsOperand(k - 2);
+  };
+
+  // True when the code up to the token at k needs more after it, on the next line too.
+  const runsOn = (k: number, inType: boolean): boolean => {
+    const tk = toks[k];
+    if (isP(tk, '>')) return endsArrow(k);
+    if (tk.t === 'p') return CONTINUATION.has(tk.v) && (inType || !endsPostfix(k));
+    if (tk.t !== 'id') return false;
+    if (inType) return TYPE_OPERATORS.has(tk.v);
+    // At the end of a line void is a type, as in `x = y as void`.
+    return tk.v === 'as' || tk.v === 'satisfies' || (tk.v !== 'void' && REGEX_AFTER_KEYWORD.has(tk.v));
+  };
+
+  // True when the token at k starts a line that the code before it does not run on to. A line break
+  // ends a type, so a * there opens a generator; in a value it multiplies.
+  const startsMember = (k: number, inType: boolean): boolean => {
+    const tk = toks[k];
+    if (tk.line === toks[k - 1].line || runsOn(k - 1, inType)) return false;
+    if (tk.t === 'id') return inType || !INFIX_WORDS.has(tk.v);
+    return tk.t === 'str' || isP(tk, '#') || isP(tk, '@') || (inType && isP(tk, '*'));
   };
 
   // Where the code after <...> starts. When the list never closes, where the search stopped, so that no
@@ -377,12 +398,10 @@ export function extractFile(source: string): ExtractResult {
     return at;
   };
 
-  // True when a type goes on after the token at k, so that a { there opens an object type and not a body.
-  const typeContinues = (k: number): boolean => {
-    const tk = toks[k];
-    if (tk.t === 'id') return TYPE_OPERATORS.has(tk.v);
-    if (isP(tk, '>')) return endsArrow(k);
-    return tk.t === 'p' && CONTINUATION.has(tk.v);
+  // The token after the one at k in a type: bracketed groups and type arguments are hopped over.
+  const nextInType = (k: number, limit: number): number => {
+    if (isP(toks[k], '<')) return afterTypeParams(k, limit);
+    return isOpen(toks[k]) ? close(k) + 1 : k + 1;
   };
 
   // What follows a parameter list: an optional return type, then a body or nothing (an overload, an
@@ -392,9 +411,10 @@ export function extractFile(source: string): ExtractResult {
       let at = from + 1;
       while (at < limit) {
         if (isP(toks[at], ';')) return { body: -1, end: at };
-        if (isP(toks[at], '{') && !typeContinues(at - 1)) return { body: at, end: close(at) };
-        if (startsMember(at)) return { body: -1, end: at - 1 };
-        at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
+        // A { where the type still runs on opens an object type and not the body.
+        if (isP(toks[at], '{') && !runsOn(at - 1, true)) return { body: at, end: close(at) };
+        if (startsMember(at, true)) return { body: -1, end: at - 1 };
+        at = nextInType(at, limit);
       }
       return { body: -1, end: limit - 1 };
     }
@@ -402,22 +422,27 @@ export function extractFile(source: string): ExtractResult {
     return { body: -1, end: from < limit && isP(toks[from], ';') ? from : from - 1 };
   };
 
-  // The last token of a field whose type or value starts after the : or = at from.
-  const fieldEnd = (from: number, limit: number): number => {
+  // The field whose type or value starts at from, its : or =. end is its last token, and eq the = before
+  // its value, -1 when it has none.
+  const readField = (from: number, limit: number): { eq: number; end: number } => {
+    let eq = isP(toks[from], '=') ? from : -1;
     let at = from + 1;
     while (at < limit) {
-      if (isP(toks[at], ';')) return at;
-      if (startsMember(at)) return at - 1;
-      at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
+      if (isP(toks[at], ';')) return { eq, end: at };
+      if (startsMember(at, eq < 0)) return { eq, end: at - 1 };
+      if (eq >= 0) {
+        at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
+      } else {
+        if (isP(toks[at], '=') && !isArrow(at)) eq = at;
+        at = nextInType(at, limit);
+      }
     }
-    return limit - 1;
+    return { eq, end: limit - 1 };
   };
 
-  // True when the value of a field, after the = between from and end, is a function.
-  const holdsFunction = (from: number, end: number): boolean => {
-    let eq = from;
-    while (eq < end && (!isP(toks[eq], '=') || isArrow(eq))) eq = isOpen(toks[eq]) ? close(eq) + 1 : eq + 1;
-    if (eq >= end) return false;
+  // True when the value after the = at eq, in a field that ends at end, is a function.
+  const holdsFunction = (eq: number, end: number): boolean => {
+    if (eq < 0 || eq >= end) return false;
     let at = eq + 1;
     if (isId(toks[at], 'async') && !isArrow(at + 1)) at++;
     if (isId(toks[at], 'function') || (isId(toks[at]) && isArrow(at + 1))) return true;
@@ -438,8 +463,8 @@ export function extractFile(source: string): ExtractResult {
       return end + 1;
     }
     if (isP(toks[at], '=') || isP(toks[at], ':')) {
-      const end = fieldEnd(at, bodyClose);
-      if (holdsFunction(at, end)) add(end);
+      const { eq, end } = readField(at, bodyClose);
+      if (holdsFunction(eq, end)) add(end);
       return end + 1;
     }
     return at;
@@ -452,7 +477,7 @@ export function extractFile(source: string): ExtractResult {
       const tk = toks[k];
       if (isId(tk)) k = readMember(cls, k, bodyClose, exported);
       // The value of a field with a quoted or computed name.
-      else if (isP(tk, '=') || isP(tk, ':')) k = fieldEnd(k, bodyClose) + 1;
+      else if (isP(tk, '=') || isP(tk, ':')) k = readField(k, bodyClose).end + 1;
       else k = isOpen(tk) ? close(k) + 1 : k + 1;
     }
   };
@@ -611,6 +636,8 @@ export function extractFile(source: string): ExtractResult {
     if (isP(toks[k], '*')) k++;
     const nameTok = isId(toks[k]) ? toks[k] : undefined;
     let p = nameTok ? k + 1 : k;
+    // A constraint can hold parentheses of its own: <T extends (x: number) => void>.
+    if (isP(toks[p], '<')) p = afterTypeParams(p, last + 1);
     while (p <= last && !isP(toks[p], '(')) p++;
     const end = p <= last ? readBody(close(p) + 1, last + 1).end : last;
     const name = nameTok?.v ?? (isDefault ? 'default' : null);
