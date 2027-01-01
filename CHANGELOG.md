@@ -4,6 +4,10 @@ All notable changes to EGC are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **`graph_explain` and `graph_impact`, two read-only Guardian tools over the code graph**: `graph_explain` tells the definition of a symbol or a file, the files that import it, the symbols that reference it and the ones it references, each with file and lines; `graph_impact` lists what may break when it changes, by distance, and calls itself an approximation. A name that matches several symbols returns the candidates. The hops (4 at most) and the tokens (8000 at most) are held to their limits whatever the caller asks for, and `truncated` tells when something was left out. They read the same local graph as `orchestrate_task`, with the same protected-path check, injection scan, redaction and audit log, and add no dependency (#2354).
+
 ### Fixed
 
 - **The target of a redirection is judged in every spelling the shell hands over**: the reader of `< file` and `> file` targets now decodes each quoting form the way the argument reader already did, so a protected file, a credential or a shell script named by a redirection meets the same refusal whatever the spelling, glued to the operator or spaced from it. Reported privately; the advisory is published with the release, with credit to the reporter. Five cases pin it.

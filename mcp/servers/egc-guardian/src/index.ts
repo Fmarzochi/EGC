@@ -25,6 +25,9 @@ import { createRateLimiter, rateLimitSettings } from './rate-limit.js';
 import { autoLearn } from './learn-writer.js';
 import { compressViaHeadroom } from './headroom-client.js';
 import { buildRelevantContext, resolveRoot } from './graph-context.js';
+import {
+  DEFAULT_IMPACT_HOPS, DEFAULT_TOOL_TOKENS, MAX_IMPACT_HOPS, MAX_TOOL_TOKENS, MIN_TOOL_TOKENS, explainTarget, impactOfTarget, type GraphToolDeps
+} from './graph-tools.js';
 import { rankProjectFiles } from './file-rank.js';
 import { prepareHandoff, MIN_CONTEXT_BUDGET_TOKENS, MAX_CONTEXT_BUDGET_TOKENS, MIN_OUTPUT_BUDGET_TOKENS, MAX_OUTPUT_BUDGET_TOKENS } from './handoff.js';
 
@@ -183,6 +186,25 @@ const RankFilesSchema = z.object({
   explain: z.boolean().optional()
 });
 
+// hops and budget_tokens carry no ceiling here: a value above the limit is held to it, not refused.
+const GraphExplainSchema = z.object({
+  target: z.string().min(1),
+  file: z.string().optional(),
+  line: z.number().int().min(1).optional(),
+  project_path: z.string().optional(),
+  budget_tokens: z.number().optional()
+});
+
+const GraphImpactSchema = GraphExplainSchema.extend({ hops: z.number().optional() });
+
+const GRAPH_TARGET_PROPERTIES = {
+  target: { type: "string", description: "A symbol name (parseConfig, Class.method or just method) or a file path of the project." },
+  file: { type: "string", description: "File of the symbol, when the name alone matches several." },
+  line: { type: "number", description: "First line of the symbol, when the name matches several in one file." },
+  project_path: { type: "string", description: "Absolute project root. Defaults to the server's working directory." },
+  budget_tokens: { type: "number", description: `Size of the answer in estimated tokens (${MIN_TOOL_TOKENS}-${MAX_TOOL_TOKENS}, default ${DEFAULT_TOOL_TOKENS}; held to the range).` }
+};
+
 const HandoffChunkSchema = z.object({
   text: z.string(),
   source: z.string().max(1024).optional(),
@@ -278,6 +300,25 @@ server.setRequestHandler(ListToolsRequestSchema, () => {
           },
           required: ["query"]
         }
+      },
+      {
+        name: "graph_explain",
+        description: "Explains a symbol or a file of the project's JS/TS code from the local code graph, without reading files: its definition, the files that import it, the symbols that reference it and the symbols it references, each with file and lines. A reference is a mention, not a proven call. A name that matches several symbols returns the candidates. Use it before searching for who uses something.",
+        inputSchema: { type: "object", properties: GRAPH_TARGET_PROPERTIES, required: ["target"] },
+        annotations: { readOnlyHint: true }
+      },
+      {
+        name: "graph_impact",
+        description: "Lists what may break when a symbol or a file of the project's JS/TS code changes: its dependents in the local code graph, by distance. An approximation that follows mentions and imports. truncated and truncated_by tell when the hop or the token limit left something out. Use it before a rename, a signature change or a removal.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            ...GRAPH_TARGET_PROPERTIES,
+            hops: { type: "number", description: `How far to follow the dependents (1-${MAX_IMPACT_HOPS}, default ${DEFAULT_IMPACT_HOPS}; held to the range).` }
+          },
+          required: ["target"]
+        },
+        annotations: { readOnlyHint: true }
       },
       {
         name: "prepare_handoff",
@@ -528,6 +569,30 @@ async function handleRankFiles(toolArgs: unknown) {
   };
 }
 
+// The checks every answer of the code graph goes through, whichever tool asks.
+function graphGuards(): Omit<GraphToolDeps, 'transformText'> & { transform: (text: string) => string | null } {
+  return {
+    isProtectedPath: p => isProtectedPath(p),
+    isIndexExcluded: secretPathChecker(),
+    transform: text => (scanForInjection(text).length > 0 ? null : redactText(text)),
+    audit: (action, details) => auditLog(action, 'ALLOWED', details)
+  };
+}
+
+async function handleGraphExplain(toolArgs: unknown) {
+  const { project_path: projectPath, budget_tokens: budgetTokens, ...asked } = GraphExplainSchema.parse(toolArgs);
+  const { transform, ...guards } = graphGuards();
+  const answer = await explainTarget({ ...asked, projectPath, budgetTokens }, { ...guards, transformText: transform });
+  return { content: [{ type: 'text', text: JSON.stringify(answer) }] };
+}
+
+async function handleGraphImpact(toolArgs: unknown) {
+  const { project_path: projectPath, budget_tokens: budgetTokens, ...asked } = GraphImpactSchema.parse(toolArgs);
+  const { transform, ...guards } = graphGuards();
+  const answer = await impactOfTarget({ ...asked, projectPath, budgetTokens }, { ...guards, transformText: transform });
+  return { content: [{ type: 'text', text: JSON.stringify(answer) }] };
+}
+
 async function handleOrchestrateTask(toolArgs: unknown) {
   const parsed = OrchestrateTaskSchema.parse(toolArgs);
   const prompt = parsed.prompt;
@@ -552,15 +617,8 @@ async function handleOrchestrateTask(toolArgs: unknown) {
 
   const hint = routing.provider === 'keyword' ? keywordRoutingHint() : undefined;
 
-  const relevantContext = await buildRelevantContext(prompt, parsed.project_path, parsed.context_budget_tokens, {
-    isProtectedPath: p => isProtectedPath(p),
-    isIndexExcluded: secretPathChecker(),
-    transformSnippet: text => {
-      if (scanForInjection(text).length > 0) return null;
-      return redactText(text);
-    },
-    audit: (action, details) => auditLog(action, 'ALLOWED', details)
-  });
+  const { transform, ...guards } = graphGuards();
+  const relevantContext = await buildRelevantContext(prompt, parsed.project_path, parsed.context_budget_tokens, { ...guards, transformSnippet: transform });
 
   return {
     content: [{
@@ -679,6 +737,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "reduce_context": return await handleReduceContext(request.params.arguments);
       case "orchestrate_task": return await handleOrchestrateTask(request.params.arguments);
       case "rank_files": return await handleRankFiles(request.params.arguments);
+      case "graph_explain": return await handleGraphExplain(request.params.arguments);
+      case "graph_impact": return await handleGraphImpact(request.params.arguments);
       case "prepare_handoff": return handlePrepareHandoff(request.params.arguments);
       case "auto_learn": return await handleAutoLearn(request.params.arguments);
 
