@@ -7,7 +7,7 @@ const { postEvent } = require('./telemetry-client');
 const IDE = process.env.EGC_IDE || process.argv[2] || 'claude';
 
 function post(ev) {
-  postEvent(ev, { port: PORT });
+  postEvent(ev, { port: PORT, onDone: () => process.exit(0) });
 }
 
 function fileFrom(input) {
@@ -33,12 +33,14 @@ process.stdin.on('end', () => {
         stop_reason: hook.stop_reason || null,
         usage:      hook.usage || null,
       });
-      process.exit(0);
+      return;
     }
 
     const isPre  = name === 'PreToolUse';
     const isPost = name === 'PostToolUse';
-    if (!isPre && !isPost) process.exit(0);
+    if (!isPre && !isPost) {
+      process.exit(0);
+    }
 
     post({
       ide:        IDE,
@@ -50,6 +52,7 @@ process.stdin.on('end', () => {
       session_id: hook.session_id,
       duration_ms: hook.tool_response?.duration_ms || undefined,
     });
-  } catch (_) {}
-  process.exit(0);
+  } catch {
+    process.exit(0);
+  }
 });
