@@ -355,6 +355,26 @@ async function runTests() {
       await lively.close();
     });
 
+    await test('a central that fell silent is still taken as lost when every tick of the watchdog wakes late', async () => {
+      // A process that stalls again and again (a throttled runner) must not
+      // hide a real loss: the second tick that sees the silence decides, late
+      // or not, because a poll of the socket ran between the two.
+      const silent = await startHub({ authKey, port: 0, host: '127.0.0.1', heartbeatMs: 600_000 });
+      const k = await machine('home-k');
+      const heard = [];
+      const bridgeK = bridgeFor(k, { central: `ws://127.0.0.1:${silent.port}`, livenessMs: 400, presenceMs: 60_000, log: line => heard.push(line) });
+      bridgeK.start();
+      await until(() => bridgeK.connected, 'K to connect to the silent central');
+      const startedAt = Date.now();
+      while (!heard.some(line => line.includes('taken as lost')) && Date.now() - startedAt < 3000) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.ok(heard.some(line => line.includes('taken as lost')), `the silent central is taken as lost between the stalls: ${heard.join(' | ')}`);
+      await bridgeK.stop();
+      await silent.close();
+    });
+
     await test('a machine that leaves is forgotten by the others', async () => {
       await bridgeB.stop();
       await until(async () => (await bus.listRemoteSessions(a.db)).every(session => session.machine_id !== b.identity.id), 'B to leave the peers of A');
