@@ -190,17 +190,28 @@ export function extractFile(source: string): ExtractResult {
     return tk.t === 'str' || isP(tk, '#') || isP(tk, '@') || (inType && isP(tk, '*'));
   };
 
-  // Where the code after <...> starts. When the list never closes, where the search stopped, so that no
-  // token is read twice.
-  const afterTypeParams = (open: number, limit: number): number => {
-    let depth = 0;
+  // Where the code after each <...> starts, by its <. One search answers for every < it passes, so that
+  // no token is read again for the next one.
+  const typeParamEnds = new Map<number, number>();
+
+  const findTypeParamEnds = (open: number): void => {
+    const waiting: number[] = [];
     let at = open;
-    while (at < limit && !isP(toks[at], ';')) {
-      if (isP(toks[at], '<')) depth++;
-      else if (isP(toks[at], '>') && !endsArrow(at) && --depth === 0) return at + 1;
+    while (at <= last && !isP(toks[at], ';') && !isP(toks[at], '}')) {
+      if (isP(toks[at], '<')) waiting.push(at);
+      else if (isP(toks[at], '>') && !endsArrow(at)) {
+        typeParamEnds.set(waiting.pop() ?? open, at + 1);
+        if (waiting.length === 0) return;
+      }
       at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
     }
-    return at;
+    for (const k of waiting) typeParamEnds.set(k, at);
+  };
+
+  // Where the code after <...> starts. When the list never closes, where the search stopped.
+  const afterTypeParams = (open: number, limit: number): number => {
+    if (!typeParamEnds.has(open)) findTypeParamEnds(open);
+    return Math.min(typeParamEnds.get(open) ?? limit, limit);
   };
 
   // The token after the one at k in a type: bracketed groups and type arguments are hopped over.
@@ -249,6 +260,8 @@ export function extractFile(source: string): ExtractResult {
     let at = from + 1;
     while (at < limit && !isP(toks[at], ';') && !startsMember(at, true)) {
       if (isArrow(at) && isP(toks[at + 2], '{') && !typeGoesOn(close(at + 2))) return at + 2;
+      // No type holds a lone = or >: the value has started, or the next field, which is read on its own.
+      if ((isP(toks[at], '=') && !isArrow(at)) || (isP(toks[at], '>') && !endsArrow(at))) return -1;
       at = nextInType(at, limit);
     }
     return -1;

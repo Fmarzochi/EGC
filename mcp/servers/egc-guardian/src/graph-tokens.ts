@@ -29,8 +29,41 @@ function regexAllowed(prev: Tok | undefined): boolean {
   return prev.v !== ']' && prev.v !== '<';
 }
 
-// The type parameters of a generic function type, as in Foo<<T>() => T>, where two < open two lists.
-const GENERIC_HEAD = /<[A-Za-z_$][\w$, ]*>\s*\(/y;
+// How the type parameters of a generic function type start, as in Foo<<T>() => T>, where two < open two lists.
+const GENERIC_HEAD = /<\s*(?:const\s+)?[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*\s*(?:[,>]|=(?![=>])|\bextends\b)/y;
+// A longer list is taken for a shift, so that a file of bare << is not searched to its end for each one.
+const MAX_GENERIC_HEAD = 400;
+
+// The index after the string that opens at from, or end when it does not close before it.
+function afterQuoted(src: string, from: number, end: number): number {
+  let at = from + 1;
+  while (at < end && src[at] !== src[from]) at += src[at] === '\\' ? 2 : 1;
+  return at + 1;
+}
+
+// True when the < at open starts the type parameters of a function type: a list that closes before a (.
+function opensGenericType(src: string, open: number): boolean {
+  GENERIC_HEAD.lastIndex = open;
+  if (!GENERIC_HEAD.test(src)) return false;
+  const end = Math.min(src.length, open + MAX_GENERIC_HEAD);
+  let lists = 0;
+  let brackets = 0;
+  for (let at = open; at < end; ) {
+    const c = src[at];
+    if (c === '"' || c === "'" || c === '`') {
+      at = afterQuoted(src, at, end);
+      continue;
+    }
+    if (c === '<') lists++;
+    else if (c === '>' && src[at - 1] !== '=') lists--;
+    else if ('([{'.includes(c)) brackets++;
+    else if (')]}'.includes(c)) brackets--;
+    if (brackets < 0 || (c === ';' && brackets === 0)) return false;
+    at++;
+    if (lists === 0) return /^\s*\(/.test(src.slice(at, end));
+  }
+  return false;
+}
 
 export function tokenize(src: string): Tok[] {
   const toks: Tok[] = [];
@@ -126,12 +159,18 @@ export function tokenize(src: string): Tok[] {
   function dropAngles(from: number): void {
     while (angles.length > 0 && (angles.at(-1) ?? 0) >= from) angles.pop();
   }
+  // The second < of the last << that was looked at, and whether it was a shift: both of its < ask.
+  let shiftAt = -1;
+  let isShift = false;
   // True when the < here is one of a << and no generic function type starts at the second.
   function inShift(): boolean {
     const second = src[i - 1] === '<' ? i : i + 1;
     if (src[second - 1] !== '<' || src[second] !== '<') return false;
-    GENERIC_HEAD.lastIndex = second;
-    return !GENERIC_HEAD.test(src);
+    if (second !== shiftAt) {
+      shiftAt = second;
+      isShift = !opensGenericType(src, second);
+    }
+    return isShift;
   }
   // A < or > of a shift or of <= opens and closes nothing, and neither does the > of =>. No type holds
   // && or ||, so a < before one of them was a comparison.

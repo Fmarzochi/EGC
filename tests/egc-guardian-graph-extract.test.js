@@ -248,7 +248,7 @@ run('the = and the ( inside type parameters are not those of the field or the fu
 });
 
 run('a class body made of unfinished members is read in linear time', () => {
-  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n', 'a\n*', 'a:b\n*', 'a:<', 'a++\n', 'a:b<', 'a!\n']) {
+  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n', 'a\n*', 'a:b\n*', 'a:<', 'a++\n', 'a:b<', 'a!\n', 'a=():b=>c++\n', 'a=():b=>c<d++\n', 'a=<b\n', 'a=b<<c,d\n', 'a=b<<c extends\n']) {
     const started = Date.now();
     extractFile(`class A {${piece.repeat(60000)}}`);
     const ms = Date.now() - started;
@@ -482,11 +482,12 @@ run('a field that is an arrow with a block body ends at the brace of the body', 
 });
 
 run('a > is an operator when no < waits for it, whatever the spacing', () => {
-  for (const value of ['count>', 'count >', 'i < n && count >', 'i <= n && count >', '(i < n) + count >', 'i << 2 && count >']) {
+  for (const value of ['count>', 'count >', 'i < n && count >', 'i <= n && count >', '(i < n) + count >', 'i << 2 && count >', 'i << n >', 'i << n + m >', 'i << sizes[n] >', 'i << nextends >']) {
     const r = member(`run = () => ${value}\n    threshold;`);
     assert.deepStrictEqual(methods(r), ['A.run 2-3', 'A.next 4-4'], value);
   }
-  for (const value of ['y as Foo<T >', 'y as Record<\n    string,\n    Foo\n  >', '<div ></div >', 'y as Foo<() => T >', 'y as Foo<<T>() => T>', 'y as Foo<<T, U>(x: T) => U>']) {
+  for (const value of ['y as Foo<T >', 'y as Record<\n    string,\n    Foo\n  >', '<div ></div >', 'y as Foo<() => T >', 'y as Foo<<T>() => T>', 'y as Foo<<T, U>(x: T) => U>',
+    'y as Foo<<T = X>() => T>', 'y as Foo<<T extends Array<X>>() => T>', 'y as Foo<<T,\n    U>() => T>', 'y as Foo<<T extends () => void>\n    () => T>', "y as Foo<<T extends { a: '>'; b: X }>() => T>", 'y as Foo<<const T>(x: T) => T>']) {
     const r = member(`run = () => ${value}\n  other() {}`);
     assert.ok(sym(r, 'A.other'), value);
     assert.ok(!sym(r, 'A.run').refs.includes('other'), value);
