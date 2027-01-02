@@ -2,6 +2,13 @@
 
 This document is the release-by-release record of EGC (Extended Global Context): what shipped in each version and what is queued under Unreleased. The direction, the milestones and the non-goals live in [VISION.md](VISION.md).
 
+## Unreleased
+- The Guardian judges the target of a redirection in every spelling the shell hands over: the reader of `< file` and `> file` targets decodes each quoting form the way the argument reader already did, so a protected file, a credential or a shell script named by a redirection meets the same refusal whatever the spelling (#2363; reported privately, the advisory is published with the release, with credit to the reporter).
+- The tool shim of the dashboard waits for its telemetry POST before exiting, so the PreToolUse, PostToolUse and Stop events it carries reach the dashboard instead of being dropped, while it stays non-blocking and fail-open when the dashboard is not running (#2358, by Parth Kumbhar, closes #2357).
+- The OpenAI, Claude and Ollama providers accept the routing keywords `get_provider` forwards, so a model hint no longer raises `TypeError` in the three constructors that did not take `**kwargs` (#2361, by Parth Kumbhar, closes #2360).
+- The Crowdin sync pre-translates one Crowdin language per shipped folder instead of every language whose prefix named one, and a pre-translation still running when the wait is over is a warning that lets the download export what is complete, not a failed sync (#2364).
+- The code graph reads class members and return types as they are written: a generic method, a field that holds or calls a function, and a method whose return type has a brace are extracted whole, so `orchestrate_task` and `rank_files` see the right symbols and references; the graph of each project is rebuilt once, on the first call after the update (#2359, closes #2356).
+
 ## v1.1.26: Team Brain for One Person, Complete (Released 2026-12-24)
 - The central of the mesh between your machines, `egc mesh serve`: a small WebSocket server that lets a machine in only when it answers a challenge with a key derived from the team key, passes each sealed box to the machine it is addressed to or to every machine of the team, keeps a box for a machine that is off for up to a day (200 per sender, 1000 per machine) and gives way to a newer connection of the same machine (#2164); those limits are proven between machines in CI, with a clock of their own (#2229).
 - Each machine joins the mesh through a bridge: `egc mesh connect <address>` points a machine at the central, the memory servers of the machine elect one of themselves to hold the one connection and replace a holder that froze within 90 s, and `session_peers` sees the sessions of your other machines (#2166).
