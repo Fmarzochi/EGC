@@ -236,7 +236,8 @@ export function extractFile(source: string): ExtractResult {
   // True when the object type that closes at k is not yet the whole return type.
   const typeGoesOn = (k: number): boolean => {
     const next = toks[k + 1];
-    if (isArrow(k + 1) || isP(next, '|') || isP(next, '&')) return true;
+    // | and & join it to another type, ? and : go on with a conditional type.
+    if (isArrow(k + 1) || ['|', '&', '?', ':'].some(p => isP(next, p))) return true;
     return isP(next, '[') && next?.line === toks[k].line;
   };
 

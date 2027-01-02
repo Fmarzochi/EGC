@@ -501,7 +501,7 @@ run('a private name spelled like a keyword ends its line', () => {
 });
 
 run('only the body of the arrow that is the whole value ends a field', () => {
-  for (const value of ['(): () => { value: string } => {\n    work();\n  }', '(): { a: 1 } | null => {\n    work();\n  }', '(): () => { a: 1 } | null => {\n    work();\n  }']) {
+  for (const value of ['(): () => { value: string } => {\n    work();\n  }', '(): { a: 1 } | null => {\n    work();\n  }', '(): () => { a: 1 } | null => {\n    work();\n  }', '(): T extends () => { a: 1 } ? B : C => {\n    work();\n  }']) {
     const r = member(`run = ${value}\n  *gen() {}`);
     assert.ok(sym(r, 'A.run').refs.includes('work'), value);
     assert.ok(sym(r, 'A.gen'), value);
