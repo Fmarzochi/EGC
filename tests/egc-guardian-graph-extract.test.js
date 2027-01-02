@@ -486,7 +486,7 @@ run('a > is an operator when no < waits for it, whatever the spacing', () => {
     const r = member(`run = () => ${value}\n    threshold;`);
     assert.deepStrictEqual(methods(r), ['A.run 2-3', 'A.next 4-4'], value);
   }
-  for (const value of ['y as Foo<T >', 'y as Record<\n    string,\n    Foo\n  >', '<div ></div >', 'y as Foo<() => T >']) {
+  for (const value of ['y as Foo<T >', 'y as Record<\n    string,\n    Foo\n  >', '<div ></div >', 'y as Foo<() => T >', 'y as Foo<<T>() => T>', 'y as Foo<<T, U>(x: T) => U>']) {
     const r = member(`run = () => ${value}\n  other() {}`);
     assert.ok(sym(r, 'A.other'), value);
     assert.ok(!sym(r, 'A.run').refs.includes('other'), value);
@@ -501,7 +501,7 @@ run('a private name spelled like a keyword ends its line', () => {
 });
 
 run('only the body of the arrow that is the whole value ends a field', () => {
-  for (const value of ['(): () => { value: string } => {\n    work();\n  }', '(): { a: 1 } | null => {\n    work();\n  }', '(): () => { a: 1 } | null => {\n    work();\n  }', '(): T extends () => { a: 1 } ? B : C => {\n    work();\n  }']) {
+  for (const value of ['(): () => { value: string } => {\n    work();\n  }', '(): { a: 1 } | null => {\n    work();\n  }', '(): () => { a: 1 } | null => {\n    work();\n  }', '(): T extends () => { a: 1 } ? B : C => {\n    work();\n  }', '(): () => { a: 1 } extends X ? B : C => {\n    work();\n  }']) {
     const r = member(`run = ${value}\n  *gen() {}`);
     assert.ok(sym(r, 'A.run').refs.includes('work'), value);
     assert.ok(sym(r, 'A.gen'), value);

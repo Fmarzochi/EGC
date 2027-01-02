@@ -29,6 +29,9 @@ function regexAllowed(prev: Tok | undefined): boolean {
   return prev.v !== ']' && prev.v !== '<';
 }
 
+// The type parameters of a generic function type, as in Foo<<T>() => T>, where two < open two lists.
+const GENERIC_HEAD = /<[A-Za-z_$][\w$, ]*>\s*\(/y;
+
 export function tokenize(src: string): Tok[] {
   const toks: Tok[] = [];
   const n = src.length;
@@ -123,6 +126,13 @@ export function tokenize(src: string): Tok[] {
   function dropAngles(from: number): void {
     while (angles.length > 0 && (angles.at(-1) ?? 0) >= from) angles.pop();
   }
+  // True when the < here is one of a << and no generic function type starts at the second.
+  function inShift(): boolean {
+    const second = src[i - 1] === '<' ? i : i + 1;
+    if (src[second - 1] !== '<' || src[second] !== '<') return false;
+    GENERIC_HEAD.lastIndex = second;
+    return !GENERIC_HEAD.test(src);
+  }
   // A < or > of a shift or of <= opens and closes nothing, and neither does the > of =>. No type holds
   // && or ||, so a < before one of them was a comparison.
   function trackAngles(tk: Tok): void {
@@ -131,7 +141,7 @@ export function tokenize(src: string): Tok[] {
     if (c === '(' || c === '[' || c === '{') depth++;
     else if (c === ')' || c === ']' || c === '}') dropAngles(depth--);
     else if (c === '<') {
-      if (before !== '<' && src[i + 1] !== '<' && src[i + 1] !== '=') angles.push(depth);
+      if (src[i + 1] !== '=' && !inShift()) angles.push(depth);
     } else if (c === '>' && before !== '=') {
       if (angles.at(-1) === depth) angles.pop();
       else tk.ctl = true;
