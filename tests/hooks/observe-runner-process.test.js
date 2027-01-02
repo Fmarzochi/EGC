@@ -67,7 +67,7 @@ try {
 
     test('a hook id that is neither pre nor post skips the observation and passes the event through', () => {
       const { code, out, err } = runner(['weird:observe'], EVENT, { EGC_PLUGIN_ROOT: echoing });
-      assert.strictEqual(code, 0);
+      assert.strictEqual(code, 0, `the runner exited ${code}; its stderr was:\n${err}`);
       assert.match(err, /\[Hook\] observe runner received an unsupported hook id; skipping observation/);
       assert.strictEqual(out, EVENT, 'the event is passed through untouched');
     });
@@ -84,7 +84,7 @@ try {
     test('a plugin root without the observe script says so and passes the event through', () => {
       const bare = makePlugin(null);
       const { code, out, err } = runner(['pre:observe'], EVENT, { EGC_PLUGIN_ROOT: bare });
-      assert.strictEqual(code, 0);
+      assert.strictEqual(code, 0, `the runner exited ${code}; its stderr was:\n${err}`);
       assert.match(err, /\[Hook\] observe script not found: /);
       assert.strictEqual(out, EVENT);
     });
@@ -102,7 +102,7 @@ try {
     test('a script that fails relays its status and its words, and prints no event', () => {
       const failing = makePlugin('echo "observer broke" >&2; exit 3');
       const { code, out, err } = runner(['post:observe'], EVENT, { EGC_PLUGIN_ROOT: failing });
-      assert.strictEqual(code, 3);
+      assert.strictEqual(code, 3, `the runner exited ${code}; its stderr was:\n${err}`);
       assert.match(err, /observer broke/);
       assert.strictEqual(out, '', 'a failed observation prints neither its output nor the event');
     });
@@ -110,7 +110,7 @@ try {
     test('a script that outlives the budget is stopped, the failure is said, and the event passes through', () => {
       const slow = makePlugin('sleep 5');
       const { code, out, err } = runner(['post:observe'], EVENT, { EGC_PLUGIN_ROOT: slow, EGC_OBSERVE_RUNNER_TIMEOUT_MS: '300' });
-      assert.strictEqual(code, 0);
+      assert.strictEqual(code, 0, `the runner exited ${code}; its stderr was:\n${err}`);
       assert.match(err, /\[Hook\] observe runner failed: spawnSync \S+ ETIMEDOUT/, `the budget is reported as the error of the spawn:\n${err}`);
       assert.strictEqual(out, EVENT);
     });
@@ -137,7 +137,7 @@ try {
         return;
       }
       const { code, out, err } = runner(['post:observe'], EVENT, { EGC_PLUGIN_ROOT: root });
-      assert.strictEqual(code, 0);
+      assert.strictEqual(code, 0, `the runner exited ${code}; its stderr was:\n${err}`);
       assert.match(err, /\[Hook\] symlink traversal rejected: /);
       assert.strictEqual(out, EVENT);
     });
