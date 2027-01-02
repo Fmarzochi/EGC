@@ -106,8 +106,15 @@ const TRAILER_KW = Buffer.from('trailer', 'latin1');
 const EOF_KW = Buffer.from('%%EOF', 'latin1');
 const OBJ_KW = Buffer.from('obj', 'latin1');
 
+// PDF delimiter bytes (ISO 32000-1 section 7.2.2): ()<>[]{}/%
+const PDF_DELIMITERS = new Set([0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f, 0x25]);
+
 function isDigit(byte) {
   return byte >= 0x30 && byte <= 0x39;
+}
+
+function isPdfBoundary(byte) {
+  return byte === undefined || isWhitespace(byte) || PDF_DELIMITERS.has(byte);
 }
 
 function matchesTokenAt(bytes, pos, token) {
@@ -115,21 +122,33 @@ function matchesTokenAt(bytes, pos, token) {
   for (let i = 0; i < token.length; i += 1) {
     if (bytes[pos + i] !== token[i]) return false;
   }
-  const after = pos + token.length;
-  return after === bytes.length || isWhitespace(bytes[after]);
+  return isPdfBoundary(bytes[pos + token.length]);
 }
 
-// True when `pos` begins an indirect object header (`N G obj`) at a line start.
+function skipDigits(bytes, start) {
+  let i = start;
+  while (i < bytes.length && isDigit(bytes[i])) i += 1;
+  return i;
+}
+
+function skipWhitespace(bytes, start) {
+  let i = start;
+  while (i < bytes.length && isWhitespace(bytes[i])) i += 1;
+  return i;
+}
+
+// True when `pos` begins an indirect object header (`N G obj`) with any PDF
+// whitespace runs separating the tokens.
 function isObjectHeaderAt(bytes, pos) {
-  let i = pos;
-  if (i >= bytes.length || !isDigit(bytes[i])) return false;
-  while (i < bytes.length && isDigit(bytes[i])) i += 1;
-  if (bytes[i] !== SPACE) return false;
-  i += 1;
-  if (i >= bytes.length || !isDigit(bytes[i])) return false;
-  while (i < bytes.length && isDigit(bytes[i])) i += 1;
-  if (bytes[i] !== SPACE) return false;
-  return matchesTokenAt(bytes, i + 1, OBJ_KW);
+  const afterNum = skipDigits(bytes, pos);
+  if (afterNum === pos) return false;
+  const genStart = skipWhitespace(bytes, afterNum);
+  if (genStart === afterNum) return false;
+  const afterGen = skipDigits(bytes, genStart);
+  if (afterGen === genStart) return false;
+  const objStart = skipWhitespace(bytes, afterGen);
+  if (objStart === afterGen) return false;
+  return matchesTokenAt(bytes, objStart, OBJ_KW);
 }
 
 // True when `pos` starts a top-level PDF section after a line break (`N G obj`,
@@ -173,11 +192,13 @@ function skipClosedHex(bytes, open) {
 
 // Locate the end of an object starting after `num gen obj`, skipping closed
 // literal/hex strings so `endobj` inside a string value does not truncate the
-// object prematurely. Unclosed strings are not skipped so subsequent objects
-// and streams remain protected.
+// object prematurely. Never crosses into a following top-level PDF section
+// (`N G obj`, `xref`, `trailer`, `%%EOF`) so an object missing `endobj` cannot
+// expand into subsequent objects or streams.
 function findObjectEnd(bytes, bodyStart) {
   let i = bodyStart;
   while (i < bytes.length) {
+    if (i > bodyStart && isTopLevelBoundary(bytes, i)) return -1;
     const byte = bytes[i];
     if (byte === LPAREN) {
       const closed = skipClosedLiteral(bytes, i);
@@ -189,7 +210,7 @@ function findObjectEnd(bytes, bodyStart) {
       i = closed > 0 ? closed : i + 1;
       continue;
     }
-    if ((i === bodyStart || isWhitespace(bytes[i - 1])) && matchesTokenAt(bytes, i, END_OBJ)) {
+    if ((i === bodyStart || isPdfBoundary(bytes[i - 1])) && matchesTokenAt(bytes, i, END_OBJ)) {
       return i + END_OBJ.length;
     }
     i += 1;
