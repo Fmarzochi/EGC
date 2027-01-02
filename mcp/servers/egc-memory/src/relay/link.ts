@@ -76,14 +76,23 @@ export function openWebSocketLink(options: LinkOptions, events: LinkEvents): Cen
   socket.on('ping', heard);
   socket.on('pong', heard);
   // A handshake that never completes is silence too: a socket still
-  // connecting after the window is terminated like an open one.
+  // connecting after the window is terminated like an open one. A tick that
+  // wakes late by more than its own period means this process stood still,
+  // not the central: what the central sent meanwhile is still in the socket,
+  // unread, so the verdict is left to the next tick.
+  const tickMs = Math.max(50, Math.min(Math.floor(livenessMs / 4), 5_000));
+  let lastTick = Date.now();
   const watchdog = setInterval(() => {
+    const now = Date.now();
+    const stalled = now - lastTick > 2 * tickMs;
+    lastTick = now;
+    if (stalled) return;
     if (socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) return;
-    const silence = Date.now() - lastHeard;
+    const silence = now - lastHeard;
     if (silence < livenessMs) return;
     options.log(`mesh: nothing heard from ${options.central} for ${Math.round(silence / 1000)} s; the connection is taken as lost`);
     socket.terminate();
-  }, Math.max(50, Math.min(Math.floor(livenessMs / 4), 5_000)));
+  }, tickMs);
   watchdog.unref();
   socket.on('message', (data: RawData, isBinary: boolean) => {
     heard();
