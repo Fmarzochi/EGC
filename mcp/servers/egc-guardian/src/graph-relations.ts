@@ -140,22 +140,27 @@ function dependentsOf(rel: Relations, id: NodeId): Link[] {
 // only passes a name on is listed and not followed: the imports of the name
 // through it are already resolved to the symbol itself.
 export function walkDependents(rel: Relations, start: NodeId, hops: number): { dependents: Dependent[]; cut: boolean } {
+  // The symbols of a file that was asked for are the target itself, not its dependents.
   const own = symbolOf(rel, start) ? [] : (rel.symbolsByFile.get(start.slice(2)) ?? []).map(symbolNode);
+  const ownNodes = new Set(own);
   const seen = new Set<NodeId>([start, ...own]);
   const followed = new Set<NodeId>([start]);
   const dependents: Dependent[] = [];
   let frontier: NodeId[] = [start];
+  // Lists a dependent the first time, and tells whether the walk goes on from it.
+  const take = (link: Link, hop: number, through: NodeId): boolean => {
+    if (ownNodes.has(link.id)) return false;
+    if (!seen.has(link.id)) {
+      seen.add(link.id);
+      dependents.push({ ...link, hop, through });
+    }
+    return link.via !== 'reexport' && !followed.has(link.id);
+  };
   for (let hop = 1; hop <= hops; hop++) {
     const next: NodeId[] = [];
     for (const through of frontier) {
       for (const link of dependentsOf(rel, through)) {
-        if (!seen.has(link.id)) {
-          seen.add(link.id);
-          dependents.push({ ...link, hop, through });
-        } else if (followed.has(link.id) || own.includes(link.id)) {
-          continue;
-        }
-        if (link.via === 'reexport' || followed.has(link.id)) continue;
+        if (!take(link, hop, through)) continue;
         followed.add(link.id);
         next.push(link.id);
       }
