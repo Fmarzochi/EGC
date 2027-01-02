@@ -99,8 +99,9 @@ export function importersOf(rel: Relations, id: NodeId): Link[] {
   if (symbol && !symbol.exported) return [];
   const best = new Map<string, Via>();
   for (const link of rel.importsOf.get(fileOf(rel, id)) ?? []) {
-    // A whole-module import may use the symbol; so may a default import that did not resolve to one.
-    const unresolved = link.target.startsWith('f:') && (link.imported === 'default' || (link.imported === '*' && !link.reexport));
+    // A whole-module import may use the symbol, and `export * from` passes it on; so may a default
+    // import that did not resolve to one.
+    const unresolved = link.target.startsWith('f:') && (link.imported === 'default' || link.imported === '*');
     if (symbol && link.target !== symbolNode(symbol) && !unresolved) continue;
     const via = viaOf(link);
     const known = best.get(link.file);

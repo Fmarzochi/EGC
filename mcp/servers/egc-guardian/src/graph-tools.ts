@@ -93,6 +93,10 @@ function answerWithLists(asked: Asked, head: Item, lists: Lists, reasons: string
   return { ...head, ...filled, ...tail, dropped, truncated: by.length > 0, ...(by.length > 0 ? { truncated_by: by } : {}) };
 }
 
+// Windows and macOS do not tell two spellings of a path apart by case.
+const IGNORES_CASE = process.platform === 'win32' || process.platform === 'darwin';
+const foldCase = (file: string): string => (IGNORES_CASE ? file.toLowerCase() : file);
+
 function matchFiles(rel: Relations, asked: string, roots: string[]): string[] {
   let wanted = asked;
   if (path.isAbsolute(asked)) {
@@ -101,8 +105,15 @@ function matchFiles(rel: Relations, asked: string, roots: string[]): string[] {
     wanted = inside;
   }
   wanted = path.posix.normalize(wanted.replaceAll('\\', '/'));
-  const exact = rel.files.filter(f => f === wanted);
-  return exact.length > 0 ? exact : rel.files.filter(f => f.endsWith(`/${wanted}`));
+  // The spelling that was asked for comes first, so it wins where two differ in case only.
+  for (const spell of [(f: string) => f, foldCase]) {
+    const name = spell(wanted);
+    const exact = rel.files.filter(f => spell(f) === name);
+    if (exact.length > 0) return exact;
+    const ending = rel.files.filter(f => spell(f).endsWith(`/${name}`));
+    if (ending.length > 0) return ending;
+  }
+  return [];
 }
 
 // A full name (Class.method) or the last part of one. Every match is returned:

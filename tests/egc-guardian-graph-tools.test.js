@@ -123,6 +123,28 @@ function rpcSession() {
     assert.match(r.note, /mention/i, 'a reference is not claimed to be a call');
   });
 
+  await run('a barrel that passes a whole module on is an importer and a dependent of its names', async () => {
+    const root = project('stars', {
+      'base.ts': 'export function core() { return 1; }\nfunction hidden() { return 2; }\n',
+      'all.ts': "export * from './base';\n",
+      'named.ts': "export * as ns from './base';\n",
+      'uses.ts': "import { core } from './all';\nexport function go() { return core(); }\n"
+    });
+    const explained = await explainTarget({ target: 'core', projectPath: root }, { env });
+    assert.deepStrictEqual(explained.importers.map(i => `${i.file} ${i.via}`).sort(), ['all.ts reexport', 'named.ts reexport', 'uses.ts import']);
+    const impact = await impactOfTarget({ target: 'core', projectPath: root }, { env });
+    assert.deepStrictEqual(atHop(impact, 1), ['all.ts', 'named.ts', 'uses.ts#go']);
+    const own = await explainTarget({ target: 'hidden', projectPath: root }, { env });
+    assert.deepStrictEqual(own.importers, [], 'a name that is not exported is not passed on');
+  });
+
+  await run('the file that picks a symbol is found in any case where the file system ignores case', async () => {
+    const answer = await explainTarget({ target: 'helper', file: 'CORE.ts', projectPath: app }, { env });
+    const folds = process.platform === 'win32' || process.platform === 'darwin';
+    assert.strictEqual(answer.status, folds ? 'ok' : 'not_found');
+    if (folds) assert.strictEqual(answer.definition.file, 'core.ts');
+  });
+
   await run('explain: a file comes with its symbols and what is linked to it from outside', async () => {
     const r = await explainTarget({ target: 'core.ts', projectPath: app }, { env });
     assert.deepStrictEqual(r.definition, { file: 'core.ts', kind: 'file' });
