@@ -184,7 +184,7 @@ function runSuite(runAll, args, tmp) {
   });
 
   await test('startedLine and finishedLine name the file, its outcome and its time, so a stalled lane shows what it was running', () => {
-    assert.strictEqual(startedLine('hooks/a.test.js'), '  ▶ hooks/a.test.js');
+    assert.strictEqual(startedLine('hooks/a.test.js'), '  started hooks/a.test.js');
     assert.strictEqual(finishedLine('hooks/a.test.js', { status: 0, error: null, ms: 1234 }), '  ✓ hooks/a.test.js (1234 ms)');
     assert.strictEqual(finishedLine('hooks/b.test.js', { status: 1, error: null, ms: 7 }), '  ✗ hooks/b.test.js (7 ms)');
     assert.strictEqual(finishedLine('hooks/c.test.js', { status: null, error: new Error('spawn'), ms: 0 }), '  ✗ hooks/c.test.js (0 ms)');
@@ -220,11 +220,11 @@ function runSuite(runAll, args, tmp) {
       assert.ok(parallel.stdout.includes('d.test.js failed in the pool and passed alone'), parallel.stdout);
       assert.ok(parallel.stdout.includes('b.test.js failed in the pool and failed alone too'), parallel.stdout);
       for (const file of ['a.test.js', 'b.test.js', 'c.test.js', 'd.test.js']) {
-        assert.ok(parallel.stdout.includes(`▶ ${file}`), `${file} is announced when it starts`);
+        assert.ok(parallel.stdout.includes(`started ${file}`), `${file} is announced when it starts`);
       }
       assert.ok(/✓ a\.test\.js \(\d+ ms\)/.test(parallel.stdout), 'a finished file is reported with its time');
       assert.ok(/✗ b\.test\.js \(\d+ ms\)/.test(parallel.stdout), 'a failed file is reported as such');
-      assert.ok(parallel.stdout.indexOf('▶ a.test.js') < parallel.stdout.indexOf('━━━ Running a.test.js ━━━'), 'the progress lines come before the ordered output');
+      assert.ok(parallel.stdout.indexOf('started a.test.js') < parallel.stdout.indexOf('━━━ Running a.test.js ━━━'), 'the progress lines come before the ordered output');
 
       const order = text => [...text.matchAll(/━━━ Running (\S+) ━━━/g)].map(match => match[1]);
       assert.deepStrictEqual(order(parallel.stdout), order(serial.stdout));
@@ -243,7 +243,7 @@ function runSuite(runAll, args, tmp) {
       const runAll = writeMiniSuite(root);
       const plain = runSuite(runAll, [], root);
       assert.ok(!plain.stdout.includes('Parallel run'));
-      assert.ok(!plain.stdout.includes('▶ '), 'the serial run prints no progress lines');
+      assert.ok(!plain.stdout.includes('  started '), 'the serial run prints no progress lines');
       const bad = runSuite(runAll, ['--jobs', '0'], root);
       assert.notStrictEqual(bad.status, 0);
       assert.ok(/--jobs needs a whole number/.test(bad.stderr), bad.stderr);

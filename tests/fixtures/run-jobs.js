@@ -136,7 +136,7 @@ async function runPool(items, jobs, worker) {
 // file that starts, and the file that finished with its outcome and its time. A lane cancelled
 // while a file hangs then shows in its log which files had started and not finished.
 function startedLine(displayPath) {
-  return `  ▶ ${displayPath}`;
+  return `  started ${displayPath}`;
 }
 
 function finishedLine(displayPath, result) {
