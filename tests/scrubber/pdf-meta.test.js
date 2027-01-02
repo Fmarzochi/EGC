@@ -140,6 +140,45 @@ check('inspectPdf reports partial and suspicious honestly', () => {
   assert.strictEqual(clean.suspicious, false);
 });
 
+check('unclosed literal string in Info never corrupts following objects or streams', () => {
+  const streamObj = '2 0 obj\n<< /Length 14 >>\nstream\nIMPORTANT)DATA\nendstream\nendobj\n';
+  const buf = pdfWithInfo('/Title (unclosed', streamObj);
+  const r = cleanPdf(buf);
+  assert.strictEqual(r.removed.length, 0);
+  assert.ok(r.cleaned.equals(buf));
+  assert.ok(r.cleaned.toString('latin1').includes('IMPORTANT)DATA'));
+});
+
+check('unclosed hex string in Info without closing angle inside object never scans past endobj', () => {
+  const nextObj = '2 0 obj\n<< /Length 12 >>\nstream\nKEEP>STREAM!\nendstream\nendobj\n';
+  const buf = Buffer.from(
+    `%PDF-1.4\n1 0 obj\n/Title <536f6d65\nendobj\n${nextObj}trailer\n<< /Info 1 0 R >>\n%%EOF\n`,
+    'latin1',
+  );
+  const r = cleanPdf(buf);
+  assert.strictEqual(r.removed.length, 0);
+  assert.ok(r.cleaned.equals(buf));
+  assert.ok(r.cleaned.toString('latin1').includes('KEEP>STREAM!'));
+});
+
+check('cleanPdf and inspectPdf are idempotent on already-cleaned and empty metadata values', () => {
+  const literal = cleanPdf(pdfWithInfo('/Title (My Title) /Producer (SomeAI 1.0)'));
+  assert.strictEqual(literal.removed.length, 2);
+  const reinspectedLiteral = inspectPdf(literal.cleaned);
+  assert.strictEqual(reinspectedLiteral.suspicious, false);
+  assert.deepStrictEqual(reinspectedLiteral.findings, []);
+
+  const hex = cleanPdf(pdfWithInfo('/Producer <536f6d654149>'));
+  assert.strictEqual(hex.removed.length, 1);
+  const reinspectedHex = inspectPdf(hex.cleaned);
+  assert.strictEqual(reinspectedHex.suspicious, false);
+  assert.deepStrictEqual(reinspectedHex.findings, []);
+
+  const empty = inspectPdf(pdfWithInfo('/Title () /Author <>'));
+  assert.strictEqual(empty.suspicious, false);
+  assert.deepStrictEqual(empty.findings, []);
+});
+
 console.log(`\nPassed: ${passed}`);
 console.log(`Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);

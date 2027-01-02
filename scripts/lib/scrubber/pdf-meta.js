@@ -29,42 +29,54 @@ function isWhitespace(byte) {
   return byte === 0x20 || byte === 0x0a || byte === 0x0d || byte === 0x09 || byte === 0x0c || byte === 0x00;
 }
 
-// Blank a PDF literal string `( ... )` starting at `open`. Returns the offset
-// just past the closing paren, or -1 if the string is unterminated.
-function blankLiteralString(bytes, open) {
+// Overwrite [from, to) with spaces in place. Returns true only when at least
+// one non-space byte was changed so already-cleaned or empty strings stay
+// idempotent under repeated cleanPdf()/inspectPdf() calls.
+function blankRange(bytes, from, to) {
+  let changed = false;
+  for (let j = from; j < to; j += 1) {
+    if (bytes[j] !== SPACE) {
+      bytes[j] = SPACE;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Blank a PDF literal string `( ... )` starting at `open`, staying strictly
+// within `end`. Returns true if at least one non-space byte was blanked.
+function blankLiteralString(bytes, open, end) {
   let depth = 1;
   let i = open + 1;
-  while (i < bytes.length && depth > 0) {
+  while (i < end && depth > 0) {
     const byte = bytes[i];
     if (byte === BACKSLASH) { i += 2; continue; } // skip the escaped byte
     if (byte === LPAREN) depth += 1;
     else if (byte === RPAREN) { depth -= 1; if (depth === 0) break; }
     i += 1;
   }
-  if (i >= bytes.length || bytes[i] !== RPAREN) return -1;
-  bytes.fill(SPACE, open + 1, i);
-  return i + 1;
+  if (i >= end || bytes[i] !== RPAREN) return false;
+  return blankRange(bytes, open + 1, i);
 }
 
-// Blank a PDF hex string `< ... >` starting at `open`. Returns the offset just
-// past the closing angle, or -1 if unterminated.
-function blankHexString(bytes, open) {
+// Blank a PDF hex string `< ... >` starting at `open`, staying strictly within
+// `end`. Returns true if at least one non-space byte was blanked.
+function blankHexString(bytes, open, end) {
   let i = open + 1;
-  while (i < bytes.length && bytes[i] !== RANGLE) i += 1;
-  if (i >= bytes.length) return -1;
-  bytes.fill(SPACE, open + 1, i);
-  return i + 1;
+  while (i < end && bytes[i] !== RANGLE) i += 1;
+  if (i >= end) return false;
+  return blankRange(bytes, open + 1, i);
 }
 
-// From `after` (just past a key name), skip whitespace and blank the string
-// value if one follows. Returns true if a value was blanked.
-function blankValueAfter(bytes, after) {
+// From `after` (just past a key name), skip whitespace within `end` and blank
+// the string value if one follows. Returns true if any non-space byte changed.
+function blankValueAfter(bytes, after, end) {
   let i = after;
-  while (i < bytes.length && isWhitespace(bytes[i])) i += 1;
-  if (i >= bytes.length) return false;
-  if (bytes[i] === LPAREN) return blankLiteralString(bytes, i) > 0;
+  while (i < end && isWhitespace(bytes[i])) i += 1;
+  if (i >= end) return false;
+  if (bytes[i] === LPAREN) return blankLiteralString(bytes, i, end);
   // A single `<` opens a hex string; `<<` opens a dictionary and is not a value.
-  if (bytes[i] === LANGLE && bytes[i + 1] !== LANGLE) return blankHexString(bytes, i) > 0;
+  if (bytes[i] === LANGLE && i + 1 < end && bytes[i + 1] !== LANGLE) return blankHexString(bytes, i, end);
   return false;
 }
 
@@ -121,7 +133,7 @@ function blankKeysInRegion(bytes, start, end, removedSet) {
       // `/CreatorTool`.
       const next = bytes[after];
       const delimited = next === undefined || isWhitespace(next) || next === LPAREN || next === LANGLE;
-      if (delimited && blankValueAfter(bytes, after)) removedSet.add(`pdf:${key}`);
+      if (delimited && blankValueAfter(bytes, after, end)) removedSet.add(`pdf:${key}`);
       from = after;
     }
   }
