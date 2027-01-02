@@ -248,9 +248,10 @@ run('the = and the ( inside type parameters are not those of the field or the fu
 });
 
 run('a class body made of unfinished members is read in linear time', () => {
-  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n', 'a\n*', 'a:b\n*', 'a:<', 'a++\n', 'a:b<', 'a!\n', 'a=():b=>c++\n', 'a=():b=>c<d++\n', 'a=<b\n', 'a=b<<c,d\n', 'a=b<<c extends\n']) {
+  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n', 'a\n*', 'a:b\n*', 'a:<', 'a++\n', 'a:b<', 'a!\n', 'a=():b=>c++\n', 'a=():b=>c<d++\n', 'a=<b\n', 'a=b<<c,d\n', 'a=b<<c extends\n', 'a=b<<c,(', 'a=b<<c=d>\n']) {
     const started = Date.now();
-    extractFile(`class A {${piece.repeat(60000)}}`);
+    // The same length for every piece, so that the limit means the same for each.
+    extractFile(`class A {${piece.repeat(Math.ceil(200000 / piece.length))}}`);
     const ms = Date.now() - started;
     assert.ok(ms < 3000, `${JSON.stringify(piece)} took ${ms} ms`);
   }
@@ -487,7 +488,8 @@ run('a > is an operator when no < waits for it, whatever the spacing', () => {
     assert.deepStrictEqual(methods(r), ['A.run 2-3', 'A.next 4-4'], value);
   }
   for (const value of ['y as Foo<T >', 'y as Record<\n    string,\n    Foo\n  >', '<div ></div >', 'y as Foo<() => T >', 'y as Foo<<T>() => T>', 'y as Foo<<T, U>(x: T) => U>',
-    'y as Foo<<T = X>() => T>', 'y as Foo<<T extends Array<X>>() => T>', 'y as Foo<<T,\n    U>() => T>', 'y as Foo<<T extends () => void>\n    () => T>', "y as Foo<<T extends { a: '>'; b: X }>() => T>", 'y as Foo<<const T>(x: T) => T>']) {
+    'y as Foo<<T = X>() => T>', 'y as Foo<<T extends Array<X>>() => T>', 'y as Foo<<T,\n    U>() => T>', 'y as Foo<<T extends () => void>\n    () => T>', "y as Foo<<T extends { a: '>'; b: X }>() => T>", 'y as Foo<<const T>(x: T) => T>',
+    'y as Foo<<T /* a > b */ = X>() => T>', 'y as Foo<<T = X> /* it\'s */ () => T>', `y as Foo<<T = '${'x'.repeat(600)}'>() => T>`, `y as Foo<<${'T, '.repeat(300)}U>() => T>`]) {
     const r = member(`run = () => ${value}\n  other() {}`);
     assert.ok(sym(r, 'A.other'), value);
     assert.ok(!sym(r, 'A.run').refs.includes('other'), value);
