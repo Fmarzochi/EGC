@@ -1,16 +1,18 @@
 /**
  * Regression guard for crowdin.yml and the Crowdin Sync workflow.
  *
- * This repo's Crowdin project has languages registered with a region code
- * (Portuguese as pt-PT and pt-BR, Spanish as es-ES -- confirmed live via the
- * /mts API on 2026-08-02), while translations/ only has one pt/ and one es/
- * directory. %two_letters_code% collapses those region codes down to two
- * letters, which is why it must stay in crowdin.yml even though it is the
- * same placeholder that mismaps Chinese Simplified to "zh" instead of
- * "zh-CN". Switching to %locale% "fixes" zh-CN by breaking pt and es instead
- * (tested live via workflow_dispatch on 2026-08-02, reverted before merge --
- * see issue #483 and PRs #988, #991, #992, #998, #1000, #1039 for the six
- * prior fix attempts this same config has already been through).
+ * The Crowdin project targets hundreds of languages, many of them regional
+ * variants of the ones this repository ships (pt-PT and pt-BR, es-ES and
+ * twenty other es-*, fr-CA, de-AT, ar-EG and so on; confirmed live via the
+ * API on 2027-01-01, when the AI pre-translation had filled 53 of them). The
+ * translation path uses %locale%, which gives every language a folder of its
+ * own, with a languages_mapping entry for the one Crowdin language each
+ * shipped folder comes from (es-ES for es, pt-BR for pt, the code itself for
+ * the rest); a variant lands in an untracked folder the workflow drops.
+ * %two_letters_code% collapsed every variant onto the shipped folder, so the
+ * last one exported won (see issue #483 and PRs #988, #991, #992, #998,
+ * #1000 and #1039 for the earlier attempts at this config; the %locale%
+ * trial of 2026-08-02 had no mapping, which is why it broke pt and es).
  *
  * upload_translations must also stay false on both crowdin/github-action
  * steps: re-enabling it reintroduces the paragraph-duplication and
@@ -26,6 +28,10 @@ const CROWDIN_YML = path.join(__dirname, '..', '..', 'crowdin.yml');
 const SYNC_WORKFLOW = path.join(__dirname, '..', '..', '.github', 'workflows', 'crowdin-sync.yml');
 const TRANSLATIONS_DIR = path.join(__dirname, '..', '..', 'translations');
 
+// The Crowdin language each two-letter folder is exported from: the project
+// registers these two languages by region only.
+const REGION_OF_FOLDER = { es: 'es-ES', pt: 'pt-BR' };
+
 function test(name, fn) {
   try {
     fn();
@@ -38,6 +44,16 @@ function test(name, fn) {
   }
 }
 
+// The languages_mapping entries of crowdin.yml, Crowdin language to folder,
+// read the way the workflow reads them: one indented `id: folder` line each.
+function readMapping(crowdinYml) {
+  const mapping = {};
+  for (const match of crowdinYml.matchAll(/^ {8}([A-Za-z-]+): ([A-Za-z-]+)$/gm)) {
+    mapping[match[1]] = match[2];
+  }
+  return mapping;
+}
+
 function runTests() {
   console.log('\n=== Testing crowdin.yml / crowdin-sync.yml config ===\n');
 
@@ -48,23 +64,45 @@ function runTests() {
   const syncWorkflow = fs.readFileSync(SYNC_WORKFLOW, 'utf8');
   const translationDirs = fs.readdirSync(TRANSLATIONS_DIR, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
-    .map(entry => entry.name);
+    .map(entry => entry.name)
+    .sort();
 
-  if (test('crowdin.yml keeps %two_letters_code%, not %locale%', () => {
+  if (test('crowdin.yml exports by %locale%, so a regional variant never lands on a shipped folder', () => {
     assert.ok(
-      crowdinYml.includes('/translations/%two_letters_code%/README.md'),
-      'translation path must use %two_letters_code% -- %locale% breaks pt/es (region-registered in this project) even though it fixes zh-CN'
+      crowdinYml.includes('/translations/%locale%/README.md'),
+      'the translation path must use %locale%: %two_letters_code% collapses every regional variant onto the two-letter folder'
     );
     assert.ok(
-      !crowdinYml.includes('%locale%'),
-      'crowdin.yml must not reference %locale% at all'
+      !crowdinYml.includes('%two_letters_code%'),
+      'crowdin.yml must not reference %two_letters_code% at all'
     );
+    assert.ok(/languages_mapping:\s*\n\s*locale:\s*\n/.test(crowdinYml), 'the mapping must be given for the locale placeholder');
   })) passed++; else failed++;
 
-  if (test('crowdin.yml keeps the zh-CN languages_mapping entry', () => {
+  if (test('crowdin.yml maps exactly one Crowdin language onto each shipped folder', () => {
+    const mapping = readMapping(crowdinYml);
+    const folders = Object.values(mapping).sort();
+    assert.deepStrictEqual(folders, translationDirs, 'every shipped folder has one mapping entry, and no entry points elsewhere');
+    for (const [folder, language] of Object.entries(REGION_OF_FOLDER)) {
+      assert.strictEqual(mapping[language], folder, `${folder} must come from ${language}`);
+    }
+    for (const [language, folder] of Object.entries(mapping)) {
+      if (!(folder in REGION_OF_FOLDER)) assert.strictEqual(language, folder, `${folder} must come from the language of the same code`);
+    }
+  })) passed++; else failed++;
+
+  if (test('crowdin-sync.yml pre-translates the mapped Crowdin language of each shipped folder, in both steps', () => {
     assert.ok(
-      /languages_mapping:\s*\n\s*two_letters_code:\s*\n\s*zh-CN:\s*zh-CN/.test(crowdinYml),
-      'the zh-CN: zh-CN mapping under two_letters_code must stay in place'
+      syncWorkflow.includes('find translations -mindepth 1 -maxdepth 1 -type d'),
+      'the pre-translation must be limited to the languages the repository ships: adding a language is a decision, not a download'
+    );
+    const mappingReads = syncWorkflow.split('\n').filter(line => line.includes('crowdin.yml') && line.includes('from_entries'));
+    assert.strictEqual(mappingReads.length, 2, 'the engine step and the AI step both read the mapping from crowdin.yml');
+    const selections = syncWorkflow.split('\n').filter(line => line.includes('$mapping[.] // .'));
+    assert.strictEqual(selections.length, 2, 'both steps pick the mapped language of each folder, or the folder code when none is mapped');
+    assert.ok(
+      syncWorkflow.includes('if [ -z "$(git ls-files "$dir")" ]'),
+      'a language directory the repository does not track must be dropped after the download'
     );
   })) passed++; else failed++;
 
@@ -108,12 +146,12 @@ function runTests() {
     for (const unexpected of ['pt-PT', 'pt-BR', 'es-ES', 'zh']) {
       assert.ok(
         !translationDirs.includes(unexpected),
-        `translations/${unexpected}/ should not exist -- a region-coded directory here means the path placeholder regressed`
+        `translations/${unexpected}/ should not exist -- a region-coded directory here means the mapping regressed`
       );
     }
   })) passed++; else failed++;
 
-  if (test('crowdin-sync.yml names the files and only project languages in the pre-translation request, and fails loudly when it is refused', () => {
+  if (test('crowdin-sync.yml names the files and only project languages in the pre-translation request, fails loudly when it is refused, and only warns when the job is still running', () => {
     assert.ok(
       syncWorkflow.includes('fileIds: $files'),
       'the pre-translation request must carry fileIds: the API refuses a request without them, and that refusal stayed hidden behind a warning for months'
@@ -132,20 +170,20 @@ function runTests() {
     for (const [pattern, what] of [
       [/Crowdin refused GET[^\n]*\n\s+exit 1/, 'a lookup of the engine, the project or the files that the API refuses'],
       [/Pre-translation ended as \$status[^\n]*\n\s+exit 1/, 'a pre-translation that ends failed or canceled'],
-      [/did not finish within six minutes[^\n]*\n\s+exit 1/, 'a pre-translation that does not finish in time'],
     ]) {
       assert.ok(pattern.test(syncWorkflow), `${what} must fail the run, not skip with a warning`);
     }
+    // A job still running when the wait is over goes on in Crowdin by itself
+    // (the AI job took 13 and 46 minutes on 31 December and 1 January and
+    // finished both times), so the run warns and downloads what is complete
+    // instead of failing and exporting nothing.
+    for (const minutes of ['six', 'ten']) {
+      const pattern = new RegExp(`::warning::Pre-translation still \\$status after ${minutes} minutes[^\\n]*\\n\\s+fi\\n`);
+      assert.ok(pattern.test(syncWorkflow), `a pre-translation still running after ${minutes} minutes must warn and let the download run`);
+    }
+    assert.ok(!/did not finish within[^\n]*\n\s+exit 1/.test(syncWorkflow), 'a slow pre-translation must not fail the run');
     const lookups = syncWorkflow.split('\n').filter(line => line.includes('curl -sf') && line.includes("|| echo '{}'"));
     assert.deepStrictEqual(lookups, [], 'no API lookup may swallow its failure into an empty object');
-    assert.ok(
-      syncWorkflow.includes('find translations -mindepth 1 -maxdepth 1 -type d'),
-      'the pre-translation must be limited to the languages the repository ships: adding a language is a decision, not a download'
-    );
-    assert.ok(
-      syncWorkflow.includes('if [ -z "$(git ls-files "$dir")" ]'),
-      'a language directory the repository does not track must be dropped after the download'
-    );
   })) passed++; else failed++;
 
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
