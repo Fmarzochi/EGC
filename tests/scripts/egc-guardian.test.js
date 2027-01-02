@@ -775,11 +775,19 @@ async function runTests() {
   run('a comment ends at its newline',                          () => assertRedirectDenied(`echo ok # note\necho evil >${secretFile}`, 'output'));
   run('a comment inside a substitution ends at its newline',    () => assertRedirectDenied(`echo x $(echo y # note\ncat <${secretFile})`, 'input'));
   // ANSI-C quoting resolves its escapes before the shell opens the file, so
-  // a target written that way names the same file as the plain spelling.
-  run('an ANSI-C quoted target glued to an input operator',      () => assertRedirectDenied(`cat <$'${secretFile}'`, 'input'));
-  run('an ANSI-C quoted target glued to an append operator',     () => assertRedirectDenied(`echo evil >>$'${profileFile}'`, 'output'));
-  run('an ANSI-C quoted target spaced from the operator',        () => assertRedirectDenied(`echo evil > $'${profileFile}'`, 'output'));
-  run('ANSI-C escapes inside the target are resolved',           () => assertRedirectDenied(`echo evil >$'${path.join(home, '.ss')}\\x68/id_rsa'`, 'output'));
+  // a target written that way names the same file as the plain spelling. The
+  // paths go in with forward slashes: inside $'...' a backslash opens an
+  // escape, on Windows too.
+  const ansiSecretFile = secretFile.split(path.sep).join('/');
+  const ansiProfileFile = profileFile.split(path.sep).join('/');
+  run('an ANSI-C quoted target glued to an input operator',      () => assertRedirectDenied(`cat <$'${ansiSecretFile}'`, 'input'));
+  run('an ANSI-C quoted target glued to an append operator',     () => assertRedirectDenied(`echo evil >>$'${ansiProfileFile}'`, 'output'));
+  run('an ANSI-C quoted target spaced from the operator',        () => assertRedirectDenied(`echo evil > $'${ansiProfileFile}'`, 'output'));
+  run('ANSI-C escapes inside the target are resolved',           () => assertRedirectDenied(`echo evil >$'${ansiSecretFile.replace('.ssh', '.ss\\x68')}'`, 'output'));
+  run('a NUL inside ANSI-C quoting ends the target, as it ends the word in bash', () => {
+    assertRedirectDenied(`cat <$'${ansiSecretFile}\\x00.bak'`, 'input');
+    assertHardBlocking(`cat $'${ansiSecretFile}\\0.bak'`);
+  });
   run('a shell script spelled with ANSI-C escapes is a script write', () => {
     const result = validateCommand(`echo evil >$'/tmp/evil.\\x73h'`);
     assert.strictEqual(result.allowed, false, JSON.stringify(result));
