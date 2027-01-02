@@ -2,6 +2,12 @@
 
 All notable changes to EGC are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- **The target of a redirection is judged in every spelling the shell hands over**: the reader of `< file` and `> file` targets now decodes each quoting form the way the argument reader already did, so a protected file, a credential or a shell script named by a redirection meets the same refusal whatever the spelling, glued to the operator or spaced from it. Reported privately; the advisory is published with the release, with credit to the reporter. Five cases pin it.
+
 ## [1.1.26] - 2026-12-24
 
 ### Added
