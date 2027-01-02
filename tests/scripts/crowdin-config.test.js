@@ -177,8 +177,9 @@ function runTests() {
     // (the AI job took 13 and 46 minutes on 31 December and 1 January and
     // finished both times), so the run warns and downloads what is complete
     // instead of failing and exporting nothing.
+    // The line ending is left open: a Windows checkout writes CRLF.
     for (const minutes of ['six', 'ten']) {
-      const pattern = new RegExp(`::warning::Pre-translation still \\$status after ${minutes} minutes[^\\n]*\\n\\s+fi\\n`);
+      const pattern = new RegExp(`::warning::Pre-translation still \\$status after ${minutes} minutes[^\\n]*\\n\\s+fi\\r?\\n`);
       assert.ok(pattern.test(syncWorkflow), `a pre-translation still running after ${minutes} minutes must warn and let the download run`);
     }
     assert.ok(!/did not finish within[^\n]*\n\s+exit 1/.test(syncWorkflow), 'a slow pre-translation must not fail the run');
