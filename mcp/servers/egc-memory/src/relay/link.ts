@@ -69,20 +69,22 @@ export function openWebSocketLink(options: LinkOptions, events: LinkEvents): Cen
   };
   const livenessMs = options.livenessMs ?? LIVENESS_MS;
   // The monotonic clock: a step of the wall clock is neither silence nor news.
+  // The verdict of the watchdog takes two ticks in a row that see the silence:
+  // when this process stood still (a loaded machine, a laptop that slept), the
+  // first tick after the stall runs before what the central sent meanwhile is
+  // read from the socket, and a frame read between the two ticks clears the
+  // count.
   let lastHeard = performance.now();
+  let silentTicks = 0;
   const heard = (): void => {
     lastHeard = performance.now();
+    silentTicks = 0;
   };
   socket.on('open', heard);
   socket.on('ping', heard);
   socket.on('pong', heard);
   // A handshake that never completes is silence too: a socket still
-  // connecting after the window is terminated like an open one. The verdict
-  // takes two ticks in a row that see the silence: when this process stood
-  // still (a loaded machine, a laptop that slept), the first tick after the
-  // stall runs before what the central sent meanwhile is read from the socket,
-  // and a frame read between the two ticks clears the count.
-  let silentTicks = 0;
+  // connecting after the window is terminated like an open one.
   const watchdog = setInterval(() => {
     if (socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) return;
     const silence = performance.now() - lastHeard;

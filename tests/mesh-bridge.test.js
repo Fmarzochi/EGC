@@ -347,9 +347,14 @@ async function runTests() {
       const bridgeJ = bridgeFor(j, { central: `ws://127.0.0.1:${lively.port}`, livenessMs: 400, presenceMs: 60_000, log: line => heard.push(line) });
       bridgeJ.start();
       await until(() => bridgeJ.connected, 'J to connect to the central that pings');
+      // Two stalls closer than one tick of the watchdog: the pings read between
+      // them clear the count, so the tick after the second stall is a first
+      // sighting of silence again, not the second.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+      await new Promise(resolve => setTimeout(resolve, 10));
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
       await new Promise(resolve => setTimeout(resolve, 400));
-      assert.ok(bridgeJ.connected, 'the bridge stays connected after the stall');
+      assert.ok(bridgeJ.connected, 'the bridge stays connected after the stalls');
       assert.ok(!heard.some(line => line.includes('taken as lost')), `no liveness notice after a stall of the process: ${heard.join(' | ')}`);
       await bridgeJ.stop();
       await lively.close();
