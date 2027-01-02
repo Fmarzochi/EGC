@@ -205,23 +205,29 @@ export function extractFile(source: string): ExtractResult {
     return isOpen(toks[k]) ? close(k) + 1 : k + 1;
   };
 
+  // Where the return type that starts at from ends, and the body that opens there, -1 for none.
+  const returnTypeEnd = (from: number, limit: number): { body: number; end: number } => {
+    let at = from;
+    while (at < limit) {
+      if (isP(toks[at], ';')) return { body: -1, end: at };
+      // A { where the type still runs on opens an object type and not the body.
+      if (isP(toks[at], '{') && !runsOn(at - 1, true)) return { body: at, end: close(at) };
+      if (startsMember(at, true)) return { body: -1, end: at - 1 };
+      at = nextInType(at, limit);
+    }
+    return { body: -1, end: limit - 1 };
+  };
+
   // What follows a parameter list: an optional return type, then a body or nothing (an overload, an
   // abstract method). end is the last token of it all, and body is -1 when there is none.
   const readBody = (from: number, limit: number): { body: number; end: number } => {
-    if (isP(toks[from], ':')) {
-      let at = from + 1;
-      while (at < limit) {
-        if (isP(toks[at], ';')) return { body: -1, end: at };
-        // A { where the type still runs on opens an object type and not the body.
-        if (isP(toks[at], '{') && !runsOn(at - 1, true)) return { body: at, end: close(at) };
-        if (startsMember(at, true)) return { body: -1, end: at - 1 };
-        at = nextInType(at, limit);
-      }
-      return { body: -1, end: limit - 1 };
-    }
+    if (isP(toks[from], ':')) return returnTypeEnd(from + 1, limit);
     if (from < limit && isP(toks[from], '{')) return { body: from, end: close(from) };
     return { body: -1, end: from < limit && isP(toks[from], ';') ? from : from - 1 };
   };
+
+  // The token after the one at k in a value: bracketed groups are hopped over.
+  const nextInValue = (k: number): number => (isOpen(toks[k]) ? close(k) + 1 : k + 1);
 
   // The field whose type or value starts at from, its : or =. end is its last token, and eq the = before
   // its value, -1 when it has none.
@@ -231,12 +237,8 @@ export function extractFile(source: string): ExtractResult {
     while (at < limit) {
       if (isP(toks[at], ';')) return { eq, end: at };
       if (startsMember(at, eq < 0)) return { eq, end: at - 1 };
-      if (eq >= 0) {
-        at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
-      } else {
-        if (isP(toks[at], '=') && !isArrow(at)) eq = at;
-        at = nextInType(at, limit);
-      }
+      if (eq < 0 && isP(toks[at], '=') && !isArrow(at)) eq = at;
+      at = eq < 0 ? nextInType(at, limit) : nextInValue(at);
     }
     return { eq, end: limit - 1 };
   };
