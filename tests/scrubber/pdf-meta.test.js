@@ -140,6 +140,19 @@ check('inspectPdf reports partial and suspicious honestly', () => {
   assert.strictEqual(clean.suspicious, false);
 });
 
+check('blanks a closed metadata literal string containing the text endobj', () => {
+  const buf = pdfWithInfo('/Author (Jane endobj Doe) /Title (Report)');
+  const r = cleanPdf(buf);
+  assert.ok(r.removed.includes('pdf:Author'));
+  assert.ok(r.removed.includes('pdf:Title'));
+  assert.strictEqual(r.cleaned.length, buf.length);
+  const text = r.cleaned.toString('latin1');
+  assert.ok(!text.includes('Jane'));
+  assert.ok(!text.includes('Doe'));
+  assert.ok(!text.includes('Report'));
+  assert.strictEqual(inspectPdf(r.cleaned).suspicious, false);
+});
+
 check('unclosed literal string in Info never corrupts following objects or streams', () => {
   const streamObj = '2 0 obj\n<< /Length 14 >>\nstream\nIMPORTANT)DATA\nendstream\nendobj\n';
   const buf = pdfWithInfo('/Title (unclosed', streamObj);

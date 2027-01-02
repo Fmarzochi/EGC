@@ -100,19 +100,115 @@ function infoTargets(buf) {
   return targets;
 }
 
+const END_OBJ = Buffer.from('endobj', 'latin1');
+const XREF_KW = Buffer.from('xref', 'latin1');
+const TRAILER_KW = Buffer.from('trailer', 'latin1');
+const EOF_KW = Buffer.from('%%EOF', 'latin1');
+const OBJ_KW = Buffer.from('obj', 'latin1');
+
+function isDigit(byte) {
+  return byte >= 0x30 && byte <= 0x39;
+}
+
+function matchesTokenAt(bytes, pos, token) {
+  if (pos + token.length > bytes.length) return false;
+  for (let i = 0; i < token.length; i += 1) {
+    if (bytes[pos + i] !== token[i]) return false;
+  }
+  const after = pos + token.length;
+  return after === bytes.length || isWhitespace(bytes[after]);
+}
+
+// True when `pos` begins an indirect object header (`N G obj`) at a line start.
+function isObjectHeaderAt(bytes, pos) {
+  let i = pos;
+  if (i >= bytes.length || !isDigit(bytes[i])) return false;
+  while (i < bytes.length && isDigit(bytes[i])) i += 1;
+  if (bytes[i] !== SPACE) return false;
+  i += 1;
+  if (i >= bytes.length || !isDigit(bytes[i])) return false;
+  while (i < bytes.length && isDigit(bytes[i])) i += 1;
+  if (bytes[i] !== SPACE) return false;
+  return matchesTokenAt(bytes, i + 1, OBJ_KW);
+}
+
+// True when `pos` starts a top-level PDF section after a line break (`N G obj`,
+// `xref`, `trailer`, or `%%EOF`), used to stop string scanning on unclosed
+// strings before they can consume subsequent objects or streams.
+function isTopLevelBoundary(bytes, pos) {
+  if (pos <= 0 || (bytes[pos - 1] !== 0x0a && bytes[pos - 1] !== 0x0d)) return false;
+  return isObjectHeaderAt(bytes, pos)
+    || matchesTokenAt(bytes, pos, XREF_KW)
+    || matchesTokenAt(bytes, pos, TRAILER_KW)
+    || matchesTokenAt(bytes, pos, EOF_KW);
+}
+
+// Advance past a closed PDF literal string `( ... )`, returning the offset
+// after `)`, or -1 if the string is unclosed before a top-level boundary/EOF.
+function skipClosedLiteral(bytes, open) {
+  let depth = 1;
+  let i = open + 1;
+  while (i < bytes.length && depth > 0) {
+    if (i > open + 1 && isTopLevelBoundary(bytes, i)) return -1;
+    const byte = bytes[i];
+    if (byte === BACKSLASH) { i += 2; continue; }
+    if (byte === LPAREN) depth += 1;
+    else if (byte === RPAREN) { depth -= 1; if (depth === 0) return i + 1; }
+    i += 1;
+  }
+  return -1;
+}
+
+// Advance past a closed PDF hex string `< ... >`, returning the offset after
+// `>`, or -1 if unclosed before a top-level boundary/EOF.
+function skipClosedHex(bytes, open) {
+  let i = open + 1;
+  while (i < bytes.length) {
+    if (i > open + 1 && isTopLevelBoundary(bytes, i)) return -1;
+    if (bytes[i] === RANGLE) return i + 1;
+    i += 1;
+  }
+  return -1;
+}
+
+// Locate the end of an object starting after `num gen obj`, skipping closed
+// literal/hex strings so `endobj` inside a string value does not truncate the
+// object prematurely. Unclosed strings are not skipped so subsequent objects
+// and streams remain protected.
+function findObjectEnd(bytes, bodyStart) {
+  let i = bodyStart;
+  while (i < bytes.length) {
+    const byte = bytes[i];
+    if (byte === LPAREN) {
+      const closed = skipClosedLiteral(bytes, i);
+      i = closed > 0 ? closed : i + 1;
+      continue;
+    }
+    if (byte === LANGLE && bytes[i + 1] !== LANGLE) {
+      const closed = skipClosedHex(bytes, i);
+      i = closed > 0 ? closed : i + 1;
+      continue;
+    }
+    if ((i === bodyStart || isWhitespace(bytes[i - 1])) && matchesTokenAt(bytes, i, END_OBJ)) {
+      return i + END_OBJ.length;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 // The byte range [start, end) of `num gen obj ... endobj`, requiring a real
 // delimiter before the header so `1 0 obj` never matches inside `11 0 obj`.
 function findObject(bytes, num, gen) {
   const header = Buffer.from(`${num} ${gen} obj`, 'latin1');
-  const endKw = Buffer.from('endobj', 'latin1');
   let from = 0;
   for (;;) {
     const start = bytes.indexOf(header, from);
     if (start < 0) return null;
     if (start === 0 || isWhitespace(bytes[start - 1])) {
-      const end = bytes.indexOf(endKw, start + header.length);
+      const end = findObjectEnd(bytes, start + header.length);
       if (end < 0) return null;
-      return [start, end + endKw.length];
+      return [start, end];
     }
     from = start + header.length;
   }
