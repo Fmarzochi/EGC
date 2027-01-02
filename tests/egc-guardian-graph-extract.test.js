@@ -481,5 +481,37 @@ run('a field that is an arrow with a block body ends at the brace of the body', 
   assert.ok(sym(product, 'A.run').refs.includes('b'));
 });
 
+run('a > is an operator when no < waits for it, whatever the spacing', () => {
+  for (const value of ['count>', 'count >', 'i < n && count >', 'i <= n && count >', '(i < n) + count >', 'i << 2 && count >']) {
+    const r = member(`run = () => ${value}\n    threshold;`);
+    assert.deepStrictEqual(methods(r), ['A.run 2-3', 'A.next 4-4'], value);
+  }
+  for (const value of ['y as Foo<T >', 'y as Record<\n    string,\n    Foo\n  >', '<div ></div >', 'y as Foo<() => T >']) {
+    const r = member(`run = () => ${value}\n  other() {}`);
+    assert.ok(sym(r, 'A.other'), value);
+    assert.ok(!sym(r, 'A.run').refs.includes('other'), value);
+  }
+});
+
+run('a private name spelled like a keyword ends its line', () => {
+  for (const name of ['#class', '#function']) {
+    const r = member(`run = () => this.${name}\n  other() {}`);
+    assert.deepStrictEqual(methods(r), ['A.run 2-2', 'A.other 3-3', 'A.next 4-4'], name);
+  }
+});
+
+run('only the body of the arrow that is the whole value ends a field', () => {
+  for (const value of ['(): () => { value: string } => {\n    work();\n  }', '(): { a: 1 } | null => {\n    work();\n  }', '(): () => { a: 1 } | null => {\n    work();\n  }']) {
+    const r = member(`run = ${value}\n  *gen() {}`);
+    assert.ok(sym(r, 'A.run').refs.includes('work'), value);
+    assert.ok(sym(r, 'A.gen'), value);
+  }
+  for (const value of ['() => flag ? () => { work(); } : fallback', '() => cond ? item => { work(); } : fallback', 'flag ? () => {\n  } : fallback']) {
+    const r = member(`run = ${value};`);
+    assert.deepStrictEqual(methods(r).at(-1), `A.next ${3 + value.split('\n').length - 1}-${3 + value.split('\n').length - 1}`, value);
+    if (value.startsWith('()')) assert.ok(sym(r, 'A.run').refs.includes('fallback'), value);
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
