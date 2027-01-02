@@ -26,6 +26,8 @@ const DECL_MODIFIERS = new Set(['declare', 'abstract', 'async']);
 const CONTINUATION = new Set(['=', '+', '-', '*', '/', '%', '&', '|', '^', '?', ':', ',', '.', '<', '>', '!', '~', '(', '[', '{']);
 // Words that carry a value on from the line before. as, satisfies, is and extends do not: a line break ends the expression or the type there.
 const INFIX_WORDS = new Set(['in', 'instanceof']);
+// The name of a function or class expression may follow each of these on the next line.
+const NAMED_EXPRESSIONS = new Set(['function', 'class']);
 // A type follows each of these, so a { after one opens an object type.
 const TYPE_OPERATORS = new Set(['keyof', 'typeof', 'readonly', 'infer', 'unique', 'is', 'extends', 'asserts', 'new', 'in']);
 const NON_REF = new Set([
@@ -169,10 +171,11 @@ export function extractFile(source: string): ExtractResult {
   // True when the code up to the token at k needs more after it, on the next line too.
   const runsOn = (k: number, inType: boolean): boolean => {
     const tk = toks[k];
-    if (isP(tk, '>')) return endsArrow(k);
+    if (isP(tk, '>')) return endsArrow(k) || (!inType && tk.ctl === true);
     if (tk.t === 'p') return CONTINUATION.has(tk.v) && (inType || !endsPostfix(k));
     if (tk.t !== 'id') return false;
     if (inType) return TYPE_OPERATORS.has(tk.v);
+    if (NAMED_EXPRESSIONS.has(tk.v)) return !isP(toks[k - 1], '.');
     // At the end of a line void is a type, as in `x = y as void`.
     return tk.v === 'as' || tk.v === 'satisfies' || (tk.v !== 'void' && REGEX_AFTER_KEYWORD.has(tk.v));
   };
@@ -229,6 +232,14 @@ export function extractFile(source: string): ExtractResult {
   // The token after the one at k in a value: bracketed groups are hopped over.
   const nextInValue = (k: number): number => (isOpen(toks[k]) ? close(k) + 1 : k + 1);
 
+  // The last token of an arrow whose block body opens at k, -1 when no such body opens there. No operator
+  // continues one, so it ends the value it is in.
+  const arrowBodyEnd = (k: number): number => {
+    if (!isP(toks[k], '{') || !endsArrow(k - 1)) return -1;
+    const brace = close(k);
+    return isP(toks[brace + 1], ';') ? brace + 1 : brace;
+  };
+
   // The field whose type or value starts at from, its : or =. end is its last token, and eq the = before
   // its value, -1 when it has none.
   const readField = (from: number, limit: number): { eq: number; end: number } => {
@@ -238,6 +249,8 @@ export function extractFile(source: string): ExtractResult {
       if (isP(toks[at], ';')) return { eq, end: at };
       if (startsMember(at, eq < 0)) return { eq, end: at - 1 };
       if (eq < 0 && isP(toks[at], '=') && !isArrow(at)) eq = at;
+      const bodyEnd = eq < 0 ? -1 : arrowBodyEnd(at);
+      if (bodyEnd >= 0) return { eq, end: bodyEnd };
       at = eq < 0 ? nextInType(at, limit) : nextInValue(at);
     }
     return { eq, end: limit - 1 };

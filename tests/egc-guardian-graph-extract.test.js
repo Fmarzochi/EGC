@@ -444,5 +444,42 @@ run('a nested pattern that binds a hundred thousand names does not overflow the 
   assert.ok(r.symbols.length > 0, 'the names are still bound');
 });
 
+const member = (field) => extractFile(`class A {\n  ${field}\n  next() {}\n}\n`);
+const methods = (r) => r.symbols.filter(s => s.kind === 'method').map(s => `${s.name} ${s.startLine}-${s.endLine}`);
+
+run('a > or >> that ends a line of a field value carries it on, and one that closes type arguments does not', () => {
+  for (const op of ['>', '>>', '>>>']) {
+    const r = member(`run = () => count ${op}\n    threshold;`);
+    assert.deepStrictEqual(methods(r), ['A.run 2-3', 'A.next 4-4'], op);
+    assert.ok(sym(r, 'A.run').refs.includes('threshold'), op);
+  }
+  for (const value of ['y as Foo<T>', 'y as Foo<Bar<T>>', '<div></div>']) {
+    assert.deepStrictEqual(methods(member(`run = () => ${value}\n  other() {}`)), ['A.run 2-2', 'A.other 3-3', 'A.next 4-4'], value);
+  }
+});
+
+run('the name of a function or class expression on the next line stays in the field', () => {
+  const fn = member('run = function\n    named() {\n      helper();\n    };');
+  assert.deepStrictEqual(methods(fn), ['A.run 2-5', 'A.next 6-6']);
+  assert.ok(sym(fn, 'A.run').refs.includes('helper'));
+  const cls = member('run = () => class\n    Named {};');
+  assert.deepStrictEqual(methods(cls), ['A.run 2-3', 'A.next 4-4']);
+});
+
+run('a field that is an arrow with a block body ends at the brace of the body', () => {
+  for (const follower of ['*gen() { yield work(); }', 'in() {}', '[Symbol.iterator]() {}']) {
+    for (const head of ['() => {', 'async x => {', '(x): void => {']) {
+      const r = member(`run = ${head}\n    helper();\n  }\n  ${follower}`);
+      assert.strictEqual(sym(r, 'A.run').endLine, 4, `${head} ${follower}`);
+      assert.ok(!sym(r, 'A.run').refs.includes('work'), `${head} ${follower}`);
+    }
+  }
+  assert.ok(sym(member('run = () => {\n  }\n  *gen() {}'), 'A.gen'), 'the generator is a member');
+  // A value that is no block still runs on, and a property named class or function is a value.
+  assert.deepStrictEqual(methods(member('run = () => Token.class\n  other() {}')), ['A.run 2-2', 'A.other 3-3', 'A.next 4-4']);
+  const product = member('run = () => a\n    * b(1);');
+  assert.ok(sym(product, 'A.run').refs.includes('b'));
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

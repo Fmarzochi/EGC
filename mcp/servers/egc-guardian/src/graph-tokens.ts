@@ -1,7 +1,8 @@
 // The tokens of a JavaScript or TypeScript source: what graph-extract.ts reads declarations from.
 
 // ctl marks a ) that closes the head of if, for, while or with, and a } that closes a block
-// (not an object literal): a regex literal may follow either.
+// (not an object literal): a regex literal may follow either. It also marks a > that follows a space:
+// that one is an operator, and does not close type arguments.
 export interface Tok { t: 'id' | 'str' | 'lit' | 'p'; v: string; line: number; ctl?: boolean }
 
 export const REGEX_AFTER_KEYWORD = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
@@ -145,6 +146,10 @@ export function tokenize(src: string): Tok[] {
       parens.push(prev?.t === 'id' && CONTROL_HEAD.has(prev.v));
     } else if (c === ')') {
       tk.ctl = parens.pop() === true;
+    } else if (c === '>') {
+      // The rest of a >> or >>> is what its first > is.
+      const before = src[i - 1];
+      tk.ctl = before === ' ' || before === '\t' || (before === '>' && toks.at(-1)?.ctl === true);
     } else if (c === '{') {
       openBrace();
     } else if (c === '}') {
