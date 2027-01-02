@@ -76,13 +76,17 @@ jobs:
           supported=$(jq -c '.data[0].data.supportedLanguagePairs.en // []' "$response")
           crowdin_get "projects/${CROWDIN_PROJECT_ID}"
           targets=$(jq -c '.data.targetLanguageIds // []' "$response")
-          # Only the languages this repository ships are translated: a language
-          # the panel targets but translations/ does not carry is a decision to
-          # add it, not a sync. pt-PT and pt-BR map to pt, es-ES to es.
+          # Only the languages this repository ships are translated, one Crowdin
+          # language per folder, the one crowdin.yml exports there (es-ES for es,
+          # pt-BR for pt, the code itself for the rest): a language the panel
+          # targets but translations/ does not carry is a decision to add it, not
+          # a sync, and a regional variant of a shipped language is not a folder.
           shipped=$(find translations -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | jq -R . | jq -sc .)
-          language_ids=$(jq -cn --argjson supported "$supported" --argjson targets "$targets" --argjson shipped "$shipped" \
-            '[($targets - ($targets - $supported))[] | select((. as $id | $shipped | index($id)) != null or ((split("-")[0]) as $two | $shipped | index($two)) != null)]')
+          mapping=$(grep -E '^ {8}[A-Za-z-]+: [A-Za-z-]+$' crowdin.yml | jq -Rn '[inputs | gsub("^ +"; "") | split(": ") | {key: .[1], value: .[0]}] | from_entries')
+          language_ids=$(jq -cn --argjson supported "$supported" --argjson targets "$targets" --argjson shipped "$shipped" --argjson mapping "$mapping" \
+            '[$shipped[] | $mapping[.] // . | select(. as $id | ($targets | index($id)) != null and ($supported | index($id)) != null)]')
           echo "Shipped languages: $shipped"
+          echo "Crowdin language per folder: $mapping"
           crowdin_get "projects/${CROWDIN_PROJECT_ID}/files?limit=500"
           file_ids=$(jq -c '[.data[].data.id]' "$response")
           echo "Project target languages: $targets"
@@ -106,6 +110,11 @@ jobs:
           echo "pre_id=${pre_id}" >> "$GITHUB_OUTPUT"
           echo "skipped=false" >> "$GITHUB_OUTPUT"
 
+      # A pre-translation that Crowdin ends as failed or canceled fails the
+      # run. One that is still running when the wait is over goes on in
+      # Crowdin by itself: the run says so and moves on to the download, which
+      # exports only the files already complete, and the next sync exports
+      # what the job finished in the meantime.
       - name: Wait for pre-translation to finish
         if: steps.pretranslate.outputs.skipped != 'true'
         env:
@@ -129,18 +138,18 @@ jobs:
             sleep 10
           done
           if [ "$status" != "finished" ]; then
-            echo "::error::Pre-translation did not finish within six minutes (last status: $status)."
-            exit 1
+            echo "::warning::Pre-translation still $status after six minutes; it goes on in Crowdin, and the next sync exports what it finished."
           fi
 
       # The memory engine only suggests what the global translation memory
       # already holds, so it leaves strings behind and skips the languages it
       # does not cover, and the download below withholds every file that is
       # not fully translated. An AI prompt of the account finishes the job for
-      # every language the repository ships. A prompt whose provider is a
-      # Crowdin app (custom_ai) has no model of its own and does not count.
-      # Without a usable prompt the step says so and the run goes on with
-      # what the engine did; a refused request fails the run.
+      # the one Crowdin language of every folder the repository ships. A
+      # prompt whose provider is a Crowdin app (custom_ai) has no model of its
+      # own and does not count. Without a usable prompt the step says so and
+      # the run goes on with what the engine did; a refused request fails the
+      # run.
       - name: Pre-translate via AI
         id: ai-pretranslate
         env:
@@ -174,8 +183,9 @@ jobs:
           crowdin_get "projects/${CROWDIN_PROJECT_ID}"
           targets=$(jq -c '.data.targetLanguageIds // []' "$response")
           shipped=$(find translations -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | jq -R . | jq -sc .)
-          language_ids=$(jq -cn --argjson targets "$targets" --argjson shipped "$shipped" \
-            '[$targets[] | select((. as $id | $shipped | index($id)) != null or ((split("-")[0]) as $two | $shipped | index($two)) != null)]')
+          mapping=$(grep -E '^ {8}[A-Za-z-]+: [A-Za-z-]+$' crowdin.yml | jq -Rn '[inputs | gsub("^ +"; "") | split(": ") | {key: .[1], value: .[0]}] | from_entries')
+          language_ids=$(jq -cn --argjson targets "$targets" --argjson shipped "$shipped" --argjson mapping "$mapping" \
+            '[$shipped[] | $mapping[.] // . | select(. as $id | ($targets | index($id)) != null)]')
           crowdin_get "projects/${CROWDIN_PROJECT_ID}/files?limit=500"
           file_ids=$(jq -c '[.data[].data.id]' "$response")
           echo "Languages for the AI pre-translation: $language_ids"
@@ -220,8 +230,7 @@ jobs:
             sleep 10
           done
           if [ "$status" != "finished" ]; then
-            echo "::error::Pre-translation did not finish within ten minutes (last status: $status)."
-            exit 1
+            echo "::warning::Pre-translation still $status after ten minutes; it goes on in Crowdin, and the next sync exports what it finished."
           fi
 
       - name: Download translations
@@ -239,9 +248,10 @@ jobs:
           CROWDIN_PROJECT_ID: ${{ secrets.CROWDIN_PROJECT_ID }}
           CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
 
-      # Crowdin resolves %two_letters_code% for Chinese Simplified to "zh", but the
-      # canonical path in this repo is zh-CN. The action/CLI expose no download
-      # language mapping, so the folder is normalized here before opening the PR.
+      # crowdin.yml maps the one Crowdin language of each shipped folder onto
+      # that folder; every other language, the regional variants included,
+      # lands in a folder of its own, which the cleanup below drops. The zh
+      # rename stays for an export made with the older placeholder.
       - name: Normalize Chinese Simplified path and open PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

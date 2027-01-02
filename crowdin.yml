@@ -6,7 +6,18 @@ base_path: "."
 
 files:
   - source: /README.md
-    translation: /translations/%two_letters_code%/README.md
+    translation: /translations/%locale%/README.md
     languages_mapping:
-      two_letters_code:
+      locale:
+        ar: ar
+        de: de
+        es-ES: es
+        fr: fr
+        hi: hi
+        it: it
+        ja: ja
+        ko: ko
+        pt-BR: pt
+        ru: ru
+        tr: tr
         zh-CN: zh-CN
