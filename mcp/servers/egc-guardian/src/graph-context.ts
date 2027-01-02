@@ -19,7 +19,7 @@ export interface ContextDeps {
   openStore?: (dbPath: string) => Promise<GraphStore>;
 }
 
-const unavailable = (reason: string): Record<string, unknown> => ({ status: 'unavailable', reason });
+export const unavailable = (reason: string): Record<string, unknown> => ({ status: 'unavailable', reason });
 
 export function resolveRoot(projectPath: string | undefined): { root: string } | { reason: string } {
   let root: string;
@@ -91,11 +91,14 @@ async function buildAndLoad(
   return locked.ran ? locked.value : null;
 }
 
-export async function buildRelevantContext(
-  prompt: string,
+export interface ProjectGraph { root: string; build: BuildResult; data: GraphData; audit: NonNullable<ContextDeps['audit']> }
+
+// Every reader of the graph comes through here: the root checks, the lock, the
+// build and its audit event, and every failure turned into an unavailable answer.
+export async function withProjectGraph(
   projectPath: string | undefined,
-  budgetTokens: number | undefined,
-  deps: ContextDeps = {}
+  deps: ContextDeps,
+  answer: (graph: ProjectGraph) => Promise<Record<string, unknown>> | Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const resolved = resolveRoot(projectPath);
   if ('reason' in resolved) return unavailable(resolved.reason);
@@ -111,7 +114,21 @@ export async function buildRelevantContext(
     }
     const { build, data } = loaded;
     audit('GRAPH_BUILD', { status: build.status, files: build.files, refreshed: build.refreshed, removed: build.removed, failed: build.failed, build_ms: build.buildMs });
+    return await answer({ root, build, data, audit });
+  } catch (err) {
+    const reason = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+    audit('GRAPH_ERROR', { reason });
+    return unavailable(reason);
+  }
+}
 
+export async function buildRelevantContext(
+  prompt: string,
+  projectPath: string | undefined,
+  budgetTokens: number | undefined,
+  deps: ContextDeps = {}
+): Promise<Record<string, unknown>> {
+  return withProjectGraph(projectPath, deps, async ({ root, build, data, audit }) => {
     const result = await queryGraph(prompt, data, {
       budgetTokens,
       // Only the few files a snippet is cut from reach the full check.
@@ -134,9 +151,5 @@ export async function buildRelevantContext(
       dropped: result.dropped,
       graph: { files: data.files.length, refreshed: build.refreshed, build_ms: build.buildMs, build: 'ran' }
     };
-  } catch (err) {
-    const reason = (err instanceof Error ? err.message : String(err)).slice(0, 200);
-    audit('GRAPH_ERROR', { reason });
-    return unavailable(reason);
-  }
+  });
 }

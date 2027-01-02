@@ -397,12 +397,16 @@ function addRefEdges(ctx: EdgeContext, file: string, bindingTarget: Map<string, 
   }
 }
 
-export function computeEdges(data: Pick<GraphData, 'files' | 'symbols' | 'imports'>): EdgeRow[] {
-  const ctx: EdgeContext = {
+function edgeContext(data: Pick<GraphData, 'files' | 'symbols' | 'imports'>): EdgeContext {
+  return {
     fileSet: new Set(data.files.map(f => f.path)),
     byFile: groupByFile(data.symbols),
     importsByFile: groupByFile(data.imports)
   };
+}
+
+export function computeEdges(data: Pick<GraphData, 'files' | 'symbols' | 'imports'>): EdgeRow[] {
+  const ctx = edgeContext(data);
   const edges = new Map<string, EdgeRow>();
   const add: AddEdge = (src, dst, kind) => {
     if (src !== dst) edges.set(`${kind}|${src}|${dst}`, { src, dst, kind });
@@ -411,6 +415,25 @@ export function computeEdges(data: Pick<GraphData, 'files' | 'symbols' | 'import
     addRefEdges(ctx, file.path, bindImports(ctx, file.path, add), add);
   }
   return [...edges.values()];
+}
+
+// What an import names: the symbol when it is known (through re-exports too), the file when it is not.
+// `imported` is null for an import that binds nothing (import './x').
+export interface ImportLink { file: string; target: string; imported: string | null; reexport: boolean }
+
+export function resolveImports(data: Pick<GraphData, 'files' | 'symbols' | 'imports'>): ImportLink[] {
+  const ctx = edgeContext(data);
+  const links: ImportLink[] = [];
+  for (const im of data.imports) {
+    const target = resolveSpecifier(im.file, im.specifier, ctx.fileSet);
+    if (!target || target === im.file) continue;
+    const link = (imported: string | null, symbol: string | null): void => {
+      links.push({ file: im.file, target: symbol ?? `f:${target}`, imported, reexport: im.reexport });
+    };
+    if (im.bindings.length === 0) link(null, null);
+    for (const b of im.bindings) link(b.imported, b.imported === '*' ? null : findExport(ctx, target, b.imported, 0));
+  }
+  return links;
 }
 
 export async function walkFiles(
