@@ -157,18 +157,23 @@ function ansiCEscape(text: string, at: number): { value: string; length: number 
 }
 
 // The `$'...'` span whose quote opens at `start`: its value with the escapes
-// resolved, and the index past the closing quote.
+// resolved, and the index past the closing quote. Bash keeps the word as a
+// C string, so an escape that stands for NUL ends the value: what follows
+// it inside the quotes is read past and dropped, as bash drops it, and the
+// path judged is the one the shell opens.
 export function readAnsiC(token: string, start: number): { value: string; end: number } {
   let value = '';
+  let ended = false;
   let i = start + 1;
   while (i < token.length && token[i] !== "'") {
     if (token[i] !== '\\') {
-      value += token[i];
+      if (!ended) value += token[i];
       i += 1;
       continue;
     }
     const escape = ansiCEscape(token, i + 1);
-    value += escape.value;
+    if (escape.value === '\0') ended = true;
+    else if (!ended) value += escape.value;
     i += 1 + escape.length;
   }
   return { value, end: Math.min(i + 1, token.length) };
@@ -464,7 +469,8 @@ export function stripTrailingComment(command: string): string {
 }
 
 // The word at `start`, leading blanks skipped, up to the next unquoted blank
-// or shell metacharacter: as typed, and as the shell would hand it over.
+// or shell metacharacter: as typed, and as the shell would hand it over,
+// ANSI-C quoting decoded as unquoteWord decodes it for an argument.
 function readWord(command: string, start: number): ShellWord {
   let i = start;
   while (i < command.length && (command[i] === ' ' || command[i] === '\t')) i += 1;
@@ -472,7 +478,11 @@ function readWord(command: string, start: number): ShellWord {
   let value = '';
   while (i < command.length && !WORD_BREAKS.has(command[i])) {
     const ch = command[i];
-    if (ch === '"' || ch === "'") {
+    if (ch === '$' && command[i + 1] === "'") {
+      const ansi = readAnsiC(command, i + 1);
+      value += ansi.value;
+      i = ansi.end;
+    } else if (ch === '"' || ch === "'") {
       const quoted = readQuoted(command, i);
       value += quoted.value;
       i = quoted.end;

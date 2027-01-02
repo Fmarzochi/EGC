@@ -77,6 +77,7 @@ class OllamaProvider(LLMProvider):
         self,
         base_url: str | None = None,
         default_model: str | None = None,
+        **kwargs: Any,
     ) -> None:
         self.base_url = base_url or os.environ.get(
             "OLLAMA_BASE_URL", "http://localhost:11434"

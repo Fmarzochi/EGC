@@ -35,7 +35,7 @@ from llm.core.redact import redact_secrets
 class ClaudeProvider(LLMProvider):
     provider_type = ProviderType.CLAUDE
 
-    def __init__(self, api_key: str | None = None, base_url: str | None = None) -> None:
+    def __init__(self, api_key: str | None = None, base_url: str | None = None, **kwargs: Any) -> None:
         if not _ANTHROPIC_AVAILABLE:
             raise ImportError(
                 "anthropic package is required to use ClaudeProvider. "

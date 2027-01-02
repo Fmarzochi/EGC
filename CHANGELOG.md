@@ -6,6 +6,7 @@ All notable changes to EGC are documented here.
 
 ### Fixed
 
+- **The target of a redirection is judged in every spelling the shell hands over**: the reader of `< file` and `> file` targets now decodes each quoting form the way the argument reader already did, so a protected file, a credential or a shell script named by a redirection meets the same refusal whatever the spelling, glued to the operator or spaced from it. Reported privately; the advisory is published with the release, with credit to the reporter. Five cases pin it.
 - **The code graph reads class members and return types as they are written**: a generic method (`run<T>()`) was missing, a field that holds a function (`run = async () => {}`) was named `async`, a field that calls one (`x = make(1)`) was read as a method `make` that hid the next member, and a method or a function whose return type has a brace (`run(): { a: number } {`) ended on its first line, so its snippet was one line long and the references in its body were lost. `orchestrate_task` and `rank_files` read the corrected symbols. The graph of each project is rebuilt once, on the first call after the update (#2356).
 
 ## [1.1.26] - 2026-12-24

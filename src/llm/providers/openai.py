@@ -36,7 +36,7 @@ from llm.core.tool_arguments import parse_tool_arguments
 class OpenAIProvider(LLMProvider):
     provider_type = ProviderType.OPENAI
 
-    def __init__(self, api_key: str | None = None, base_url: str | None = None) -> None:
+    def __init__(self, api_key: str | None = None, base_url: str | None = None, **kwargs: Any) -> None:
         if not _OPENAI_AVAILABLE:
             raise ImportError(
                 "openai package is required to use OpenAIProvider. "

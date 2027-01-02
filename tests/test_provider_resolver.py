@@ -1,13 +1,19 @@
 """Tests for the provider resolver's fallback when a model hint names no provider."""
 
+import inspect
 import logging
-from unittest.mock import patch
+import sys
+import types
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from llm.core.model_resolver import ModelResolver
 from llm.core.types import ProviderType
 from llm.providers import resolver
+from llm.providers.claude import ClaudeProvider
+from llm.providers.ollama import OllamaProvider
+from llm.providers.openai import OpenAIProvider
 
 
 class _FakeProvider:
@@ -81,3 +87,50 @@ def test_get_provider_without_a_hint_uses_the_default_quietly(monkeypatch: pytes
     with caplog.at_level(logging.WARNING, logger="llm.providers.resolver"):
         assert isinstance(resolver.get_provider(), _FakeProvider)
     assert caplog.text == ""
+
+
+@pytest.mark.unit
+def test_every_registered_provider_accepts_model_kwarg() -> None:
+    """Every provider in _PROVIDER_MAP must accept the model kwarg forwarded by get_provider(model=...)."""
+    for provider_type, provider_cls in resolver._PROVIDER_MAP.items():
+        sig = inspect.signature(provider_cls.__init__)
+        accepts_model = "model" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        assert accepts_model, f"{provider_type.value} ({provider_cls.__name__}) must accept model or **kwargs"
+
+
+@pytest.mark.unit
+def test_get_provider_with_model_hint_instantiates_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    provider = resolver.get_provider(model="qwen3:8b")
+    assert isinstance(provider, OllamaProvider)
+
+    # Also covers prompt.py's get_provider(model=None) when LLM_PROVIDER=ollama.
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    provider_default = resolver.get_provider(model=None)
+    assert isinstance(provider_default, OllamaProvider)
+
+
+@pytest.mark.unit
+def test_get_provider_with_model_hint_instantiates_openai(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_openai = types.ModuleType("openai")
+    fake_openai.OpenAI = MagicMock()
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+    monkeypatch.setattr("llm.providers.openai._OPENAI_AVAILABLE", True)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
+
+    provider = resolver.get_provider(model="gpt-4o")
+    assert isinstance(provider, OpenAIProvider)
+
+
+@pytest.mark.unit
+def test_get_provider_with_model_hint_instantiates_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_anthropic = types.ModuleType("anthropic")
+    fake_anthropic.Anthropic = MagicMock()
+    monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic)
+    monkeypatch.setattr("llm.providers.claude._ANTHROPIC_AVAILABLE", True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+
+    provider = resolver.get_provider(model="claude-sonnet-4-5")
+    assert isinstance(provider, ClaudeProvider)
