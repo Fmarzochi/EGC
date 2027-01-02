@@ -1,8 +1,9 @@
 // The tokens of a JavaScript or TypeScript source: what graph-extract.ts reads declarations from.
 
 // ctl marks a ) that closes the head of if, for, while or with, and a } that closes a block
-// (not an object literal): a regex literal may follow either.
-export interface Tok { t: 'id' | 'str' | 'lit' | 'p'; v: string; line: number; ctl?: boolean }
+// (not an object literal): a regex literal may follow either. It also marks a > that no < waits for:
+// that one is an operator, and closes no type arguments. at is where a punctuator stands in the source.
+export interface Tok { t: 'id' | 'str' | 'lit' | 'p'; v: string; line: number; at?: number; ctl?: boolean }
 
 export const REGEX_AFTER_KEYWORD = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
 const CONTROL_HEAD = new Set(['if', 'for', 'while', 'with']);
@@ -139,7 +140,7 @@ export function tokenize(src: string): Tok[] {
     toks.push({ t: 'lit', v: INTERPOLATION_START, line });
   }
   function pushPunct(c: string): void {
-    const tk: Tok = { t: 'p', v: c, line };
+    const tk: Tok = { t: 'p', v: c, line, at: i };
     if (c === '(') {
       const prev = toks.at(-1);
       parens.push(prev?.t === 'id' && CONTROL_HEAD.has(prev.v));
@@ -181,6 +182,7 @@ export function tokenize(src: string): Tok[] {
       pushPunct(c);
     }
   }
+  markOperators(src, toks);
   return toks;
 }
 
@@ -200,4 +202,68 @@ export function pairBrackets(toks: Tok[]): number[] {
     }
   });
   return match;
+}
+
+// Marks each > that closes no type arguments. It reads tokens and not text, so no comment or string is in its way.
+function markOperators(src: string, toks: Tok[]): void {
+  const match = pairBrackets(toks);
+  const charBy = (k: number, offset: number): string | undefined => src[(toks[k].at ?? 0) + offset];
+  const closesList = (k: number): boolean => isP(toks[k], '>') && charBy(k, -1) !== '=';
+
+  // The > that closes each <, -1 for none. One search answers for every < it passes, so no token is read twice.
+  const closers = new Map<number, number>();
+  function findClosers(open: number): void {
+    const waiting: number[] = [];
+    let k = open;
+    while (k < toks.length && !isP(toks[k], ';') && !(match[k] >= 0 && match[k] < k)) {
+      if (isP(toks[k], '<')) waiting.push(k);
+      else if (closesList(k)) {
+        closers.set(waiting.pop() ?? open, k);
+        if (waiting.length === 0) return;
+      }
+      if (isOpen(toks[k]) && match[k] < 0) break;
+      k = isOpen(toks[k]) ? match[k] + 1 : k + 1;
+    }
+    for (const at of waiting) closers.set(at, -1);
+  }
+
+  // True when the < at k starts the type parameters of a function type, as the second < of Foo<<T>() => T>:
+  // a name, then what may follow one in such a list, and a ( after the > that closes it.
+  function opensGenericType(k: number): boolean {
+    const name = isId(toks[k + 1], 'const') && isId(toks[k + 2]) ? k + 2 : k + 1;
+    const next = name + 1;
+    if (!isId(toks[name]) || next >= toks.length) return false;
+    const isDefault = isP(toks[next], '=') && charBy(next, 1) !== '=' && charBy(next, 1) !== '>';
+    if (!isDefault && !isP(toks[next], ',') && !isP(toks[next], '>') && !isId(toks[next], 'extends')) return false;
+    if (!closers.has(k)) findClosers(k);
+    const end = closers.get(k) ?? -1;
+    return end >= 0 && isP(toks[end + 1], '(');
+  }
+
+  // True when the < at k is one of a << and no generic function type starts at the second.
+  function inShift(k: number): boolean {
+    if (charBy(k, -1) === '<') return !opensGenericType(k);
+    return charBy(k, 1) === '<' && !opensGenericType(k + 1);
+  }
+
+  // The bracket depth of each < that may still be closed by a >.
+  const angles: number[] = [];
+  let depth = 0;
+  function dropAngles(from: number): void {
+    while (angles.length > 0 && (angles.at(-1) ?? 0) >= from) angles.pop();
+  }
+  // A < or > of a shift or of <= opens and closes nothing, and neither does the > of =>. No type holds
+  // && or ||, so a < before one of them was a comparison.
+  toks.forEach((tk, k) => {
+    if (tk.t !== 'p') return;
+    const c = tk.v;
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') dropAngles(depth--);
+    else if (c === '<') {
+      if (charBy(k, 1) !== '=' && !inShift(k)) angles.push(depth);
+    } else if (closesList(k)) {
+      if (angles.at(-1) === depth) angles.pop();
+      else tk.ctl = true;
+    } else if (c === ';' || ((c === '&' || c === '|') && charBy(k, -1) === c)) dropAngles(depth);
+  });
 }

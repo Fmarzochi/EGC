@@ -8,7 +8,7 @@ import { openCompatDatabase } from './sqlite-compat.js';
 
 // Raised when the tables change, and when the extractor reads the same source differently: a file whose
 // hash did not change is not read again, so only a rebuild replaces its old symbols.
-export const GRAPH_SCHEMA_VERSION = 3;
+export const GRAPH_SCHEMA_VERSION = 4;
 
 export interface FileRow { path: string; mtimeMs: number; ctimeMs: number; size: number; hash: string }
 export interface SymbolRow { id: number; file: string; name: string; kind: string; exported: boolean; startLine: number; endLine: number; refs: string[] }

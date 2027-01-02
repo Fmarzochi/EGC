@@ -248,9 +248,10 @@ run('the = and the ( inside type parameters are not those of the field or the fu
 });
 
 run('a class body made of unfinished members is read in linear time', () => {
-  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n', 'a\n*', 'a:b\n*', 'a:<', 'a++\n', 'a:b<', 'a!\n']) {
+  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n', 'a\n*', 'a:b\n*', 'a:<', 'a++\n', 'a:b<', 'a!\n', 'a=():b=>c++\n', 'a=():b=>c<d++\n', 'a=<b\n', 'a=b<<c,d\n', 'a=b<<c extends\n', 'a=b<<c,(', 'a=b<<c=d>\n']) {
     const started = Date.now();
-    extractFile(`class A {${piece.repeat(60000)}}`);
+    // The same length for every piece, so that the limit means the same for each.
+    extractFile(`class A {${piece.repeat(Math.ceil(200000 / piece.length))}}`);
     const ms = Date.now() - started;
     assert.ok(ms < 3000, `${JSON.stringify(piece)} took ${ms} ms`);
   }
@@ -442,6 +443,77 @@ run('a nested pattern that binds a hundred thousand names does not overflow the 
   let r;
   assert.doesNotThrow(() => { r = extractFile(`const [[${names}]] = source;\nexport function after() {}\n`); });
   assert.ok(r.symbols.length > 0, 'the names are still bound');
+});
+
+const member = (field) => extractFile(`class A {\n  ${field}\n  next() {}\n}\n`);
+const methods = (r) => r.symbols.filter(s => s.kind === 'method').map(s => `${s.name} ${s.startLine}-${s.endLine}`);
+
+run('a > or >> that ends a line of a field value carries it on, and one that closes type arguments does not', () => {
+  for (const op of ['>', '>>', '>>>']) {
+    const r = member(`run = () => count ${op}\n    threshold;`);
+    assert.deepStrictEqual(methods(r), ['A.run 2-3', 'A.next 4-4'], op);
+    assert.ok(sym(r, 'A.run').refs.includes('threshold'), op);
+  }
+  for (const value of ['y as Foo<T>', 'y as Foo<Bar<T>>', '<div></div>']) {
+    assert.deepStrictEqual(methods(member(`run = () => ${value}\n  other() {}`)), ['A.run 2-2', 'A.other 3-3', 'A.next 4-4'], value);
+  }
+});
+
+run('the name of a function or class expression on the next line stays in the field', () => {
+  const fn = member('run = function\n    named() {\n      helper();\n    };');
+  assert.deepStrictEqual(methods(fn), ['A.run 2-5', 'A.next 6-6']);
+  assert.ok(sym(fn, 'A.run').refs.includes('helper'));
+  const cls = member('run = () => class\n    Named {};');
+  assert.deepStrictEqual(methods(cls), ['A.run 2-3', 'A.next 4-4']);
+});
+
+run('a field that is an arrow with a block body ends at the brace of the body', () => {
+  for (const follower of ['*gen() { yield work(); }', 'in() {}', '[Symbol.iterator]() {}']) {
+    for (const head of ['() => {', 'async x => {', '(x): void => {']) {
+      const r = member(`run = ${head}\n    helper();\n  }\n  ${follower}`);
+      assert.strictEqual(sym(r, 'A.run').endLine, 4, `${head} ${follower}`);
+      assert.ok(!sym(r, 'A.run').refs.includes('work'), `${head} ${follower}`);
+    }
+  }
+  assert.ok(sym(member('run = () => {\n  }\n  *gen() {}'), 'A.gen'), 'the generator is a member');
+  // A value that is no block still runs on, and a property named class or function is a value.
+  assert.deepStrictEqual(methods(member('run = () => Token.class\n  other() {}')), ['A.run 2-2', 'A.other 3-3', 'A.next 4-4']);
+  const product = member('run = () => a\n    * b(1);');
+  assert.ok(sym(product, 'A.run').refs.includes('b'));
+});
+
+run('a > is an operator when no < waits for it, whatever the spacing', () => {
+  for (const value of ['count>', 'count >', 'i < n && count >', 'i <= n && count >', '(i < n) + count >', 'i << 2 && count >', 'i << n >', 'i << n + m >', 'i << sizes[n] >', 'i << nextends >']) {
+    const r = member(`run = () => ${value}\n    threshold;`);
+    assert.deepStrictEqual(methods(r), ['A.run 2-3', 'A.next 4-4'], value);
+  }
+  for (const value of ['y as Foo<T >', 'y as Record<\n    string,\n    Foo\n  >', '<div ></div >', 'y as Foo<() => T >', 'y as Foo<<T>() => T>', 'y as Foo<<T, U>(x: T) => U>',
+    'y as Foo<<T = X>() => T>', 'y as Foo<<T extends Array<X>>() => T>', 'y as Foo<<T,\n    U>() => T>', 'y as Foo<<T extends () => void>\n    () => T>', "y as Foo<<T extends { a: '>'; b: X }>() => T>", 'y as Foo<<const T>(x: T) => T>',
+    'y as Foo<<T /* a > b */ = X>() => T>', 'y as Foo<<T = X> /* it\'s */ () => T>', `y as Foo<<T = '${'x'.repeat(600)}'>() => T>`, `y as Foo<<${'T, '.repeat(300)}U>() => T>`]) {
+    const r = member(`run = () => ${value}\n  other() {}`);
+    assert.ok(sym(r, 'A.other'), value);
+    assert.ok(!sym(r, 'A.run').refs.includes('other'), value);
+  }
+});
+
+run('a private name spelled like a keyword ends its line', () => {
+  for (const name of ['#class', '#function']) {
+    const r = member(`run = () => this.${name}\n  other() {}`);
+    assert.deepStrictEqual(methods(r), ['A.run 2-2', 'A.other 3-3', 'A.next 4-4'], name);
+  }
+});
+
+run('only the body of the arrow that is the whole value ends a field', () => {
+  for (const value of ['(): () => { value: string } => {\n    work();\n  }', '(): { a: 1 } | null => {\n    work();\n  }', '(): () => { a: 1 } | null => {\n    work();\n  }', '(): T extends () => { a: 1 } ? B : C => {\n    work();\n  }', '(): () => { a: 1 } extends X ? B : C => {\n    work();\n  }']) {
+    const r = member(`run = ${value}\n  *gen() {}`);
+    assert.ok(sym(r, 'A.run').refs.includes('work'), value);
+    assert.ok(sym(r, 'A.gen'), value);
+  }
+  for (const value of ['() => flag ? () => { work(); } : fallback', '() => cond ? item => { work(); } : fallback', 'flag ? () => {\n  } : fallback']) {
+    const r = member(`run = ${value};`);
+    assert.deepStrictEqual(methods(r).at(-1), `A.next ${3 + value.split('\n').length - 1}-${3 + value.split('\n').length - 1}`, value);
+    if (value.startsWith('()')) assert.ok(sym(r, 'A.run').refs.includes('fallback'), value);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

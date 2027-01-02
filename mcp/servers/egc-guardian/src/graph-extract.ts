@@ -26,6 +26,8 @@ const DECL_MODIFIERS = new Set(['declare', 'abstract', 'async']);
 const CONTINUATION = new Set(['=', '+', '-', '*', '/', '%', '&', '|', '^', '?', ':', ',', '.', '<', '>', '!', '~', '(', '[', '{']);
 // Words that carry a value on from the line before. as, satisfies, is and extends do not: a line break ends the expression or the type there.
 const INFIX_WORDS = new Set(['in', 'instanceof']);
+// The name of a function or class expression may follow each of these on the next line.
+const NAMED_EXPRESSIONS = new Set(['function', 'class']);
 // A type follows each of these, so a { after one opens an object type.
 const TYPE_OPERATORS = new Set(['keyof', 'typeof', 'readonly', 'infer', 'unique', 'is', 'extends', 'asserts', 'new', 'in']);
 const NON_REF = new Set([
@@ -169,10 +171,12 @@ export function extractFile(source: string): ExtractResult {
   // True when the code up to the token at k needs more after it, on the next line too.
   const runsOn = (k: number, inType: boolean): boolean => {
     const tk = toks[k];
-    if (isP(tk, '>')) return endsArrow(k);
+    if (isP(tk, '>')) return endsArrow(k) || (!inType && tk.ctl === true);
     if (tk.t === 'p') return CONTINUATION.has(tk.v) && (inType || !endsPostfix(k));
     if (tk.t !== 'id') return false;
     if (inType) return TYPE_OPERATORS.has(tk.v);
+    // After a . or a # it is the name of a property.
+    if (NAMED_EXPRESSIONS.has(tk.v)) return !isP(toks[k - 1], '.') && !isP(toks[k - 1], '#');
     // At the end of a line void is a type, as in `x = y as void`.
     return tk.v === 'as' || tk.v === 'satisfies' || (tk.v !== 'void' && REGEX_AFTER_KEYWORD.has(tk.v));
   };
@@ -186,17 +190,28 @@ export function extractFile(source: string): ExtractResult {
     return tk.t === 'str' || isP(tk, '#') || isP(tk, '@') || (inType && isP(tk, '*'));
   };
 
-  // Where the code after <...> starts. When the list never closes, where the search stopped, so that no
-  // token is read twice.
-  const afterTypeParams = (open: number, limit: number): number => {
-    let depth = 0;
+  // Where the code after each <...> starts, by its <. One search answers for every < it passes, so that
+  // no token is read again for the next one.
+  const typeParamEnds = new Map<number, number>();
+
+  const findTypeParamEnds = (open: number): void => {
+    const waiting: number[] = [];
     let at = open;
-    while (at < limit && !isP(toks[at], ';')) {
-      if (isP(toks[at], '<')) depth++;
-      else if (isP(toks[at], '>') && !endsArrow(at) && --depth === 0) return at + 1;
+    while (at <= last && !isP(toks[at], ';') && !isP(toks[at], '}')) {
+      if (isP(toks[at], '<')) waiting.push(at);
+      else if (isP(toks[at], '>') && !endsArrow(at)) {
+        typeParamEnds.set(waiting.pop() ?? open, at + 1);
+        if (waiting.length === 0) return;
+      }
       at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
     }
-    return at;
+    for (const k of waiting) typeParamEnds.set(k, at);
+  };
+
+  // Where the code after <...> starts. When the list never closes, where the search stopped.
+  const afterTypeParams = (open: number, limit: number): number => {
+    if (!typeParamEnds.has(open)) findTypeParamEnds(open);
+    return Math.min(typeParamEnds.get(open) ?? limit, limit);
   };
 
   // The token after the one at k in a type: bracketed groups and type arguments are hopped over.
@@ -229,15 +244,56 @@ export function extractFile(source: string): ExtractResult {
   // The token after the one at k in a value: bracketed groups are hopped over.
   const nextInValue = (k: number): number => (isOpen(toks[k]) ? close(k) + 1 : k + 1);
 
+  // True when the object type that closes at k is not yet the whole return type.
+  const typeGoesOn = (k: number): boolean => {
+    const next = toks[k + 1];
+    // | and & join it to another type, extends, ? and : go on with a conditional type.
+    if (isArrow(k + 1) || isId(next, 'extends') || ['|', '&', '?', ':'].some(p => isP(next, p))) return true;
+    return isP(next, '[') && next?.line === toks[k].line;
+  };
+
+  // The { of the block body of an arrow whose parameters end before from, -1 when it has none. The { of
+  // an object in the return type is not the body.
+  const blockAfterParams = (from: number, limit: number): number => {
+    if (isArrow(from)) return isP(toks[from + 2], '{') ? from + 2 : -1;
+    if (!isP(toks[from], ':')) return -1;
+    let at = from + 1;
+    while (at < limit && !isP(toks[at], ';') && !startsMember(at, true)) {
+      if (isArrow(at) && isP(toks[at + 2], '{') && !typeGoesOn(close(at + 2))) return at + 2;
+      // No type holds a lone = or >: the value has started, or the next field, which is read on its own.
+      if ((isP(toks[at], '=') && !isArrow(at)) || (isP(toks[at], '>') && !endsArrow(at))) return -1;
+      at = nextInType(at, limit);
+    }
+    return -1;
+  };
+
+  // The { of the block body, when the whole value after the = at eq is an arrow that has one, else -1.
+  const ownArrowBody = (eq: number, limit: number): number => {
+    let at = eq + 1;
+    if (isId(toks[at], 'async') && !isArrow(at + 1)) at++;
+    if (isId(toks[at]) && isArrow(at + 1)) return isP(toks[at + 3], '{') ? at + 3 : -1;
+    if (isP(toks[at], '<')) at = afterTypeParams(at, limit);
+    return isP(toks[at], '(') && match[at] >= 0 ? blockAfterParams(match[at] + 1, limit) : -1;
+  };
+
+  // The last token of a block body that opens at k: its brace, or the ; after it.
+  const endOfBlock = (k: number): number => (isP(toks[close(k) + 1], ';') ? close(k) + 1 : close(k));
+
   // The field whose type or value starts at from, its : or =. end is its last token, and eq the = before
   // its value, -1 when it has none.
   const readField = (from: number, limit: number): { eq: number; end: number } => {
     let eq = isP(toks[from], '=') ? from : -1;
+    // No operator continues the block body of an arrow, so the field ends with it.
+    let body = eq < 0 ? -1 : ownArrowBody(eq, limit);
     let at = from + 1;
     while (at < limit) {
       if (isP(toks[at], ';')) return { eq, end: at };
       if (startsMember(at, eq < 0)) return { eq, end: at - 1 };
-      if (eq < 0 && isP(toks[at], '=') && !isArrow(at)) eq = at;
+      if (eq < 0 && isP(toks[at], '=') && !isArrow(at)) {
+        eq = at;
+        body = ownArrowBody(eq, limit);
+      }
+      if (at === body) return { eq, end: endOfBlock(at) };
       at = eq < 0 ? nextInType(at, limit) : nextInValue(at);
     }
     return { eq, end: limit - 1 };
