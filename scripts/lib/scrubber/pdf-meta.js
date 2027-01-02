@@ -29,42 +29,54 @@ function isWhitespace(byte) {
   return byte === 0x20 || byte === 0x0a || byte === 0x0d || byte === 0x09 || byte === 0x0c || byte === 0x00;
 }
 
-// Blank a PDF literal string `( ... )` starting at `open`. Returns the offset
-// just past the closing paren, or -1 if the string is unterminated.
-function blankLiteralString(bytes, open) {
+// Overwrite [from, to) with spaces in place. Returns true only when at least
+// one non-space byte was changed so already-cleaned or empty strings stay
+// idempotent under repeated cleanPdf()/inspectPdf() calls.
+function blankRange(bytes, from, to) {
+  let changed = false;
+  for (let j = from; j < to; j += 1) {
+    if (bytes[j] !== SPACE) {
+      bytes[j] = SPACE;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Blank a PDF literal string `( ... )` starting at `open`, staying strictly
+// within `end`. Returns true if at least one non-space byte was blanked.
+function blankLiteralString(bytes, open, end) {
   let depth = 1;
   let i = open + 1;
-  while (i < bytes.length && depth > 0) {
+  while (i < end && depth > 0) {
     const byte = bytes[i];
     if (byte === BACKSLASH) { i += 2; continue; } // skip the escaped byte
     if (byte === LPAREN) depth += 1;
     else if (byte === RPAREN) { depth -= 1; if (depth === 0) break; }
     i += 1;
   }
-  if (i >= bytes.length || bytes[i] !== RPAREN) return -1;
-  bytes.fill(SPACE, open + 1, i);
-  return i + 1;
+  if (i >= end || bytes[i] !== RPAREN) return false;
+  return blankRange(bytes, open + 1, i);
 }
 
-// Blank a PDF hex string `< ... >` starting at `open`. Returns the offset just
-// past the closing angle, or -1 if unterminated.
-function blankHexString(bytes, open) {
+// Blank a PDF hex string `< ... >` starting at `open`, staying strictly within
+// `end`. Returns true if at least one non-space byte was blanked.
+function blankHexString(bytes, open, end) {
   let i = open + 1;
-  while (i < bytes.length && bytes[i] !== RANGLE) i += 1;
-  if (i >= bytes.length) return -1;
-  bytes.fill(SPACE, open + 1, i);
-  return i + 1;
+  while (i < end && bytes[i] !== RANGLE) i += 1;
+  if (i >= end) return false;
+  return blankRange(bytes, open + 1, i);
 }
 
-// From `after` (just past a key name), skip whitespace and blank the string
-// value if one follows. Returns true if a value was blanked.
-function blankValueAfter(bytes, after) {
+// From `after` (just past a key name), skip whitespace within `end` and blank
+// the string value if one follows. Returns true if any non-space byte changed.
+function blankValueAfter(bytes, after, end) {
   let i = after;
-  while (i < bytes.length && isWhitespace(bytes[i])) i += 1;
-  if (i >= bytes.length) return false;
-  if (bytes[i] === LPAREN) return blankLiteralString(bytes, i) > 0;
+  while (i < end && isWhitespace(bytes[i])) i += 1;
+  if (i >= end) return false;
+  if (bytes[i] === LPAREN) return blankLiteralString(bytes, i, end);
   // A single `<` opens a hex string; `<<` opens a dictionary and is not a value.
-  if (bytes[i] === LANGLE && bytes[i + 1] !== LANGLE) return blankHexString(bytes, i) > 0;
+  if (bytes[i] === LANGLE && i + 1 < end && bytes[i + 1] !== LANGLE) return blankHexString(bytes, i, end);
   return false;
 }
 
@@ -88,19 +100,136 @@ function infoTargets(buf) {
   return targets;
 }
 
+const END_OBJ = Buffer.from('endobj', 'latin1');
+const XREF_KW = Buffer.from('xref', 'latin1');
+const TRAILER_KW = Buffer.from('trailer', 'latin1');
+const EOF_KW = Buffer.from('%%EOF', 'latin1');
+const OBJ_KW = Buffer.from('obj', 'latin1');
+
+// PDF delimiter bytes (ISO 32000-1 section 7.2.2): ()<>[]{}/%
+const PDF_DELIMITERS = new Set([0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f, 0x25]);
+
+function isDigit(byte) {
+  return byte >= 0x30 && byte <= 0x39;
+}
+
+function isPdfBoundary(byte) {
+  return byte === undefined || isWhitespace(byte) || PDF_DELIMITERS.has(byte);
+}
+
+function matchesTokenAt(bytes, pos, token) {
+  if (pos + token.length > bytes.length) return false;
+  for (let i = 0; i < token.length; i += 1) {
+    if (bytes[pos + i] !== token[i]) return false;
+  }
+  return isPdfBoundary(bytes[pos + token.length]);
+}
+
+function skipDigits(bytes, start) {
+  let i = start;
+  while (i < bytes.length && isDigit(bytes[i])) i += 1;
+  return i;
+}
+
+function skipWhitespace(bytes, start) {
+  let i = start;
+  while (i < bytes.length && isWhitespace(bytes[i])) i += 1;
+  return i;
+}
+
+// True when `pos` begins an indirect object header (`N G obj`) with any PDF
+// whitespace runs separating the tokens.
+function isObjectHeaderAt(bytes, pos) {
+  const afterNum = skipDigits(bytes, pos);
+  if (afterNum === pos) return false;
+  const genStart = skipWhitespace(bytes, afterNum);
+  if (genStart === afterNum) return false;
+  const afterGen = skipDigits(bytes, genStart);
+  if (afterGen === genStart) return false;
+  const objStart = skipWhitespace(bytes, afterGen);
+  if (objStart === afterGen) return false;
+  return matchesTokenAt(bytes, objStart, OBJ_KW);
+}
+
+// True when `pos` starts a top-level PDF section after a line break (`N G obj`,
+// `xref`, `trailer`, or `%%EOF`), used to stop string scanning on unclosed
+// strings before they can consume subsequent objects or streams.
+function isTopLevelBoundary(bytes, pos) {
+  if (pos <= 0 || (bytes[pos - 1] !== 0x0a && bytes[pos - 1] !== 0x0d)) return false;
+  return isObjectHeaderAt(bytes, pos)
+    || matchesTokenAt(bytes, pos, XREF_KW)
+    || matchesTokenAt(bytes, pos, TRAILER_KW)
+    || matchesTokenAt(bytes, pos, EOF_KW);
+}
+
+// Advance past a closed PDF literal string `( ... )`, returning the offset
+// after `)`, or -1 if the string is unclosed before a top-level boundary/EOF.
+function skipClosedLiteral(bytes, open) {
+  let depth = 1;
+  let i = open + 1;
+  while (i < bytes.length && depth > 0) {
+    if (i > open + 1 && isTopLevelBoundary(bytes, i)) return -1;
+    const byte = bytes[i];
+    if (byte === BACKSLASH) { i += 2; continue; }
+    if (byte === LPAREN) depth += 1;
+    else if (byte === RPAREN) { depth -= 1; if (depth === 0) return i + 1; }
+    i += 1;
+  }
+  return -1;
+}
+
+// Advance past a closed PDF hex string `< ... >`, returning the offset after
+// `>`, or -1 if unclosed before a top-level boundary/EOF.
+function skipClosedHex(bytes, open) {
+  let i = open + 1;
+  while (i < bytes.length) {
+    if (i > open + 1 && isTopLevelBoundary(bytes, i)) return -1;
+    if (bytes[i] === RANGLE) return i + 1;
+    i += 1;
+  }
+  return -1;
+}
+
+// Locate the end of an object starting after `num gen obj`, skipping closed
+// literal/hex strings so `endobj` inside a string value does not truncate the
+// object prematurely. Never crosses into a following top-level PDF section
+// (`N G obj`, `xref`, `trailer`, `%%EOF`) so an object missing `endobj` cannot
+// expand into subsequent objects or streams.
+function findObjectEnd(bytes, bodyStart) {
+  let i = bodyStart;
+  while (i < bytes.length) {
+    if (i > bodyStart && isTopLevelBoundary(bytes, i)) return -1;
+    const byte = bytes[i];
+    if (byte === LPAREN) {
+      const closed = skipClosedLiteral(bytes, i);
+      i = closed > 0 ? closed : i + 1;
+      continue;
+    }
+    if (byte === LANGLE && bytes[i + 1] !== LANGLE) {
+      const closed = skipClosedHex(bytes, i);
+      i = closed > 0 ? closed : i + 1;
+      continue;
+    }
+    if ((i === bodyStart || isPdfBoundary(bytes[i - 1])) && matchesTokenAt(bytes, i, END_OBJ)) {
+      return i + END_OBJ.length;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 // The byte range [start, end) of `num gen obj ... endobj`, requiring a real
 // delimiter before the header so `1 0 obj` never matches inside `11 0 obj`.
 function findObject(bytes, num, gen) {
   const header = Buffer.from(`${num} ${gen} obj`, 'latin1');
-  const endKw = Buffer.from('endobj', 'latin1');
   let from = 0;
   for (;;) {
     const start = bytes.indexOf(header, from);
     if (start < 0) return null;
     if (start === 0 || isWhitespace(bytes[start - 1])) {
-      const end = bytes.indexOf(endKw, start + header.length);
+      const end = findObjectEnd(bytes, start + header.length);
       if (end < 0) return null;
-      return [start, end + endKw.length];
+      return [start, end];
     }
     from = start + header.length;
   }
@@ -121,7 +250,7 @@ function blankKeysInRegion(bytes, start, end, removedSet) {
       // `/CreatorTool`.
       const next = bytes[after];
       const delimited = next === undefined || isWhitespace(next) || next === LPAREN || next === LANGLE;
-      if (delimited && blankValueAfter(bytes, after)) removedSet.add(`pdf:${key}`);
+      if (delimited && blankValueAfter(bytes, after, end)) removedSet.add(`pdf:${key}`);
       from = after;
     }
   }
