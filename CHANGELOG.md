@@ -6,7 +6,7 @@ All notable changes to EGC are documented here.
 
 ### Added
 
-- **`graph_explain` and `graph_impact`, two read-only Guardian tools over the code graph**: `graph_explain` tells the definition of a symbol or a file, the files that import it, the symbols that reference it and the ones it references, with the file of each and the lines of each symbol; `graph_impact` lists what may break when it changes, by distance, and calls itself an approximation. A name that matches several symbols returns the candidates. The hops (4 at most) and the tokens (8000 at most) are held to their limits whatever the caller asks for, and `truncated` tells when something was left out. They read the same local graph as `orchestrate_task`, with the same protected-path check, injection scan, redaction and audit log, and add no dependency (#2354).
+- **`graph_explain` and `graph_impact`, two read-only Guardian tools over the code graph**: `graph_explain` tells the definition of a symbol or a file, the files that import it, the symbols that reference it and the ones it references, with the file of each and the lines of each symbol; `graph_impact` lists what may break when it changes, by distance, and calls itself an approximation. A name that matches several symbols returns the candidates. The hops (4 at most) and the tokens (8000 at most) are held to their limits whatever the caller asks for, and `truncated` tells when one of them cut the answer. `dropped` counts the entries left out for safety, and a `partial` status means the graph itself is incomplete. They read the same local graph as `orchestrate_task`, with the same protected-path check, injection scan, redaction and audit log, and add no dependency (#2354).
 
 ### Fixed
 
