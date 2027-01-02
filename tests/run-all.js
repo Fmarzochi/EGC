@@ -28,7 +28,9 @@ const {
   runInPrivateEnv,
   runNode,
   didFail,
-  runPool
+  runPool,
+  startedLine,
+  finishedLine
 } = require('./fixtures/run-jobs');
 const { classifyTestFiles, loadManifest } = require('./fixtures/test-classifier');
 
@@ -175,7 +177,15 @@ async function runParallel(workers) {
 
   const finalResults = new Map();
   const pooled = orderLongestFirst(independent, sizeOf);
-  const pooledResults = await runPool(pooled, workers, displayPath => runInPrivateEnv(pathOf(displayPath), TEST_ENV));
+  // Each file is announced when it starts and when it finishes, ahead of the ordered output
+  // below, so a lane cancelled while a file hangs names the files that never finished.
+  const announce = async (displayPath, run) => {
+    console.log(startedLine(displayPath));
+    const result = await run();
+    console.log(finishedLine(displayPath, result));
+    return result;
+  };
+  const pooledResults = await runPool(pooled, workers, displayPath => announce(displayPath, () => runInPrivateEnv(pathOf(displayPath), TEST_ENV)));
   const rerun = [];
   for (let index = 0; index < pooled.length; index++) {
     const displayPath = pooled[index];
@@ -183,12 +193,12 @@ async function runParallel(workers) {
       finalResults.set(displayPath, pooledResults[index]);
       continue;
     }
-    const alone = await runNode(pathOf(displayPath), TEST_ENV);
+    const alone = await announce(displayPath, () => runNode(pathOf(displayPath), TEST_ENV));
     rerun.push({ file: displayPath, passedAlone: !didFail(alone) });
     finalResults.set(displayPath, alone);
   }
   for (const displayPath of serialGroup) {
-    finalResults.set(displayPath, await runNode(pathOf(displayPath), TEST_ENV));
+    finalResults.set(displayPath, await announce(displayPath, () => runNode(pathOf(displayPath), TEST_ENV)));
   }
 
   for (const displayPath of displayPaths) {

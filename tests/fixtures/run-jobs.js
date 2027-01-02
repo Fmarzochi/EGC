@@ -132,6 +132,17 @@ async function runPool(items, jobs, worker) {
   return results;
 }
 
+// What the runner prints as the pool goes, ahead of the ordered output it prints at the end: the
+// file that starts, and the file that finished with its outcome and its time. A lane cancelled
+// while a file hangs then shows in its log which files had started and not finished.
+function startedLine(displayPath) {
+  return `  started ${displayPath}`;
+}
+
+function finishedLine(displayPath, result) {
+  return `  ${didFail(result) ? '✗' : '✓'} ${displayPath} (${result.ms} ms)`;
+}
+
 module.exports = {
   MAX_JOBS,
   parseJobsFlag,
@@ -141,5 +152,7 @@ module.exports = {
   runNode,
   runInPrivateEnv,
   didFail,
-  runPool
+  runPool,
+  startedLine,
+  finishedLine
 };
