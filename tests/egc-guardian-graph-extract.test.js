@@ -138,6 +138,124 @@ run('TypeScript interface, type, enum, abstract class, typed arrow', () => {
   ]);
 });
 
+// [name, first line, last line] of every method of the class in src.
+const methodsOf = src => extractFile(src).symbols.filter(s => s.kind === 'method').map(s => [s.name, s.startLine, s.endLine]);
+
+run('a generic method is a method', () => {
+  assert.deepStrictEqual(methodsOf('export class A {\n  run<T>(x: T) {\n    return x;\n  }\n}\n'), [['A.run', 2, 4]]);
+  assert.deepStrictEqual(
+    methodsOf('class A {\n  map<T extends () => void, U = { a: T }>(x: T): U {\n    return y;\n  }\n  next() {}\n}\n'),
+    [['A.map', 2, 4], ['A.next', 5, 5]]
+  );
+});
+
+run('a brace in the return type of a method does not end the method', () => {
+  const returnTypes = [
+    '{ a: number }', 'Promise<{ a: number }>', 'string | { a: number }', '{ a: number }[]', '() => { a: number }',
+    'x is { a: number }', 'Map<string, { a: number }>', 'keyof { a: number }', 'T extends U ? { a: 1 } : { b: 2 }', 'Foo["bar"]', 'this'
+  ];
+  for (const type of returnTypes) {
+    assert.deepStrictEqual(methodsOf(`class A {\n  run(x): ${type} {\n    return y;\n  }\n  next() {}\n}\n`), [['A.run', 2, 4], ['A.next', 5, 5]], type);
+  }
+});
+
+run('a brace in the return type of a function does not end the function', () => {
+  const r = extractFile('export function run(): { a: number } {\n  return helper();\n}\nexport function next() {}\n');
+  assert.deepStrictEqual(r.symbols.map(s => [s.name, s.startLine, s.endLine]), [['run', 1, 3], ['next', 4, 4]]);
+  assert.ok(sym(r, 'run').refs.includes('helper'));
+});
+
+run('a field that holds a function is a method under the name of the field', () => {
+  const values = [
+    'async () => {\n    return 1;\n  }', '() => {\n    return 1;\n  }', 'x => {\n    return 1;\n  }', 'async x => {\n    return 1;\n  }',
+    'function () {\n    return 1;\n  }', 'async function named() {\n    return 1;\n  }', '<T>(x: T) => {\n    return 1;\n  }', '(x): { a: number } => {\n    return 1;\n  }'
+  ];
+  for (const value of values) {
+    for (const end of [';', '']) {
+      assert.deepStrictEqual(methodsOf(`class A {\n  run = ${value}${end}\n  next() {}\n}\n`), [['A.run', 2, 4], ['A.next', 5, 5]], value + end);
+    }
+  }
+  assert.deepStrictEqual(methodsOf('class A {\n  private run: (x: number) => void = (x) => {\n    go(x);\n  };\n}\n'), [['A.run', 2, 4]]);
+});
+
+run('a field that holds anything else declares no method and does not hide the next one', () => {
+  const fields = [
+    'x = make(1)', 'x = (a) ? b : c', 'x: Foo = make(1);', 'x = wrap(async () => { go(); })', 'x = { run() {} };', 'x = a\n    .b()\n    .c()', "'x' = make(1)",
+    '[x] = make(1)', 'x?: string', 'x!: Map<string, number>', 'on: () => void', '@Input() x: string', 'static x = new Foo()', 'x = a +\n    b()', '#x = make(1)'
+  ];
+  for (const field of fields) {
+    const last = 2 + field.split('\n').length;
+    assert.deepStrictEqual(methodsOf(`class A {\n  ${field}\n  next() {}\n}\n`), [['A.next', last, last]], field);
+  }
+});
+
+run('overloads, abstract and decorated members, accessors, generators and private names', () => {
+  const src = [
+    'abstract class A {',
+    '  constructor(private x: number) { super(); }',
+    '  run(x: string): void;',
+    '  run(x: number): void',
+    '  run(x: any) { go(x); }',
+    '  abstract stop(): { a: number };',
+    '  get size() { return 1; }',
+    '  static async *each() { yield 1; }',
+    '  #hidden() {}',
+    '  @Log() seen() {}',
+    '  static { setup(); }',
+    '  maybe?(): void {}',
+    '  get() {}',
+    '}'
+  ].join('\n');
+  assert.deepStrictEqual(methodsOf(src), [
+    ['A.constructor', 2, 2], ['A.run', 5, 5], ['A.size', 7, 7], ['A.each', 8, 8], ['A.hidden', 9, 9], ['A.seen', 10, 10], ['A.maybe', 12, 12], ['A.get', 13, 13]
+  ]);
+});
+
+run('a line break ends a type and not a value, so the member after a field without a semicolon is kept', () => {
+  const kept = [
+    ['x: string', '*next() { yield 1; }'], ['x?: string', '*next() { yield 1; }'], ['x: string', 'in() {}', 'in'], ['x: string', 'as() {}', 'as'],
+    ['x = a', 'is() {}', 'is'], ['x = a', 'as() {}', 'as'], ['x = a', 'satisfies() {}', 'satisfies'], ['x: A', 'extends() {}', 'extends'],
+    ['x = counter++', 'next() {}'], ['x = list[0]--', 'next() {}'], ['x = value!', 'next() {}'], ['x = find()!', 'next() {}'],
+    ['x: keyof Foo', 'next() {}'], ['x = y as Foo', 'next() {}']
+  ];
+  for (const [field, member, name = 'next'] of kept) {
+    assert.deepStrictEqual(methodsOf(`class A {\n  ${field}\n  ${member}\n}\n`), [[`A.${name}`, 3, 3]], `${field} / ${member}`);
+  }
+  const goesOn = ['x = a\n    * b(1)', 'x = a\n    in b(1)', 'x = a\n    instanceof B', 'x = a +\n    b(1)', 'x = !\n    b(1)', 'x = a + -\n    b(1)', 'x = y as\n    Foo', 'x: keyof\n    Foo', 'x: A extends\n    B ? C : D'];
+  for (const field of goesOn) {
+    assert.deepStrictEqual(methodsOf(`class A {\n  ${field}\n  next() {}\n}\n`), [['A.next', 4, 4]], field);
+  }
+});
+
+run('a return type that runs on to the next line keeps the body', () => {
+  for (const type of ['keyof\n  Foo', 'x is\n  Foo', 'A |\n  B', 'Map<string,\n  Foo>', 'asserts x is\n  Foo']) {
+    const r = extractFile(`function run(x): ${type} {\n  return helper();\n}\n`);
+    assert.strictEqual(sym(r, 'run').endLine, 4, type);
+    assert.ok(sym(r, 'run').refs.includes('helper'), type);
+    assert.deepStrictEqual(methodsOf(`class A {\n  run(x): ${type} {\n    return 1;\n  }\n  next() {}\n}\n`), [['A.run', 2, 5], ['A.next', 6, 6]], type);
+  }
+});
+
+run('the = and the ( inside type parameters are not those of the field or the function', () => {
+  assert.deepStrictEqual(methodsOf('class A {\n  run: <T = () => void>(x: T) => void;\n  next() {}\n}\n'), [['A.next', 3, 3]]);
+  assert.deepStrictEqual(methodsOf('class A {\n  run: <T = string>(x: T) => T = x => x\n  next() {}\n}\n'), [['A.run', 2, 2], ['A.next', 3, 3]]);
+  assert.deepStrictEqual(methodsOf('class A {\n  run: Foo<() => void> = make(1)\n  next() {}\n}\n'), [['A.next', 3, 3]]);
+  for (const head of ['function run', 'export default function run', 'export async function run', 'function* run']) {
+    const r = extractFile(`${head}<T extends (x: number) => void>(f: T) {\n  helper(f);\n}\n`);
+    assert.strictEqual(sym(r, 'run').endLine, 3, head);
+    assert.ok(sym(r, 'run').refs.includes('helper'), head);
+  }
+});
+
+run('a class body made of unfinished members is read in linear time', () => {
+  for (const piece of ['a<', 'a()', 'a=', 'a:', 'a():', 'a<b>', 'a=()', 'a\n', 'a\n*', 'a:b\n*', 'a:<', 'a++\n', 'a:b<', 'a!\n']) {
+    const started = Date.now();
+    extractFile(`class A {${piece.repeat(60000)}}`);
+    const ms = Date.now() - started;
+    assert.ok(ms < 3000, `${JSON.stringify(piece)} took ${ms} ms`);
+  }
+});
+
 run('malformed input never throws', () => {
   for (const src of ['', 'export function (( {{', '}}}}', 'import {', 'class {', '`unterminated', '/* open', 'const x = "open\nconst y = 1;', '\u0000\u0001\u0002']) {
     const r = extractFile(src);

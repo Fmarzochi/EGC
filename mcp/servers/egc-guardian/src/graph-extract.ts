@@ -1,3 +1,5 @@
+import { isId, isOpen, isP, pairBrackets, REGEX_AFTER_KEYWORD, tokenize, type Tok } from './graph-tokens.js';
+
 export type SymbolKind = 'function' | 'class' | 'variable' | 'method' | 'type';
 
 export interface ExtractedSymbol {
@@ -12,10 +14,6 @@ export interface ImportBinding { local: string; imported: string }
 export interface ExtractedImport { specifier: string; bindings: ImportBinding[]; reexport: boolean }
 export interface ExtractResult { symbols: ExtractedSymbol[]; imports: ExtractedImport[] }
 
-// ctl marks a ) that closes the head of if, for, while or with, and a } that closes a block
-// (not an object literal): a regex literal may follow either.
-interface Tok { t: 'id' | 'str' | 'lit' | 'p'; v: string; line: number; ctl?: boolean }
-
 const MAX_SYMBOLS = 2000;
 const MAX_REFS = 200;
 // Real code nests a destructuring pattern a few levels. A file of bare brackets
@@ -23,212 +21,19 @@ const MAX_REFS = 200;
 // recursion that reads it.
 const MAX_PATTERN_DEPTH = 32;
 
-const REGEX_AFTER_KEYWORD = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
-const CONTROL_HEAD = new Set(['if', 'for', 'while', 'with']);
-// A { after one of these opens a block, not an object literal.
-const BLOCK_KEYWORDS = new Set(['else', 'do', 'try', 'finally']);
 const DECL_START = new Set(['export', 'import', 'const', 'let', 'var', 'function', 'class', 'interface', 'type', 'enum', 'abstract', 'declare', 'async', 'module', 'exports', 'namespace']);
 const DECL_MODIFIERS = new Set(['declare', 'abstract', 'async']);
 const CONTINUATION = new Set(['=', '+', '-', '*', '/', '%', '&', '|', '^', '?', ':', ',', '.', '<', '>', '!', '~', '(', '[', '{']);
+// Words that carry a value on from the line before. as, satisfies, is and extends do not: a line break ends the expression or the type there.
+const INFIX_WORDS = new Set(['in', 'instanceof']);
+// A type follows each of these, so a { after one opens an object type.
+const TYPE_OPERATORS = new Set(['keyof', 'typeof', 'readonly', 'infer', 'unique', 'is', 'extends', 'asserts', 'new', 'in']);
 const NON_REF = new Set([
   'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'export', 'extends', 'finally', 'for',
   'function', 'if', 'import', 'in', 'instanceof', 'let', 'new', 'of', 'return', 'static', 'super', 'switch', 'this', 'throw', 'try', 'typeof',
   'var', 'void', 'while', 'with', 'yield', 'await', 'async', 'true', 'false', 'null', 'undefined', 'as', 'from', 'type', 'interface', 'enum',
   'implements', 'public', 'private', 'protected', 'readonly', 'abstract', 'declare', 'string', 'number', 'boolean', 'any', 'unknown', 'never'
 ]);
-
-const isIdStart = (c: string): boolean => /[A-Za-z_$]/.test(c) || (c.codePointAt(0) ?? 0) > 127;
-const isIdPart = (c: string): boolean => /[\w$]/.test(c) || (c.codePointAt(0) ?? 0) > 127;
-const isOpen = (tk?: Tok): boolean => !!tk && tk.t === 'p' && (tk.v === '{' || tk.v === '(' || tk.v === '[');
-const isId = (tk: Tok | undefined, v?: string): boolean => !!tk && tk.t === 'id' && (v === undefined || tk.v === v);
-const isP = (tk: Tok | undefined, v: string): boolean => !!tk && tk.t === 'p' && tk.v === v;
-
-const INTERPOLATION_START = '${';
-
-function regexAllowed(prev: Tok | undefined): boolean {
-  if (!prev) return true;
-  if (prev.t === 'id') return REGEX_AFTER_KEYWORD.has(prev.v);
-  if (prev.t === 'str') return false;
-  // The marker left where a ${ opened an expression: what follows it starts a statement-like position.
-  if (prev.t === 'lit') return prev.v === INTERPOLATION_START;
-  if (prev.v === ')' || prev.v === '}') return prev.ctl === true;
-  // A / right after < is a JSX closing tag, not a regex.
-  return prev.v !== ']' && prev.v !== '<';
-}
-
-export function tokenize(src: string): Tok[] {
-  const toks: Tok[] = [];
-  const n = src.length;
-  let i = 0;
-  let line = 1;
-
-  function skipString(q: string): string {
-    i++;
-    let v = '';
-    while (i < n && src[i] !== q && src[i] !== '\n') {
-      if (src[i] === '\\') {
-        if (src[i + 1] === '\n') line++;
-        v += src[i + 1] ?? '';
-        i += 2;
-        continue;
-      }
-      v += src[i];
-      i++;
-    }
-    if (src[i] === q) i++;
-    return v;
-  }
-  // Reads template text up to the closing backtick or the next ${. True when it
-  // stopped at a ${, whose code follows as ordinary tokens.
-  function scanTemplateText(): boolean {
-    while (i < n && src[i] !== '`') {
-      if (src[i] === '\\') {
-        if (src[i + 1] === '\n') line++;
-        i += 2;
-        continue;
-      }
-      if (src[i] === '\n') line++;
-      if (src[i] === '$' && src[i + 1] === '{') {
-        i += 2;
-        return true;
-      }
-      i++;
-    }
-    i++;
-    return false;
-  }
-
-  function skipBlockComment(): void {
-    i += 2;
-    while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {
-      if (src[i] === '\n') line++;
-      i++;
-    }
-    i += 2;
-  }
-  // Consumes whitespace and comments; true when it consumed something.
-  function skipTrivia(c: string): boolean {
-    if (c === '\n') { line++; i++; return true; }
-    if (c === ' ' || c === '\t' || c === '\r') { i++; return true; }
-    if (c === '/' && src[i + 1] === '/') {
-      while (i < n && src[i] !== '\n') i++;
-      return true;
-    }
-    if (c === '/' && src[i + 1] === '*') {
-      skipBlockComment();
-      return true;
-    }
-    return false;
-  }
-  function skipRegex(): void {
-    let inClass = false;
-    i++;
-    while (i < n && src[i] !== '\n') {
-      if (src[i] === '\\') { i += 2; continue; }
-      if (src[i] === '[') inClass = true;
-      else if (src[i] === ']') inClass = false;
-      else if (src[i] === '/' && !inClass) { i++; break; }
-      i++;
-    }
-    while (i < n && /[a-z]/.test(src[i])) i++;
-  }
-  function readWhile(from: number, test: (ch: string) => boolean): number {
-    let j = from;
-    while (j < n && test(src[j])) j++;
-    return j;
-  }
-
-  const parens: boolean[] = [];
-  const blocks: boolean[] = [];
-  // The brace depth at each ${ still open: the } that brings the depth back is its end.
-  const interpolations: number[] = [];
-  let braces = 0;
-
-  function openBrace(): void {
-    const prev = toks.at(-1);
-    const block = prev === undefined
-      || (prev.t === 'p' && (prev.v === ')' || prev.v === ';' || prev.v === '{' || prev.v === '}'))
-      || (prev.t === 'id' && BLOCK_KEYWORDS.has(prev.v));
-    blocks.push(block);
-    braces++;
-  }
-  // The } that ends a ${ is not a token: the template text goes on from it.
-  function closesInterpolation(): boolean {
-    if (interpolations.length === 0 || interpolations.at(-1) !== braces) return false;
-    interpolations.pop();
-    i++;
-    if (scanTemplateText()) openInterpolation();
-    else toks.push({ t: 'lit', v: '', line });
-    return true;
-  }
-  // A ${ opens an expression: a / right after it starts a regex, which the marker token tells regexAllowed.
-  function openInterpolation(): void {
-    interpolations.push(braces);
-    toks.push({ t: 'lit', v: INTERPOLATION_START, line });
-  }
-  function pushPunct(c: string): void {
-    const tk: Tok = { t: 'p', v: c, line };
-    if (c === '(') {
-      const prev = toks.at(-1);
-      parens.push(prev?.t === 'id' && CONTROL_HEAD.has(prev.v));
-    } else if (c === ')') {
-      tk.ctl = parens.pop() === true;
-    } else if (c === '{') {
-      openBrace();
-    } else if (c === '}') {
-      if (closesInterpolation()) return;
-      braces = Math.max(0, braces - 1);
-      tk.ctl = blocks.pop() === true;
-    }
-    toks.push(tk);
-    i++;
-  }
-
-  while (i < n) {
-    const c = src[i];
-    if (skipTrivia(c)) continue;
-    const at = line;
-    if (c === '"' || c === "'") {
-      toks.push({ t: 'str', v: skipString(c), line: at });
-    } else if (c === '`') {
-      i++;
-      toks.push({ t: 'lit', v: '', line: at });
-      if (scanTemplateText()) openInterpolation();
-    } else if (c === '/' && regexAllowed(toks.at(-1))) {
-      skipRegex();
-      toks.push({ t: 'lit', v: '', line: at });
-    } else if (isIdStart(c)) {
-      const j = readWhile(i + 1, isIdPart);
-      toks.push({ t: 'id', v: src.slice(i, j), line });
-      i = j;
-    } else if (c >= '0' && c <= '9') {
-      const j = readWhile(i + 1, ch => /[\w.]/.test(ch));
-      toks.push({ t: 'lit', v: '', line });
-      i = j;
-    } else {
-      pushPunct(c);
-    }
-  }
-  return toks;
-}
-
-function pairBrackets(toks: Tok[]): number[] {
-  const match = new Array<number>(toks.length).fill(-1);
-  const stack: number[] = [];
-  toks.forEach((tk, k) => {
-    if (tk.t !== 'p') return;
-    if (tk.v === '{' || tk.v === '(' || tk.v === '[') {
-      stack.push(k);
-    } else if (tk.v === '}' || tk.v === ')' || tk.v === ']') {
-      const open = stack.pop();
-      if (open !== undefined) {
-        match[open] = k;
-        match[k] = open;
-      }
-    }
-  });
-  return match;
-}
 
 export function extractFile(source: string): ExtractResult {
   const toks = tokenize(source);
@@ -345,10 +150,127 @@ export function extractFile(source: string): ExtractResult {
     return at;
   };
 
-  const methodEnd = (k: number, bodyClose: number): number => {
-    if (!isId(toks[k]) || !isP(toks[k + 1], '(') || match[k + 1] < 0) return -1;
-    const m = skipUntil(match[k + 1] + 1, bodyClose, ['{', ';']);
-    return m < bodyClose && isP(toks[m], '{') ? close(m) : -1;
+  const isArrow = (k: number): boolean => isP(toks[k], '=') && isP(toks[k + 1], '>');
+  const endsArrow = (k: number): boolean => isP(toks[k], '>') && isP(toks[k - 1], '=');
+
+  // True when an expression can end with the token at k.
+  const endsOperand = (k: number): boolean => {
+    const tk = toks[k];
+    if (tk.t === 'id') return !REGEX_AFTER_KEYWORD.has(tk.v);
+    return tk.t !== 'p' || isP(tk, ')') || isP(tk, ']') || isP(tk, '}');
+  };
+
+  // True when the token at k is the end of a postfix operator: `n++`, `n--`, `value!`.
+  const endsPostfix = (k: number): boolean => {
+    if (isP(toks[k], '!')) return endsOperand(k - 1);
+    return (isP(toks[k], '+') || isP(toks[k], '-')) && isP(toks[k - 1], toks[k].v) && endsOperand(k - 2);
+  };
+
+  // True when the code up to the token at k needs more after it, on the next line too.
+  const runsOn = (k: number, inType: boolean): boolean => {
+    const tk = toks[k];
+    if (isP(tk, '>')) return endsArrow(k);
+    if (tk.t === 'p') return CONTINUATION.has(tk.v) && (inType || !endsPostfix(k));
+    if (tk.t !== 'id') return false;
+    if (inType) return TYPE_OPERATORS.has(tk.v);
+    // At the end of a line void is a type, as in `x = y as void`.
+    return tk.v === 'as' || tk.v === 'satisfies' || (tk.v !== 'void' && REGEX_AFTER_KEYWORD.has(tk.v));
+  };
+
+  // True when the token at k starts a line that the code before it does not run on to. A line break
+  // ends a type, so a * there opens a generator; in a value it multiplies.
+  const startsMember = (k: number, inType: boolean): boolean => {
+    const tk = toks[k];
+    if (tk.line === toks[k - 1].line || runsOn(k - 1, inType)) return false;
+    if (tk.t === 'id') return inType || !INFIX_WORDS.has(tk.v);
+    return tk.t === 'str' || isP(tk, '#') || isP(tk, '@') || (inType && isP(tk, '*'));
+  };
+
+  // Where the code after <...> starts. When the list never closes, where the search stopped, so that no
+  // token is read twice.
+  const afterTypeParams = (open: number, limit: number): number => {
+    let depth = 0;
+    let at = open;
+    while (at < limit && !isP(toks[at], ';')) {
+      if (isP(toks[at], '<')) depth++;
+      else if (isP(toks[at], '>') && !endsArrow(at) && --depth === 0) return at + 1;
+      at = isOpen(toks[at]) ? close(at) + 1 : at + 1;
+    }
+    return at;
+  };
+
+  // The token after the one at k in a type: bracketed groups and type arguments are hopped over.
+  const nextInType = (k: number, limit: number): number => {
+    if (isP(toks[k], '<')) return afterTypeParams(k, limit);
+    return isOpen(toks[k]) ? close(k) + 1 : k + 1;
+  };
+
+  // Where the return type that starts at from ends, and the body that opens there, -1 for none.
+  const returnTypeEnd = (from: number, limit: number): { body: number; end: number } => {
+    let at = from;
+    while (at < limit) {
+      if (isP(toks[at], ';')) return { body: -1, end: at };
+      // A { where the type still runs on opens an object type and not the body.
+      if (isP(toks[at], '{') && !runsOn(at - 1, true)) return { body: at, end: close(at) };
+      if (startsMember(at, true)) return { body: -1, end: at - 1 };
+      at = nextInType(at, limit);
+    }
+    return { body: -1, end: limit - 1 };
+  };
+
+  // What follows a parameter list: an optional return type, then a body or nothing (an overload, an
+  // abstract method). end is the last token of it all, and body is -1 when there is none.
+  const readBody = (from: number, limit: number): { body: number; end: number } => {
+    if (isP(toks[from], ':')) return returnTypeEnd(from + 1, limit);
+    if (from < limit && isP(toks[from], '{')) return { body: from, end: close(from) };
+    return { body: -1, end: from < limit && isP(toks[from], ';') ? from : from - 1 };
+  };
+
+  // The token after the one at k in a value: bracketed groups are hopped over.
+  const nextInValue = (k: number): number => (isOpen(toks[k]) ? close(k) + 1 : k + 1);
+
+  // The field whose type or value starts at from, its : or =. end is its last token, and eq the = before
+  // its value, -1 when it has none.
+  const readField = (from: number, limit: number): { eq: number; end: number } => {
+    let eq = isP(toks[from], '=') ? from : -1;
+    let at = from + 1;
+    while (at < limit) {
+      if (isP(toks[at], ';')) return { eq, end: at };
+      if (startsMember(at, eq < 0)) return { eq, end: at - 1 };
+      if (eq < 0 && isP(toks[at], '=') && !isArrow(at)) eq = at;
+      at = eq < 0 ? nextInType(at, limit) : nextInValue(at);
+    }
+    return { eq, end: limit - 1 };
+  };
+
+  // True when the value after the = at eq, in a field that ends at end, is a function.
+  const holdsFunction = (eq: number, end: number): boolean => {
+    if (eq < 0 || eq >= end) return false;
+    let at = eq + 1;
+    if (isId(toks[at], 'async') && !isArrow(at + 1)) at++;
+    if (isId(toks[at], 'function') || (isId(toks[at]) && isArrow(at + 1))) return true;
+    if (isP(toks[at], '<')) at = afterTypeParams(at, end);
+    // A : after the parentheses is the return type of an arrow function.
+    return isP(toks[at], '(') && match[at] >= 0 && (isArrow(match[at] + 1) || isP(toks[match[at] + 1], ':'));
+  };
+
+  // Records the member named at k, if it is a method or holds a function, and returns where the next one starts.
+  const readMember = (cls: string, k: number, bodyClose: number, exported: boolean): number => {
+    const name = toks[k].v;
+    const add = (end: number): void => addSymbol(`${cls}.${name}`, 'method', exported, k, end, name);
+    let at = isP(toks[k + 1], '?') || isP(toks[k + 1], '!') ? k + 2 : k + 1;
+    if (isP(toks[at], '<')) at = afterTypeParams(at, bodyClose);
+    if (isP(toks[at], '(') && match[at] >= 0) {
+      const { body, end } = readBody(match[at] + 1, bodyClose);
+      if (body >= 0) add(end);
+      return end + 1;
+    }
+    if (isP(toks[at], '=') || isP(toks[at], ':')) {
+      const { eq, end } = readField(at, bodyClose);
+      if (holdsFunction(eq, end)) add(end);
+      return end + 1;
+    }
+    return at;
   };
 
   const addMethods = (cls: string, bodyOpen: number, exported: boolean): void => {
@@ -356,13 +278,10 @@ export function extractFile(source: string): ExtractResult {
     let k = bodyOpen + 1;
     while (k < bodyClose) {
       const tk = toks[k];
-      const end = methodEnd(k, bodyClose);
-      if (end >= 0) {
-        addSymbol(`${cls}.${tk.v}`, 'method', exported, k, end, tk.v);
-        k = end + 1;
-      } else {
-        k = isOpen(tk) ? close(k) + 1 : k + 1;
-      }
+      if (isId(tk)) k = readMember(cls, k, bodyClose, exported);
+      // The value of a field with a quoted or computed name.
+      else if (isP(tk, '=') || isP(tk, ':')) k = readField(k, bodyClose).end + 1;
+      else k = isOpen(tk) ? close(k) + 1 : k + 1;
     }
   };
 
@@ -520,9 +439,10 @@ export function extractFile(source: string): ExtractResult {
     if (isP(toks[k], '*')) k++;
     const nameTok = isId(toks[k]) ? toks[k] : undefined;
     let p = nameTok ? k + 1 : k;
+    // A constraint can hold parentheses of its own: <T extends (x: number) => void>.
+    if (isP(toks[p], '<')) p = afterTypeParams(p, last + 1);
     while (p <= last && !isP(toks[p], '(')) p++;
-    const b = skipUntil(p <= last ? close(p) + 1 : last + 1, last + 1, ['{', ';']);
-    const end = isP(toks[b], '{') ? close(b) : Math.min(b, last);
+    const end = p <= last ? readBody(close(p) + 1, last + 1).end : last;
     const name = nameTok?.v ?? (isDefault ? 'default' : null);
     if (name) addSymbol(name, 'function', exported, i, end);
     if (name && nameTok && isDefault) addExportAlias('default', name);

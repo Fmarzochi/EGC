@@ -93,6 +93,22 @@ const extracted = {
     await again.close();
   });
 
+  await run('a database of version 2, whose class members were read wrongly, is rebuilt', async () => {
+    const p = path.join(tmp, 'v2', 'g.db');
+    const store = await openGraphStore(p);
+    await store.replaceFile({ path: 'a.js', mtimeMs: 1, size: 1, hash: 'h' }, extracted);
+    await store.close();
+
+    const { openCompatDatabase } = require(path.join(buildDir, 'sqlite-compat.js'));
+    const db = await openCompatDatabase(p, 'egc-guardian');
+    await db.run("UPDATE meta SET value = '2' WHERE key = 'version'");
+    await db.close();
+
+    const again = await openGraphStore(p);
+    assert.strictEqual((await again.getFiles()).size, 0, 'an unchanged file is read again');
+    await again.close();
+  });
+
   await run('only a damaged database is recovered; any other failure is rethrown and deletes nothing', async () => {
     assert.strictEqual(isCorruption(new Error('SQLITE_NOTADB: file is not a database')), true);
     assert.strictEqual(isCorruption(new Error('database disk image is malformed')), true);
